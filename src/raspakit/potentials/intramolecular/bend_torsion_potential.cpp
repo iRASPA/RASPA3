@@ -162,7 +162,7 @@ bool BendTorsionPotential::smoothingVanishes(BendTorsionType type, double theta1
 double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 &posB, const double3 &posC,
                                              const double3 &posD) const
 {
-  double phi, sign;
+  double phi;
 
   double3 Dab = posA - posB;
   double r_ab = std::sqrt(double3::dot(Dab, Dab));
@@ -214,11 +214,11 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
       // p_0/k_B [K/rad^2]
       // p_1     [-]
       // p_2     [degrees]
-      // IUPAC sign (as AMBER, CHARMM and LAMMPS): minus this dot product
-      sign = -double3::dot(Dbc, double3::cross(double3::cross(Dab, Dbc), double3::cross(Dbc, Dcd)));
-      // (by comparison, not by the sign bit: at the exact trans angle the triple product is a negative zero, which
-      // gave -pi here and +pi in the gradient routine, another energy for a term with a phase)
-      phi = sign < 0.0 ? -std::acos(cos_phi) : std::acos(cos_phi);
+      // The signed angle (IUPAC sign, as AMBER, CHARMM and LAMMPS) of the routine the gradient takes it from. It
+      // was the arc cosine of cos(Phi) with the sign of a triple product: that loses the angle within 1.5e-8 rad
+      // of cis and trans, and where an arm is folded back on the central bond (a bend of nought, at which the
+      // smoothing is one) the two give different angles, so that the energy was not that of the gradient.
+      phi = Potentials::dihedralAngle(posA, posB, posC, posD);
       return parameters[0] * (1.0 + std::cos(parameters[1] * phi - parameters[2])) * smoothing(theta1) *
              smoothing(theta2);
     case BendTorsionType::SmoothedThreeCosine:

@@ -4495,3 +4495,32 @@ TEST(INPUT_READER, thermodynamic_integration_without_a_fractional_molecule_takes
     EXPECT_EQ(methane.lambdaGC.dUdlambdaGroupId, 0);
   }
 }
+
+// Zero is what the code that reads these intervals takes for 'off': an energy-bias grid that is made once and not
+// rebuilt (the default is every 25 cycles, so that zero is the only way to say it), properties that are written at
+// the end of the run only, the MBX logs. The check on intervals of zero allowed it for four keys and refused these
+// before they were read.
+TEST(INPUT_READER, an_interval_of_zero_is_read_where_zero_switches_it_off)
+{
+  auto read = [](auto&& change, std::string_view label)
+  {
+    TemporaryDirectory workspace = makeTmmcWorkspace();
+    nlohmann::json input = readTMMCExample();
+    change(input);
+    TemporaryInput temporary(std::move(input), label, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    InputReader reader(temporary.path().filename().string());
+  };
+  EXPECT_NO_THROW(read([](nlohmann::json& input) { input["Systems"][0]["EnergyBiasRebuildEvery"] = 0; },
+                       "interval_bias_rebuild"));
+  for (const char* key : {"WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery", "WriteMoleculeBackboneEvery",
+                          "WriteEndToEndACFEvery", "writemoleculepropertiesevery"})
+  {
+    EXPECT_NO_THROW(read([&](nlohmann::json& input) { input["Components"][0][key] = 0; }, "interval_write_zero"))
+        << key;
+  }
+  // (an interval that divides the cycle is refused at zero, as before)
+  EXPECT_THROW(read([](nlohmann::json& input) { input["Systems"][0]["SampleEnergyHistogramEvery"] = 0; },
+                    "interval_sample_zero"),
+               std::runtime_error);
+}

@@ -10,6 +10,7 @@ import double3;
 import double4;
 import atom;
 import forcefield;
+import vdwparameters;
 import framework;
 import structure_input;
 
@@ -24,6 +25,17 @@ namespace
 // A blocking sphere needs a centre that is somewhere and a radius that is a length. The radius is squared where
 // the spheres are tested, so that a negative one blocked as its absolute value did, and a value that is not
 // finite made a sphere that blocks everything or nothing; both were taken as they came.
+// A pair that is zero at every distance: no van der Waals form at all, a Lennard-Jones pair of a sigma of nought
+// (whatever its epsilon) or A / r^12 - B / r^6 with neither term. It is told by the parameters as they were given
+// and not by the size derived from them, which is nought as well for forms that do interact and have no distance
+// at which they cross zero. The rule is that of the pore-size distribution ('BanVlugtPoreSizeDistribution::run').
+bool hasNoVanDerWaalsInteraction(const VDWParameters &self)
+{
+  return self.type == VDWParameters::Type::None ||
+         (VDWParameters::isLennardJonesForm(self.type) && self.parameters.y == 0.0) ||
+         (self.type == VDWParameters::Type::Potential12_6 && self.parameters.x == 0.0 && self.parameters.y == 0.0);
+}
+
 void requireSphere(const double4 &sphere, const std::string &where)
 {
   if (!isFiniteValue(sphere.x) || !isFiniteValue(sphere.y) || !isFiniteValue(sphere.z))
@@ -121,13 +133,35 @@ std::vector<double4> compute(const Framework &framework, const ForceField &force
 {
   const UnitCell unitCell = StructureInput::makeUnitCell(framework.simulationBox);
 
-  std::vector<double3> fractionalPositions = framework.fractionalAtomPositionsUnitCell();
+  // The atoms that the probe is kept away from are those with a van der Waals size. A site without a van der
+  // Waals interaction (a site that carries a charge only, a dummy site) was kept as a sphere of radius zero, which
+  // the analysis widens by the radius of the probe like any other: the helium was kept 1.32 Angstrom away from a
+  // point that it does not feel, which narrows a window that such a site sits in and can close a cavity that is
+  // open. Such sites are left out. An atom that does interact and has no size (a Buckingham or Morse pair, which
+  // has no distance at which it crosses zero) was the same point of radius zero wherever one other atom had a
+  // size; the room around an atom of unknown size is not known, so that is refused.
+  const std::vector<double3> allFractionalPositions = framework.fractionalAtomPositionsUnitCell();
+  std::vector<double3> fractionalPositions;
   std::vector<double> radii;
+  fractionalPositions.reserve(framework.unitCellAtoms.size());
   radii.reserve(framework.unitCellAtoms.size());
-  for (const Atom &atom : framework.unitCellAtoms)
+  for (std::size_t i = 0; i != framework.unitCellAtoms.size(); ++i)
   {
-    std::size_t type = static_cast<std::size_t>(atom.type);
-    radii.push_back(0.5 * forceField(type, type).sizeParameter());
+    const std::size_t type = static_cast<std::size_t>(framework.unitCellAtoms[i].type);
+    const VDWParameters &self = forceField(type, type);
+    if (hasNoVanDerWaalsInteraction(self)) continue;
+    const double size = self.sizeParameter();
+    if (!isFiniteValue(size) || !(size > 0.0))
+    {
+      throw std::runtime_error(std::format(
+          "[Blocking pockets]: atom {} of framework '{}' (pseudo-atom '{}') has a van der Waals interaction "
+          "without a size: its form has no distance at which it crosses zero, or its size parameter is not "
+          "positive. The pockets are found between hard atoms of half their Lennard-Jones size; list the blocking "
+          "pockets instead of asking for 'auto'\n",
+          i, framework.name, type < forceField.pseudoAtoms.size() ? forceField.pseudoAtoms[type].name : "?"));
+    }
+    fractionalPositions.push_back(allFractionalPositions[i]);
+    radii.push_back(0.5 * size);
   }
 
   // A framework of points has no pocket in it, and reporting none would be read as a framework with none.
@@ -135,7 +169,7 @@ std::vector<double4> compute(const Framework &framework, const ForceField &force
   // every framework-guest pair outright is how several of the zeolite models are written, and they simulate
   // correctly. It is only the geometry that cannot be taken from them, and only sizes it is missing, so what
   // is wanted is the sentence that says which.
-  if (std::ranges::all_of(radii, [](double radius) { return radius <= 0.0; }))
+  if (radii.empty())
   {
     throw std::runtime_error(std::format(
         "[Blocking pockets]: the force field gives no van der Waals size to any atom of framework '{}', so it "
@@ -147,10 +181,29 @@ std::vector<double4> compute(const Framework &framework, const ForceField &force
 
   // Helium, at the size the force field gives it where it has one and at the standard size where it does
   // not, which is the case for every force field written for a simulation rather than for an analysis.
+  // A 'probe-He' that the force field names without a self-interaction (it is listed among the pseudo-atoms for
+  // another analysis, or its pairs with the framework are named outright) has no size there either, and was taken
+  // as a probe of radius zero: a point passes every window, so that no cavity was closed and no sphere made, with
+  // no message. It gets the standard size then; one that interacts without a size is refused, as an atom is.
   std::optional<std::size_t> probeType = forceField.findPseudoAtom(std::string(heliumProbeName));
-  double probeRadius = 0.5 * (probeType.has_value()
-                                  ? forceField(probeType.value(), probeType.value()).sizeParameter()
-                                  : heliumProbeSizeParameter);
+  double probeSize = heliumProbeSizeParameter;
+  if (probeType.has_value())
+  {
+    const VDWParameters &probeSelf = forceField(probeType.value(), probeType.value());
+    if (!hasNoVanDerWaalsInteraction(probeSelf))
+    {
+      probeSize = probeSelf.sizeParameter();
+      if (!isFiniteValue(probeSize) || !(probeSize > 0.0))
+      {
+        throw std::runtime_error(std::format(
+            "[Blocking pockets]: the pseudo-atom '{}' has a van der Waals interaction without a size: its form has "
+            "no distance at which it crosses zero, or its size parameter is not positive. Give it a Lennard-Jones "
+            "self-interaction, or leave it out for helium of {} Angstrom\n",
+            heliumProbeName, heliumProbeSizeParameter));
+      }
+    }
+  }
+  const double probeRadius = 0.5 * probeSize;
 
   VoronoiBlockingSpheres blocking{};
   blocking.compute(unitCell, fractionalPositions, radii, probeRadius);

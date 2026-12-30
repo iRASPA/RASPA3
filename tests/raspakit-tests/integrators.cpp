@@ -2784,3 +2784,63 @@ TEST(hybrid_mc, a_trajectory_that_diverges_is_refused)
     }
   }
 }
+
+// Whether the states of the rigid fragments are kept was told by their list not being empty. It is empty as well
+// when the last semi-flexible molecule has left: the next one to come in then got no state, and the list stayed
+// empty next to a molecule whose integration and kinetic energy read it.
+TEST(system, group_data_is_made_for_a_molecule_that_comes_in_after_the_last_one_left)
+{
+  System system = makeSemiFlexibleChainSystem();
+  system.initializeGroupData();
+  ASSERT_EQ(system.groupData.size(), 2uz);
+  const double3 centre = system.groupData[1].centerOfMassPosition;
+
+  const std::vector<Atom> atoms(system.spanOfMolecule(0, 1).begin(), system.spanOfMolecule(0, 1).end());
+  const Molecule molecule = system.moleculeData[1];
+  system.deleteMolecule(0, 1, system.spanOfMolecule(0, 1));
+  system.deleteMolecule(0, 0, system.spanOfMolecule(0, 0));
+  ASSERT_TRUE(system.groupData.empty());
+
+  system.insertMolecule(0, molecule, atoms);
+  ASSERT_EQ(system.groupData.size(), 1uz);
+  EXPECT_NEAR((system.groupData[0].centerOfMassPosition - centre).length(), 0.0, 1e-9);
+
+  // (a system whose states were never made keeps none)
+  System without = makeSemiFlexibleChainSystem();
+  without.insertMolecule(0, molecule, atoms);
+  EXPECT_TRUE(without.groupData.empty());
+}
+
+// Two systems that exchange their configurations exchange the states of the rigid fragments, and with them whether
+// those are kept. The list went over and the mark stayed: a system emptied of its semi-flexible molecules, whose
+// list is empty and kept, was left with the molecules of a system that never made one and the mark that it keeps
+// theirs, so that the next molecule to leave was taken out of an empty list.
+TEST(system, exchanged_configurations_take_along_whether_the_group_data_is_kept)
+{
+  System emptied = makeSemiFlexibleChainSystem();
+  emptied.initializeGroupData();
+  const std::vector<Atom> atoms(emptied.spanOfMolecule(0, 1).begin(), emptied.spanOfMolecule(0, 1).end());
+  const Molecule molecule = emptied.moleculeData[1];
+  emptied.deleteMolecule(0, 1, emptied.spanOfMolecule(0, 1));
+  emptied.deleteMolecule(0, 0, emptied.spanOfMolecule(0, 0));
+  ASSERT_TRUE(emptied.groupData.empty());
+  ASSERT_TRUE(emptied.keepsGroupData());
+
+  System never = makeSemiFlexibleChainSystem();
+  ASSERT_FALSE(never.keepsGroupData());
+  ASSERT_EQ(never.numberOfMoleculesPerComponent[0], 2uz);
+
+  emptied.exchangeConfiguration(never);
+  // (the names are those of before: 'emptied' has the two molecules now, and the list that was never made)
+  ASSERT_EQ(emptied.numberOfMoleculesPerComponent[0], 2uz);
+  ASSERT_EQ(never.numberOfMoleculesPerComponent[0], 0uz);
+  EXPECT_FALSE(emptied.keepsGroupData());
+  EXPECT_TRUE(never.keepsGroupData());
+
+  emptied.deleteMolecule(0, 0, emptied.spanOfMolecule(0, 0));
+  EXPECT_TRUE(emptied.groupData.empty());
+  EXPECT_EQ(emptied.numberOfMoleculesPerComponent[0], 1uz);
+
+  never.insertMolecule(0, molecule, atoms);
+  EXPECT_EQ(never.groupData.size(), 1uz);
+}

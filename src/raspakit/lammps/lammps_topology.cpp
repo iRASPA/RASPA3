@@ -219,6 +219,8 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
         {
           term.exact = false;
           term.note = "class2 uses the angle's theta0 for the bond-angle cross term (RASPA value differs)";
+          warning(std::format("bend {}-{}-{}: {}", bend.identifiers[0], bend.identifiers[1], bend.identifiers[2],
+                              term.note));
         }
         if (bondBond) consumedCross.insert(bondBond);
         if (bondBend) consumedCross.insert(bondBend);
@@ -264,6 +266,14 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
       continue;
     }
     Term term = ureyBradleyTerm(ureyBradley);
+    // A term that LAMMPS does not have, or has only approximately, is a warning of the export, as for the
+    // torsions: for these terms, the inversion bends and the bend-bend terms below it was a comment in the
+    // coefficients alone, so that a term with energy was left out, or a fixed distance was not held, without a
+    // word in the warnings of the export.
+    if (!term.exact && !term.note.empty())
+    {
+      warning(std::format("Urey-Bradley {}-{}: {}", A, C, term.note));
+    }
     const std::size_t type = topology.angles.add(term);
     topology.angleList.push_back({type, {globalId(A), globalId(*B), globalId(C), 0}});
   }
@@ -335,6 +345,11 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
   for (const InversionBendPotential &inversion : intra.inversionBends)
   {
     Term term = inversionBendTerm(inversion);
+    if (!term.exact && !term.note.empty())
+    {
+      warning(std::format("inversion bend {}-{}-{}-{}: {}", inversion.identifiers[0], inversion.identifiers[1],
+                          inversion.identifiers[2], inversion.identifiers[3], term.note));
+    }
     const std::size_t type = topology.impropers.add(term);
     topology.improperList.push_back({type, ids2(inversion.identifiers, term.atomOrder)});
   }
@@ -359,6 +374,8 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
       term.style = "zero";
       term.exact = false;
       term.note = "bend-bend cross term without class2 form dropped";
+      warning(std::format("bend-bend {}-{}-{}-{}: {}", bendBend.identifiers[0], bendBend.identifiers[1],
+                          bendBend.identifiers[2], bendBend.identifiers[3], term.note));
     }
     const std::size_t type = topology.impropers.add(term);
     topology.improperList.push_back({type, ids2(bendBend.identifiers)});
@@ -1185,7 +1202,14 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       topology.groups.push_back({sanitize(component.name), firstMolecule, moleculeId, component.rigid,
                                  !component.intraMolecularPotentials.bonds.empty()});
     }
-    specials.push_back(analyseSpecial(component, topology.useCharge, topology.warnings));
+    // A component without an exported molecule (a species that is not in the box now, a probe, one with its
+    // fractional molecule only) has no pair in LAMMPS. It was analysed like the others: its factors stood for those
+    // of the system where it came first, a factor of its own that differs sent the Van der Waals pairs of the
+    // exported molecules to the list, and its warnings were written. It keeps its place in 'specials', which is
+    // indexed by the component, as a component that is not there.
+    specials.push_back(moleculeId >= firstMolecule
+                           ? analyseSpecial(component, topology.useCharge, topology.warnings)
+                           : ComponentSpecial{});
   }
   if (cursor < atomData.size())
   {
@@ -1259,6 +1283,146 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       }
     }
 
+    // The pairs whose treatment the polymer bonds changed, each with the treatment it has now (the entries of a
+    // pair come in the order of the reactions: the last one stands). The 1-4 pairs across a polymer bond are not
+    // among those of the components, so with special_bonds lj at zero they had no Van der Waals interaction at
+    // all; and a 1-4 pair of a monomer that a reaction excluded or released was still listed with its old
+    // scaling. The atoms of the overlay are indexed in the molecule span.
+    std::map<std::array<std::uint32_t, 2>, const PolymerLinkTable::PairCorrection *> polymerPairs{};
+    const bool polymerOverlay =
+        polymerLinks != nullptr && polymerLinks->derivedValid && !polymerLinks->empty();
+    if (polymerOverlay)
+    {
+      for (const PolymerLinkTable::PairCorrection &correction : polymerLinks->pairCorrections)
+      {
+        polymerPairs[correction.atoms] = &correction;
+      }
+    }
+
+    // Every pair of two molecule atoms that the polymer bonds are part of the treatment of, with what RASPA
+    // computes for it: 'visit' is given the storage indices of the two atoms, the factors of the Van der Waals and
+    // the Coulomb pair (nought for a pair that is excluded), whether the pair is that of the 1-4 table, the number
+    // of exported bonds between the atoms and the owner of the pair. The number of pairs that RASPA scales or
+    // excludes and that are beyond three exported bonds is returned.
+    const auto forEachPairOfThePolymerOverlay = [&](const auto &visit) -> std::size_t
+    {
+      // With polymer bonds the pairs that LAMMPS takes for 1-2, 1-3 and 1-4 pairs are those within three bonds
+      // of the bond list it is given, the polymer bonds included and the broken ones left out, and with
+      // special_bonds lj at zero it computes none of them. So every pair within three exported bonds is listed
+      // with what RASPA computes for it, and no other pair is:
+      //  - a pair whose treatment a reaction changed has the treatment of its last entry in the polymer table:
+      //    excluded, scaled, or in full;
+      //  - any other pair of one molecule has the treatment of its component (only the pairs three bonds apart
+      //    are looked at: a nearer one is excluded there);
+      //  - any other pair of two molecules, three bonds apart through a polymer bond, is an ordinary pair in
+      //    full.
+      // Only the 1-4 pairs of the components and the pairs the polymer table scales were listed. The table has
+      // no entry for a pair whose treatment a reaction did not change, so with 1-4 scalings of one the 1-4 pairs
+      // across a polymer bond (in full before the bond and after it) were in no list and lost their Van der
+      // Waals interaction; so did a pair of a monomer that a reaction released to a full 1-4 pair. And a 1-4
+      // pair of a monomer that a broken bond moved beyond three bonds, in full before and after, was still
+      // listed, on top of the full pair that LAMMPS computes for it.
+      // The atoms are indexed in the molecule span, as in the polymer table.
+      const std::size_t numberOfMoleculeAtoms = lammpsIdOfMoleculeAtom.size();
+      const std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
+      std::unordered_map<std::size_t, std::uint32_t> moleculeAtomOfId{};
+      for (std::size_t i = 0; i < numberOfMoleculeAtoms; ++i)
+      {
+        if (lammpsIdOfMoleculeAtom[i] != 0) moleculeAtomOfId.emplace(lammpsIdOfMoleculeAtom[i], static_cast<std::uint32_t>(i));
+      }
+      std::vector<std::uint32_t> exportedMoleculeOf(numberOfMoleculeAtoms, none);
+      for (std::size_t m = 0; m < exportedMolecules.size(); ++m)
+      {
+        const auto &[c, firstAtom] = exportedMolecules[m];
+        for (std::size_t local = 0; local < components[c].atoms.size(); ++local)
+        {
+          const std::size_t index = firstAtom + local - numberOfFrameworkAtoms;
+          if (index < numberOfMoleculeAtoms) exportedMoleculeOf[index] = static_cast<std::uint32_t>(m);
+        }
+      }
+      std::vector<std::vector<std::uint32_t>> bondedTo(numberOfMoleculeAtoms);
+      for (const BondedEntry &bond : topology.bondList)
+      {
+        const auto a = moleculeAtomOfId.find(bond.atoms[0]);
+        const auto b = moleculeAtomOfId.find(bond.atoms[1]);
+        if (a == moleculeAtomOfId.end() || b == moleculeAtomOfId.end()) continue;  // a bond of the framework
+        bondedTo[a->second].push_back(b->second);
+        bondedTo[b->second].push_back(a->second);
+      }
+
+      std::size_t beyondTheBonds = 0;
+      for (std::uint32_t u = 0; u < numberOfMoleculeAtoms; ++u)
+      {
+        // the atoms within three exported bonds of 'u', with their number of bonds
+        std::map<std::uint32_t, std::size_t> bondsTo{{u, 0uz}};
+        std::vector<std::uint32_t> frontier{u};
+        for (std::size_t depth = 1; depth <= 3 && !frontier.empty(); ++depth)
+        {
+          std::vector<std::uint32_t> next{};
+          for (std::uint32_t atom : frontier)
+          {
+            for (std::uint32_t neighbour : bondedTo[atom])
+            {
+              if (bondsTo.try_emplace(neighbour, depth).second) next.push_back(neighbour);
+            }
+          }
+          frontier = std::move(next);
+        }
+
+        // the pairs of 'u' that the polymer table has (each pair once, at its first atom)
+        for (auto it = polymerPairs.lower_bound({u, 0u}); it != polymerPairs.end() && it->first[0] == u; ++it)
+        {
+          const std::uint32_t v = it->first[1];
+          const PolymerLinkTable::PairCorrection &correction = *it->second;
+          if (v >= numberOfMoleculeAtoms) continue;
+          // (an atom of a molecule that is not exported, a fractional one, has no id)
+          if (lammpsIdOfMoleculeAtom[u] == 0 || lammpsIdOfMoleculeAtom[v] == 0) continue;
+          if (!bondsTo.contains(v))
+          {
+            // LAMMPS computes this pair in full (bonds that are not exported, those of a rigid molecule, are
+            // not there to count along)
+            if (correction.wanted != PolymerLinkTable::PairState::Full) ++beyondTheBonds;
+            continue;
+          }
+          if (correction.wanted == PolymerLinkTable::PairState::Excluded)
+          {
+            visit(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v, 0.0, 0.0, false, bondsTo.at(v),
+                  std::string("polymer overlay"));
+            continue;
+          }
+          const bool scaled = correction.wanted == PolymerLinkTable::PairState::Scaled;
+          visit(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v,
+                scaled ? correction.wantedScaling.scalingVDW : 1.0,
+                scaled ? correction.wantedScaling.scalingCoulomb : 1.0, scaled && correction.wantedScaling.pair14,
+                bondsTo.at(v), std::string("polymer overlay"));
+        }
+
+        // the other pairs three bonds apart
+        for (const auto &[v, bonds] : bondsTo)
+        {
+          if (bonds != 3 || v <= u || polymerPairs.contains({u, v})) continue;
+          if (exportedMoleculeOf[u] == none || exportedMoleculeOf[v] == none) continue;
+          if (exportedMoleculeOf[u] != exportedMoleculeOf[v])
+          {
+            visit(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v, 1.0, 1.0, false, 3uz,
+                  std::string("polymer overlay"));
+            continue;
+          }
+          const auto &[c, firstAtom] = exportedMolecules[exportedMoleculeOf[u]];
+          const Component &component = components[c];
+          if (component.rigid) continue;
+          const std::size_t localU = numberOfFrameworkAtoms + u - firstAtom;
+          const std::size_t localV = numberOfFrameworkAtoms + v - firstAtom;
+          const IntraMolecularExclusions &exclusions = component.intraMolecularPotentials.exclusions;
+          if (exclusions.isExcluded(localU, localV)) continue;
+          const IntraMolecularExclusions::ScaledPair scaling = exclusions.scalingOf(localU, localV);
+          visit(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v, scaling.scalingVDW, scaling.scalingCoulomb,
+                scaling.pair14, 3uz, component.name);
+        }
+      }
+      return beyondTheBonds;
+    };
+
     // The two factors are each those of the components that have pairs for them, and are compared among those
     // only (see 'analyseSpecial'). Where no component has such a pair the factor of the first one is written, as
     // before: it scales nothing.
@@ -1315,6 +1479,65 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
     };
     for (const ComponentSpecial &s : specials) merge(s);
     merge(frameworkSpecial);
+    // The polymer bonds are in the bond list that LAMMPS reads, so that it takes the pairs three bonds apart
+    // through one of them for 1-4 pairs and gives them the factors of special_bonds. Only the monomers and the
+    // framework were looked at here: the pairs across a polymer bond then had the factors of the monomers whatever
+    // RASPA computes for them (the regular pair where the force field has a 1-4 table, the factor of the first
+    // monomer where two of them differ), and with monomers that have no 1-4 pair of their own, or none that is
+    // flexible, there was no special_bonds line at all, which is 'lj/coul 0 0 0' in LAMMPS. Every pair three
+    // exported bonds apart that the bonds are part of the treatment of now takes part like the pairs of a
+    // component: one of the 1-4 table or of another Van der Waals factor sends the pairs to the list, and another
+    // Coulomb factor, which no list can hold, is reported.
+    if (polymerOverlay)
+    {
+      if (topology.polymerBonds > 0) topology.special.present = true;
+      // (the pairs first, and then the factors: a pair that RASPA excludes has no factor to give the others, and
+      // is held against the factor they have)
+      struct PolymerPair
+      {
+        double scalingVDW, scalingCoulomb;
+        bool pair14, charged;
+      };
+      std::vector<PolymerPair> polymerPairs14{};
+      forEachPairOfThePolymerOverlay(
+          [&](std::size_t atomA, std::size_t atomB, double scalingVDW, double scalingCoulomb, bool pair14,
+              std::size_t bonds, const std::string &)
+          {
+            if (bonds != 3 || atomA >= atomData.size() || atomB >= atomData.size()) return;
+            polymerPairs14.push_back({scalingVDW, scalingCoulomb, pair14,
+                                      topology.useCharge && std::abs(atomData[atomA].charge) > 0.0 &&
+                                          std::abs(atomData[atomB].charge) > 0.0});
+          });
+      if (!polymerPairs14.empty()) topology.special.present = true;
+      for (const PolymerPair &pair : polymerPairs14)
+      {
+        if (!vdw14.has_value() && pair.scalingVDW != 0.0) vdw14 = pair.scalingVDW;
+        if (!coul14.has_value() && pair.charged && pair.scalingCoulomb != 0.0) coul14 = pair.scalingCoulomb;
+      }
+      bool different = false;
+      for (const PolymerPair &pair : polymerPairs14)
+      {
+        if (pair.pair14 && pair.scalingVDW != 0.0)
+        {
+          uniform = false;
+          uniformVDW = false;
+        }
+        if (std::abs(vdw14.value_or(0.0) - pair.scalingVDW) > 1e-12)
+        {
+          different = true;
+          uniformVDW = false;
+        }
+        if (pair.charged && std::abs(coul14.value_or(0.0) - pair.scalingCoulomb) > 1e-12) different = true;
+      }
+      if (different)
+      {
+        uniform = false;
+        topology.warnings.push_back(
+            "polymer overlay: the 1-4 pairs through the polymer bonds do not all have the 1-4 scalings of "
+            "special_bonds, which is global; the Van der Waals pairs are listed with their own, a Coulomb factor "
+            "that differs is not exported");
+      }
+    }
     topology.special.uniform = uniform;
     topology.special.vdw14 = vdw14.has_value() ? *vdw14 : unusedVDW14.value_or(0.0);
     topology.special.coul14 = coul14.has_value() ? *coul14 : unusedCoul14.value_or(0.0);
@@ -1329,6 +1552,9 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       std::size_t forceSwitchedPairs = 0;
       double forceSwitchedConstant = 0.0;
       double forceSwitchedOnset = std::numeric_limits<double>::max();
+      // (the listed pairs that RASPA shifts to zero at the cut-off, and those it does not)
+      std::size_t shiftedPairs = 0;
+      std::size_t unshiftedPairs = 0;
       // One line of the list for the 1-4 pair of the atoms at the storage indices 'atomA' and 'atomB'. The types
       // are those the atoms have now: they were read from the definition of the component, which is not the type
       // of an atom a polymerization has retyped. A pair of types without interaction has nothing to list (it was
@@ -1400,27 +1626,21 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
           }
           return;
         }
+        // An intramolecular pair of RASPA is the pair of the force field times its scaling, the shift at the cut-off
+        // included ('Potentials::intraMolecularVDW'): what 'pair_modify shift yes' takes off a line of the list,
+        // 4 eps [(sigma/rc)^12 - (sigma/rc)^6] with the scaled epsilon, is what RASPA takes off the pair. The
+        // switched forms are zero at the cut-off by themselves and carry no shift.
+        {
+          const double ratio = sigma / cutOff;
+          const double ratio6 = ratio * ratio * ratio * ratio * ratio * ratio;
+          const double offset = 4.0 * epsilon * (ratio6 * ratio6 - ratio6);
+          if (offset != 0.0) ++(std::abs(vdw.shift) > 0.5 * std::abs(offset) ? shiftedPairs : unshiftedPairs);
+        }
         topology.pairList.push_back(
             std::format("{} {} lj126 {} {} {}", lammpsId(atomA), lammpsId(atomB),
                         formatValue(scalingVDW * epsilon * Units::EnergyToKCalPerMol), formatValue(sigma),
                         formatValue(cutOff)));
       };
-
-      // The pairs whose treatment the polymer bonds changed, each with the treatment it has now (the entries of a
-      // pair come in the order of the reactions: the last one stands). The 1-4 pairs across a polymer bond are not
-      // among those of the components, so with special_bonds lj at zero they had no Van der Waals interaction at
-      // all; and a 1-4 pair of a monomer that a reaction excluded or released was still listed with its old
-      // scaling. The atoms of the overlay are indexed in the molecule span.
-      std::map<std::array<std::uint32_t, 2>, const PolymerLinkTable::PairCorrection *> polymerPairs{};
-      const bool polymerOverlay =
-          polymerLinks != nullptr && polymerLinks->derivedValid && !polymerLinks->empty();
-      if (polymerOverlay)
-      {
-        for (const PolymerLinkTable::PairCorrection &correction : polymerLinks->pairCorrections)
-        {
-          polymerPairs[correction.atoms] = &correction;
-        }
-      }
 
       if (!polymerOverlay)
       {
@@ -1437,114 +1657,10 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       }
       else
       {
-        // With polymer bonds the pairs that LAMMPS takes for 1-2, 1-3 and 1-4 pairs are those within three bonds
-        // of the bond list it is given, the polymer bonds included and the broken ones left out, and with
-        // special_bonds lj at zero it computes none of them. So every pair within three exported bonds is listed
-        // with what RASPA computes for it, and no other pair is:
-        //  - a pair whose treatment a reaction changed has the treatment of its last entry in the polymer table:
-        //    excluded, scaled, or in full;
-        //  - any other pair of one molecule has the treatment of its component (only the pairs three bonds apart
-        //    are looked at: a nearer one is excluded there);
-        //  - any other pair of two molecules, three bonds apart through a polymer bond, is an ordinary pair in
-        //    full.
-        // Only the 1-4 pairs of the components and the pairs the polymer table scales were listed. The table has
-        // no entry for a pair whose treatment a reaction did not change, so with 1-4 scalings of one the 1-4 pairs
-        // across a polymer bond (in full before the bond and after it) were in no list and lost their Van der
-        // Waals interaction; so did a pair of a monomer that a reaction released to a full 1-4 pair. And a 1-4
-        // pair of a monomer that a broken bond moved beyond three bonds, in full before and after, was still
-        // listed, on top of the full pair that LAMMPS computes for it.
-        // The atoms are indexed in the molecule span, as in the polymer table.
-        const std::size_t numberOfMoleculeAtoms = lammpsIdOfMoleculeAtom.size();
-        const std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
-        std::unordered_map<std::size_t, std::uint32_t> moleculeAtomOfId{};
-        for (std::size_t i = 0; i < numberOfMoleculeAtoms; ++i)
-        {
-          if (lammpsIdOfMoleculeAtom[i] != 0) moleculeAtomOfId.emplace(lammpsIdOfMoleculeAtom[i], static_cast<std::uint32_t>(i));
-        }
-        std::vector<std::uint32_t> exportedMoleculeOf(numberOfMoleculeAtoms, none);
-        for (std::size_t m = 0; m < exportedMolecules.size(); ++m)
-        {
-          const auto &[c, firstAtom] = exportedMolecules[m];
-          for (std::size_t local = 0; local < components[c].atoms.size(); ++local)
-          {
-            const std::size_t index = firstAtom + local - numberOfFrameworkAtoms;
-            if (index < numberOfMoleculeAtoms) exportedMoleculeOf[index] = static_cast<std::uint32_t>(m);
-          }
-        }
-        std::vector<std::vector<std::uint32_t>> bondedTo(numberOfMoleculeAtoms);
-        for (const BondedEntry &bond : topology.bondList)
-        {
-          const auto a = moleculeAtomOfId.find(bond.atoms[0]);
-          const auto b = moleculeAtomOfId.find(bond.atoms[1]);
-          if (a == moleculeAtomOfId.end() || b == moleculeAtomOfId.end()) continue;  // a bond of the framework
-          bondedTo[a->second].push_back(b->second);
-          bondedTo[b->second].push_back(a->second);
-        }
-
-        std::size_t beyondTheBonds = 0;
-        for (std::uint32_t u = 0; u < numberOfMoleculeAtoms; ++u)
-        {
-          // the atoms within three exported bonds of 'u', with their number of bonds
-          std::map<std::uint32_t, std::size_t> bondsTo{{u, 0uz}};
-          std::vector<std::uint32_t> frontier{u};
-          for (std::size_t depth = 1; depth <= 3 && !frontier.empty(); ++depth)
-          {
-            std::vector<std::uint32_t> next{};
-            for (std::uint32_t atom : frontier)
-            {
-              for (std::uint32_t neighbour : bondedTo[atom])
-              {
-                if (bondsTo.try_emplace(neighbour, depth).second) next.push_back(neighbour);
-              }
-            }
-            frontier = std::move(next);
-          }
-
-          // the pairs of 'u' that the polymer table has (each pair once, at its first atom)
-          for (auto it = polymerPairs.lower_bound({u, 0u}); it != polymerPairs.end() && it->first[0] == u; ++it)
-          {
-            const std::uint32_t v = it->first[1];
-            const PolymerLinkTable::PairCorrection &correction = *it->second;
-            if (v >= numberOfMoleculeAtoms) continue;
-            // (an atom of a molecule that is not exported, a fractional one, has no id)
-            if (lammpsIdOfMoleculeAtom[u] == 0 || lammpsIdOfMoleculeAtom[v] == 0) continue;
-            if (!bondsTo.contains(v))
-            {
-              // LAMMPS computes this pair in full (bonds that are not exported, those of a rigid molecule, are
-              // not there to count along)
-              if (correction.wanted != PolymerLinkTable::PairState::Full) ++beyondTheBonds;
-              continue;
-            }
-            if (correction.wanted == PolymerLinkTable::PairState::Excluded) continue;
-            const bool scaled = correction.wanted == PolymerLinkTable::PairState::Scaled;
-            listPair(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v,
-                     scaled ? correction.wantedScaling.scalingVDW : 1.0, scaled && correction.wantedScaling.pair14,
-                     "polymer overlay", forceField.cutOffMoleculeVDW);
-          }
-
-          // the other pairs three bonds apart
-          for (const auto &[v, bonds] : bondsTo)
-          {
-            if (bonds != 3 || v <= u || polymerPairs.contains({u, v})) continue;
-            if (exportedMoleculeOf[u] == none || exportedMoleculeOf[v] == none) continue;
-            if (exportedMoleculeOf[u] != exportedMoleculeOf[v])
-            {
-              listPair(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v, 1.0, false, "polymer overlay",
-                       forceField.cutOffMoleculeVDW);
-              continue;
-            }
-            const auto &[c, firstAtom] = exportedMolecules[exportedMoleculeOf[u]];
-            const Component &component = components[c];
-            if (component.rigid) continue;
-            const std::size_t localU = numberOfFrameworkAtoms + u - firstAtom;
-            const std::size_t localV = numberOfFrameworkAtoms + v - firstAtom;
-            const IntraMolecularExclusions &exclusions = component.intraMolecularPotentials.exclusions;
-            if (exclusions.isExcluded(localU, localV)) continue;
-            const IntraMolecularExclusions::ScaledPair scaling = exclusions.scalingOf(localU, localV);
-            listPair(numberOfFrameworkAtoms + u, numberOfFrameworkAtoms + v, scaling.scalingVDW, scaling.pair14,
-                     component.name, forceField.cutOffMoleculeVDW);
-          }
-        }
+        const std::size_t beyondTheBonds = forEachPairOfThePolymerOverlay(
+            [&](std::size_t atomA, std::size_t atomB, double scalingVDW, double, bool pair14, std::size_t,
+                const std::string &owner)
+            { listPair(atomA, atomB, scalingVDW, pair14, owner, forceField.cutOffMoleculeVDW); });
         if (beyondTheBonds > 0)
         {
           topology.warnings.push_back(std::format(
@@ -1562,6 +1678,17 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
           listPair(pair[0], pair[1], frameworkSpecial.vdw14, framework14Table, "framework",
                    forceField.cutOffFrameworkVDW);
         }
+      }
+      // The shift of the list is one setting for all of its lines. It was switched off whenever the force field
+      // shifts its pairs, on the ground that an intramolecular pair of RASPA is not shifted; it is, so that every
+      // listed pair of a shifted force field was above its energy in RASPA by the scaled shift.
+      topology.listShift = shiftedPairs > 0 && shiftedPairs >= unshiftedPairs;
+      if (shiftedPairs > 0 && unshiftedPairs > 0)
+      {
+        topology.warnings.push_back(std::format(
+            "{} listed 1-4 pairs are shifted to zero at the cut-off in RASPA and {} are not; 'pair_modify shift' is "
+            "one setting for all pairs of pair_style list, which is written with shift {}",
+            shiftedPairs, unshiftedPairs, topology.listShift ? "yes" : "no"));
       }
       if (forceSwitchedPairs > 0)
       {

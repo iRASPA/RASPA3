@@ -471,6 +471,12 @@ export struct System
   // no semi-flexible molecules are present. Maintained during molecular dynamics; derived from the
   // atom positions at the molecular-dynamics/hybrid-Monte-Carlo boundary via 'initializeGroupData'.
   std::vector<GroupState> groupData;
+  // Whether 'groupData' is kept aligned with the molecules ('initializeGroupData' has made it). That was told by
+  // the list not being empty, which it also is when the last semi-flexible molecule has left: the states of the
+  // next one to come in were then not made, and the list stayed empty next to a molecule that needs them. It is
+  // not stored: a system that is read back has it from the list it read.
+  bool groupDataInUse{false};
+  bool keepsGroupData() const { return groupDataInUse || !groupData.empty(); }
   // Rigid-body state of every Rigid framework group (separate from molecule groupData).
   std::vector<GroupState> frameworkGroupData;
   std::vector<double> electricPotential;

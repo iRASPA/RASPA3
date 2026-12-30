@@ -1778,3 +1778,51 @@ TEST(energy_bet_area, the_monolayer_point_between_three_pressures)
   // Pressures out of order give nothing.
   EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(at(0.2), at(0.1), at(0.3)));
 }
+
+// The lattice gas with neighbours is the solution of its equations, found by damped iteration from the empty and
+// from the full lattice. The iteration stopped where the largest change of an occupancy was below 1e-10 as a
+// number: at the pressures where every occupancy is below that it stopped after its first step, at four tenths of
+// the occupancy. In that range the sites do not feel each other and the isotherm is that of the sites alone.
+TEST(energy_bet_area, the_lattice_gas_with_neighbours_has_the_henry_limit_of_its_sites)
+{
+  const double kT = 1.0;
+  const double qL = 1.0;
+  // exp((-q_L - U) / kT) = exp(-38) and exp(-34): occupancies of 1e-17 to 1e-12 over the pressure range
+  const std::array<LatticeSite, 3> sites{{{1.0, 38.0 - qL}, {1.0, 38.0 - qL}, {1.0, 34.0 - qL}}};
+  const std::array<std::vector<std::uint32_t>, 3> neighbours{{{1u, 2u}, {0u, 2u}, {0u, 1u}}};
+
+  const LatticeIsotherm alone = latticeGasIsothermLogHenry(sites, std::nullopt, kT, qL);
+  const LatticeIsotherm coupled = latticeGasIsothermLogHenry(sites, std::nullopt, kT, qL, neighbours);
+  ASSERT_FALSE(alone.isotherm.empty());
+  ASSERT_EQ(coupled.isotherm.size(), alone.isotherm.size());
+  for (std::size_t i = 0; i < alone.isotherm.size(); ++i)
+  {
+    ASSERT_EQ(coupled.isotherm[i].relativePressure, alone.isotherm[i].relativePressure);
+    const double expected = alone.isotherm[i].moleculesPerCell;
+    ASSERT_GT(expected, 0.0);
+    ASSERT_LT(expected, 1.0e-10);
+    EXPECT_NEAR(coupled.isotherm[i].moleculesPerCell, expected, 1.0e-6 * expected)
+        << "x = " << alone.isotherm[i].relativePressure;
+  }
+}
+
+// The monolayer point through three points divides by the three loadings. Only the middle one was asked to be an
+// amount: with nought, a negative number or no number at either of the others the parabola was that of an infinity
+// or of a negative ordinate, and a point came out of it.
+TEST(energy_bet_area, the_monolayer_point_through_three_points_asks_for_three_loadings)
+{
+  const IsothermPoint below{0.05, 2.0};
+  const IsothermPoint at{0.1, 3.0};
+  const IsothermPoint above{0.2, 3.5};
+  ASSERT_TRUE(BETSurfaceArea::monolayerPointThrough(below, at, above));
+
+  const double infinity = std::bit_cast<double>(0x7ff0000000000000ull);
+  const double noNumber = std::bit_cast<double>(0x7ff8000000000000ull);
+  for (const double loading : {0.0, -1.0, infinity, -infinity, noNumber})
+  {
+    EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(IsothermPoint{0.05, loading}, at, above));
+    EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(below, IsothermPoint{0.1, loading}, above));
+    EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(below, at, IsothermPoint{0.2, loading}));
+  }
+  EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(below, at, IsothermPoint{noNumber, 3.5}));
+}

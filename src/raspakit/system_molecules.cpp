@@ -498,7 +498,10 @@ void System::exchangeMolecule(System& other, std::size_t selectedComponent, std:
     const std::ptrdiff_t first = static_cast<std::ptrdiff_t>(groupDataOffsetOfMolecule(selectedComponent, molecule));
     const std::ptrdiff_t otherFirst =
         static_cast<std::ptrdiff_t>(other.groupDataOffsetOfMolecule(selectedComponent, otherMolecule));
-    if (!groupData.empty() && !other.groupData.empty())
+    // (a side keeps the states or does not; that was told by its list not being empty, and the list of a side
+    // with this one molecule is empty between the two calls below, so that its states were taken out and not put
+    // back)
+    if (keepsGroupData() && other.keepsGroupData())
     {
       std::swap_ranges(groupData.begin() + first, groupData.begin() + first + groups,
                        other.groupData.begin() + otherFirst);
@@ -507,7 +510,8 @@ void System::exchangeMolecule(System& other, std::size_t selectedComponent, std:
     {
       for (System* side : {this, &other})
       {
-        if (side->groupData.empty()) continue;
+        if (!side->keepsGroupData()) continue;
+        side->groupDataInUse = true;
         const std::size_t slot = side == this ? molecule : otherMolecule;
         side->groupDataMoleculeDeleted(selectedComponent, slot);
         side->groupDataMoleculeInserted(selectedComponent, slot);
@@ -643,6 +647,9 @@ void System::exchangeConfiguration(System& other)
   std::swap(moleculeData, other.moleculeData);
   // rigid-body state of semi-flexible molecules: derived from the positions, so it moves with them
   std::swap(groupData, other.groupData);
+  // (and with it whether it is kept: a list that is empty because the last semi-flexible molecule left goes to
+  // the other system as that, and not as the list of a system that never made one)
+  std::swap(groupDataInUse, other.groupDataInUse);
   // the Monte Carlo cell lists describe the previous configurations; rebuilt lazily on first use
   invalidateCellList();
   other.invalidateCellList();

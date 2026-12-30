@@ -1,5 +1,11 @@
 // Production PCG kernels on a small SPD system (A=I, b=e_0). Deliberately seed
 // a residual gap to exercise true-residual replacement independently of GPU rounding.
+//
+// This check is behind the solver it tests and does not build against it. 'molecular_pcg::solve' has since taken
+// a fourth argument (the self term), calls the product and the dot product with a stream and a stop flag as well,
+// and reads fields of the workspace that 'Work' below does not have ('inductionStreams', 'iterationGraph',
+// 'reciprocal', 'physical', 'rec_field', 'partial'; see the workspaces of full_water.cu and full_co2.cu). It
+// has to be brought up to that interface with the CUDA toolchain at hand, which builds it and runs it.
 #include <math_constants.h>
 #include "../full-electrostatics/molecular_pcg.cuh"
 #include <array>

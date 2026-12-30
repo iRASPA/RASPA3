@@ -410,15 +410,37 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
                0.5 * parameters[2] * std::pow(std::numbers::pi, parameters[2] - 1.0) * temp * temp *
                    std::pow(std::numbers::pi - parameters[1], 3.0)) *
               exp_term;
-      gamma = (parameters[0] *
-               (std::pow(theta, parameters[2] - 1.0) * (theta - parameters[1]) * (theta + parameters[1] - 2.0 * std::numbers::pi) *
-                    ((parameters[2] + 4.0) * theta * theta -
-                     2.0 * std::numbers::pi * (parameters[2] + 2.0) * theta + parameters[2] * parameters[1] *
-                                                                                      (2.0 * std::numbers::pi - parameters[1])) -
-                parameters[2] * std::pow(std::numbers::pi, parameters[2] - 1.0) * (theta - parameters[1]) *
-                    std::pow(std::numbers::pi - parameters[1], 3.0)) *
-               exp_term) /
-              sin_theta;
+      if (theta == 0.0 && parameters[2] < 1.0)
+      {
+        // The derivative is n theta^(n-1) A + theta^n A' less that of the second term, with A the product of the two
+        // squares, and below it is written with theta^(n-1) taken out of the first two. At a bend of nought that
+        // power is one over nought for an exponent n below one, times a bracket that is nought there for n = 0: not
+        // a number, in the gradient and the strain derivative, for a form that is a quartic with an ordinary slope
+        // then. Its first term is left out at that angle: it is nought for n = 0, and for an exponent between
+        // nought and one the slope is not bounded there and the direction it acts along is none (the two arms lie
+        // on each other), so that there is no force to give. (The expression below is not worked out at all then:
+        // it was, before this one took its place, and the power of nought is an infinity that the compiler is
+        // told does not occur.)
+        const double n = parameters[2];
+        const double slopeOfTheSquares = 2.0 * temp * temp2 * (temp + temp2);
+        gamma = (parameters[0] *
+                 ((n == 0.0 ? slopeOfTheSquares : 0.0) -
+                  n * std::pow(std::numbers::pi, n - 1.0) * temp * std::pow(std::numbers::pi - parameters[1], 3.0)) *
+                 exp_term) /
+                sin_theta;
+      }
+      else
+      {
+        gamma = (parameters[0] *
+                 (std::pow(theta, parameters[2] - 1.0) * (theta - parameters[1]) *
+                      (theta + parameters[1] - 2.0 * std::numbers::pi) *
+                      ((parameters[2] + 4.0) * theta * theta - 2.0 * std::numbers::pi * (parameters[2] + 2.0) * theta +
+                       parameters[2] * parameters[1] * (2.0 * std::numbers::pi - parameters[1])) -
+                  parameters[2] * std::pow(std::numbers::pi, parameters[2] - 1.0) * (theta - parameters[1]) *
+                      std::pow(std::numbers::pi - parameters[1], 3.0)) *
+                 exp_term) /
+                sin_theta;
+      }
       if (std::numbers::pi - theta < 1.0e-7)
       {
         // The form is smooth at the straight bend for every p_1, with dU/dtheta = 0 there. The two terms above cancel

@@ -440,9 +440,14 @@ std::string writeInputScript(const Topology &topology)
                                                                                        : "geometric";
     std::print(out, "pair_modify mix {}{}{}\n", mix, topology.anyTail ? " tail yes" : "",
                topology.anyShift ? " shift yes" : "");
-    // (an intramolecular pair of RASPA is not shifted, whatever the pairs between molecules are: the listed pairs
-    // would otherwise be shifted to zero at their cut-off with the others)
-    if (listed && topology.anyShift) std::print(out, "pair_modify pair list shift no\n");
+    // The line above is for every sub-style, the list included. An intramolecular pair of RASPA is shifted as a
+    // pair between molecules is, so the list is left with that setting where its pairs are shifted in RASPA; the
+    // shift was switched off for it whenever the force field shifts, which left every listed pair without the
+    // scaled shift that RASPA takes off it. Only a list whose pairs differ from the others is given a line.
+    if (listed && topology.listShift != topology.anyShift)
+    {
+      std::print(out, "pair_modify pair list shift {}\n", topology.listShift ? "yes" : "no");
+    }
   }
   if (topology.useCharge && topology.chargeMethod == ForceField::ChargeMethod::Ewald)
   {

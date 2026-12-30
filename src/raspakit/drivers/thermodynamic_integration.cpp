@@ -23,6 +23,7 @@ import double3;
 import double3x3;
 import property_lambda_probability_histogram;
 import mc_moves;
+import mc_moves_move_types;
 import system_preparation;
 import mc_moves_cputime;
 import mc_moves_statistics;
@@ -489,6 +490,10 @@ void ThermodynamicIntegration::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice: as in the output of the Monte Carlo drivers,
+  // without which the totals of a run of two boxes had the move twice and the shares added to more than all)
+  total.countPairedMovesOnce({Move::Types::GibbsVolume});
+  countTotal.countPairedMovesOnce({Move::Types::GibbsVolume});
 
   for (std::size_t system_id{0}; System& system : systems)
   {

@@ -2170,3 +2170,18 @@ TEST(BondDipoles, MobileFrameworkEndpointForces)
     }
   }
 }
+
+// The Fourier energy of a single ion is taken at the start of every run, whatever the charge method. It divides by
+// the volume and its self term by nothing, but its prefactors hold alpha: without an Ewald sum (an alpha of nought)
+// the factor exp(-k^2 / (4 alpha^2)) / k^2 and the rest are nought over nought. There is no Fourier energy then.
+TEST(Ewald, the_fourier_energy_of_a_single_ion_without_an_ewald_sum_is_nought)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  forceField.automaticEwald = false;
+  forceField.EwaldAlpha = 0.0;
+  forceField.numberOfWaveVectors = int3(8, 8, 8);
+  std::vector<std::complex<double>> eik_x, eik_y, eik_z, eik_xy;
+  const double energy = Interactions::computeEwaldFourierEnergySingleIon(
+      eik_x, eik_y, eik_z, eik_xy, forceField, SimulationBox(25.0, 25.0, 25.0), double3(1.0, 2.0, 3.0), 1.0);
+  EXPECT_EQ(energy, 0.0);
+}

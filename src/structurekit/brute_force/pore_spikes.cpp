@@ -331,10 +331,22 @@ bool aWiderSphereHolds(const BruteForceStructure &structure, const BruteForceVox
   }
   if (!boxesRanOut) return false;
 
+  // The atoms gathered are those with a say in the voxels left open, up to 'furthest' and a margin from the
+  // point. The climb goes anywhere inside the sphere, and where that reach is less than two radii it comes to
+  // places where an atom that was not gathered is the nearest: the room there came out above the radius, which
+  // ended the climb at that place, and the whole structure, asked at the end, said no. A sphere that fits
+  // elsewhere was then not found. For the climb the atoms are gathered to two radii, so that the room at every
+  // place inside the sphere is the room there wherever it is no more than the radius.
+  bool gatheredForTheSphere = nearbyOnly;
+  if (nearbyOnly && furthest + 2.0 * slack < 2.0 * radius)
+  {
+    gatheredForTheSphere = structure.atomsWithin(position, 2.0 * radius + roundingOfTheGrid, atoms);
+  }
+
   // The room at any offset inside the sphere, by every atom gathered for it.
   auto roomAnywhere = [&](const double3 &offset)
   {
-    if (!nearbyOnly) return structure.clearance(position + offset);
+    if (!gatheredForTheSphere) return structure.clearance(position + offset);
     double least = std::numeric_limits<double>::max();
     for (const BruteForceStructure::Neighbour &atom : atoms)
     {
@@ -371,8 +383,7 @@ bool aWiderSphereHolds(const BruteForceStructure &structure, const BruteForceVox
     if (!moved) step *= 0.5;
   }
 
-  // The atoms gathered are those that have a say where the halving looked, and the climb may have left there:
-  // so what it found is asked of the whole structure before it is taken for a sphere that fits.
+  // (what the climb found is asked of the whole structure before it is taken for a sphere that fits)
   return bestRoom > radius && structure.clearance(position + best) > radius;
 }
 

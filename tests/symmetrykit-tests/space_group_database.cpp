@@ -11,6 +11,8 @@ import skseitzintegermatrix;
 import skspacegroup;
 import skspacegroupdatabase;
 import skspacegroupsetting;
+import skasymmetricunit;
+import skintegersymmetryoperationset;
 import skpointgroup;
 import sktransformationmatrix;
 import skboundingbox;
@@ -337,5 +339,46 @@ TEST(SpaceGroupDatabase, EveryTransformationCarriesTheStandardSettingToItsOwn)
     }
     EXPECT_TRUE(integral) << where << ": the carried rotations are not matrices of integers";
     EXPECT_EQ(carried, own) << where;
+  }
+}
+
+// The asymmetric unit of a setting is a box that holds one image of every point of the cell. The box of the first
+// origin choice of P n -3 m (Hall 521) was [1/2, 1) x [1/2, 1) x [1/4, 3/4], open at one with its lower bound above
+// nought: a coordinate of nought was in it at neither end, and no image of a point on (0, y, 1/2) was inside, so
+// that an atom there was left where it was instead of moved into the unit. Asked of every setting here, on the
+// points of a grid that holds the special positions.
+TEST(SpaceGroupDatabase, EveryPointHasAnImageInTheAsymmetricUnit)
+{
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const SKAsymmetricUnit unit = setting.asymmetricUnit();
+    const auto operations = setting.fullSeitzMatrices().operations;
+    const int grid = hallNumber == 521 ? 24 : 12;
+    std::size_t outside = 0;
+    double3 example{};
+    for (int i = 0; i < grid; ++i)
+    {
+      for (int j = 0; j < grid; ++j)
+      {
+        for (int k = 0; k < grid; ++k)
+        {
+          const double3 point(double(i) / grid, double(j) / grid, double(k) / grid);
+          const bool inside = std::ranges::any_of(operations, [&](const SKSeitzIntegerMatrix& operation)
+          {
+            return unit.contains(operation.rotation * point +
+                                 double3(double(operation.translation.x) / 24.0, double(operation.translation.y) / 24.0,
+                                         double(operation.translation.z) / 24.0));
+          });
+          if (!inside)
+          {
+            if (outside == 0) example = point;
+            ++outside;
+          }
+        }
+      }
+    }
+    EXPECT_EQ(outside, 0uz) << describe(hallNumber) << ": no image of (" << example.x << ", " << example.y << ", "
+                            << example.z << ") is in the asymmetric unit";
   }
 }

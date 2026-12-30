@@ -79,6 +79,7 @@ RunningEnergy Interactions::computePolarizationEnergyNeighborDifference(const Fo
     double3 electricFieldOld = electricField[i];
     const double3 electricFieldNew = electricFieldOld + electricFieldDelta[i];
     if (!updated.empty()) updated[i] = electricFieldNew;
+    if (polarizability == 0.0) continue;  // (see 'polarizationEnergy')
     energy.polarization -= 0.5 * polarizability *
                            (double3::dot(electricFieldNew, electricFieldNew) -
                             double3::dot(electricFieldOld, electricFieldOld));
@@ -385,8 +386,10 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
     }
     if (replaced[atoms[i].moleculeId]) continue;
     scratch[i] += stored[i];
-    difference -= 0.5 * scaledPolarizability(ff, atoms[i]) *
-                  (scratch[i].length_squared() - stored[i].length_squared());
+    // (a site without polarizability has no such energy, whatever its field is: as in 'polarizationEnergy')
+    const double polarizability = scaledPolarizability(ff, atoms[i]);
+    if (polarizability == 0.0) continue;
+    difference -= 0.5 * polarizability * (scratch[i].length_squared() - stored[i].length_squared());
   }
 
   if (!added.empty())
@@ -640,6 +643,7 @@ double Interactions::computePolarizationDUdlambda(const System& system, std::siz
   {
     if (static_cast<std::size_t>(moleculeAtoms[i].groupId) != groupId) continue;
     const double polarizability = scaledPolarizability(forceField, moleculeAtoms[i], 1.0);
+    if (polarizability == 0.0) continue;  // (see 'polarizationEnergy')
     value -= 0.5 * polarizability * double3::dot(electricField[i], electricField[i]);
   }
 

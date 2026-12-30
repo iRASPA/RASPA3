@@ -1001,7 +1001,7 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 double sitePotential(double theta, double t, double W, double kT)
 {
   // (theta ln theta is nought at nought, where an occupancy below the smallest double lands)
-  double mixing = (theta > 0.0 ? theta * std::log(theta) : 0.0) + (1.0 - theta) * std::log(1.0 - theta);
+  double mixing = (theta > 0.0 ? theta * std::log(theta) : 0.0) + (1.0 - theta) * std::log1p(-theta);
   return -t * theta + 0.5 * W * theta * theta + kT * mixing;
 }
 
@@ -1401,21 +1401,27 @@ LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, s
 
   auto relax = [&](std::vector<double> &theta, double mu)
   {
+    // The iteration has converged where every occupancy is where its own equation puts it, to ten digits of that
+    // occupancy. It was stopped where the largest change was below 1e-10 as a number: at the low pressures, where
+    // every occupancy is below that, this held at the first pass, after one damped step, so that the dilute branch
+    // was at 0.4 of its value coming up from nothing and stayed some percent off from point to point; the Henry
+    // limit of the coupled model was then not that of the model without neighbours, which it is the same as.
     constexpr std::size_t maximumIterations = 1000uz;
     constexpr double mixing = 0.4;
     constexpr double tolerance = 1e-10;
+    constexpr double smallest = 1e-300;  // (an occupancy below it is nought: the two are not told apart)
     for (std::size_t iteration = 0uz; iteration < maximumIterations; ++iteration)
     {
-      double largestChange = 0.0;
+      bool converged = true;
       for (std::size_t i = 0uz; i < sites.size(); ++i)
       {
         const double field = fieldAt(theta, i);
         const double argument = std::clamp((mu - sites[i].energy - pairEnergy * field) / kT, -700.0, 700.0);
         const double target = 1.0 / (1.0 + std::exp(-argument));
-        largestChange = std::max(largestChange, std::fabs(target - theta[i]));
+        if (std::fabs(target - theta[i]) > tolerance * std::max({target, theta[i], smallest})) converged = false;
         theta[i] += mixing * (target - theta[i]);
       }
-      if (largestChange < tolerance) break;
+      if (converged) break;
     }
   };
 
@@ -1431,7 +1437,9 @@ LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, s
       const double t = std::clamp(theta[i], 1e-300, 1.0 - 1e-16);
       const double capacity = sites[i].capacity;
       omega += capacity * (sites[i].energy - mu) * t;
-      omega += capacity * kT * (t * std::log(t) + (1.0 - t) * std::log(1.0 - t));
+      // (log1p: as log(1 - t) the second term is nought below t = 1e-16, where it is -t, of the size of the
+      // first term over its logarithm)
+      omega += capacity * kT * (t * std::log(t) + (1.0 - t) * std::log1p(-t));
       omega += 0.5 * pairEnergy * capacity * t * fieldAt(theta, i);
     }
     return omega;
@@ -1562,6 +1570,14 @@ std::optional<BETSurfaceArea::ThreePointMonolayer> BETSurfaceArea::monolayerPoin
   const std::array<double, 3> x{below.relativePressure, at.relativePressure, above.relativePressure};
   const std::array<double, 3> loading{below.moleculesPerCell, at.moleculesPerCell, above.moleculesPerCell};
   if (!(x[0] > 0.0) || !(x[2] < 1.0) || !(x[1] > x[0]) || !(x[2] > x[1])) return std::nullopt;
+  // Three loadings that are amounts: each is divided by below. Only the middle one was looked at, and after the
+  // division: a loading of nought or less, or one that is no number, at either of the two other pressures (the
+  // isotherms that are read here have none, see 'onePerPressure'; a caller of this function may) gave a point
+  // between the three out of an infinity or of a negative y.
+  for (std::size_t j = 0; j < 3; ++j)
+  {
+    if (!isBoundedValue(x[j]) || !(loading[j] > 0.0) || !isBoundedValue(loading[j])) return std::nullopt;
+  }
   std::array<double, 3> y{};
   for (std::size_t j = 0; j < 3; ++j) y[j] = x[j] / (loading[j] * (1.0 - x[j]));
   const auto lagrange = [&](double pressure)
@@ -1573,13 +1589,14 @@ std::optional<BETSurfaceArea::ThreePointMonolayer> BETSurfaceArea::monolayerPoin
   const auto h = [&](const std::array<double, 3> &basis)
   { return basis[0] * y[0] + basis[1] * y[1] + basis[2] * y[2]; };
   const auto atZero = lagrange(0.0), atOne = lagrange(1.0);
-  const double ratio = h(atOne) / h(atZero);
 
   // The point lies between the three pressures when the middle one holds the largest of the three products and h
   // stays positive there, and its loading lies between theirs. Otherwise the middle one is the point: three loadings
   // that scatter bend the parabola, and its point held up to 7% more than any of them.
   ThreePointMonolayer middle{x[1], loading[1], {0.0, 1.0, 0.0}};
-  if (!(middle.capacity > 0.0) || !isBoundedValue(middle.capacity)) return std::nullopt;
+  // (a parabola that is nought at a pressure of nought has no ratio to take)
+  if (h(atZero) == 0.0) return middle;
+  const double ratio = h(atOne) / h(atZero);
   if (!(ratio > 0.0) || !isBoundedValue(ratio)) return middle;
   const double pressure = 1.0 / (1.0 + std::sqrt(ratio));
   if (!(pressure >= x[0]) || !(pressure <= x[2])) return middle;

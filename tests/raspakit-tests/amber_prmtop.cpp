@@ -868,3 +868,39 @@ TEST(amber_prmtop, a_chamber_override_keeps_the_14_pair_of_the_file_when_the_14_
   // (the sodium-chloride pair of the file does not follow the mixing rule)
   EXPECT_GE(overridesWithoutA14Pair, 1uz);
 }
+
+// The ideal geometry of a rigid molecule of three atoms is that of an atom bonded to the two others at one length.
+// That atom was taken to be the heaviest one: in a molecule whose middle atom is the lightest (carbon dioxide) an
+// end atom was the "oxygen of the water", and one of its two distances was given to both, so that the molecule that
+// the simulation ran with was another triangle than the one of the topology. The waters of the file, with the
+// masses of carbon in the middle and oxygen at the ends, keep their geometry.
+TEST(amber_prmtop, a_rigid_three_site_molecule_with_the_lightest_atom_in_the_middle_keeps_its_shape)
+{
+  TestFiles files;
+  std::string text = prmtopText;
+  const std::string masses =
+      "  1.00800000E+00  1.00800000E+00  1.60000000E+01  1.00800000E+00  1.00800000E+00\n"
+      "  1.60000000E+01  1.00800000E+00  1.00800000E+00  1.60000000E+01  1.00800000E+00\n"
+      "  1.00800000E+00  2.29900000E+01  3.54500000E+01\n";
+  const std::string lightInTheMiddle =
+      "  1.00800000E+00  1.00800000E+00  1.20100000E+01  1.60000000E+01  1.60000000E+01\n"
+      "  1.20100000E+01  1.60000000E+01  1.60000000E+01  1.20100000E+01  1.60000000E+01\n"
+      "  1.60000000E+01  2.29900000E+01  3.54500000E+01\n";
+  const std::size_t at = text.find(masses);
+  ASSERT_NE(at, std::string::npos);
+  text.replace(at, masses.size(), lightInTheMiddle);
+  writeText(files.prmtop, text.c_str());
+
+  const AMBER::ReadResult result = AMBER::readPrmtop(files.prmtop, files.inpcrd);
+  ASSERT_GE(result.components.size(), 2uz);
+  const AMBER::ReadComponent &water = result.components[1];
+  ASSERT_TRUE(water.rigid);
+  ASSERT_EQ(water.atomsPerMolecule, 3uz);
+  const nlohmann::json &atoms = water.definition["PseudoAtoms"];
+  const double3 middle(atoms[0][1][0], atoms[0][1][1], atoms[0][1][2]);
+  const double3 first(atoms[1][1][0], atoms[1][1][1], atoms[1][1][2]);
+  const double3 second(atoms[2][1][0], atoms[2][1][1], atoms[2][1][2]);
+  EXPECT_NEAR((middle - first).length(), 0.9572, 1e-9);
+  EXPECT_NEAR((middle - second).length(), 0.9572, 1e-9);
+  EXPECT_NEAR((first - second).length(), 1.5136, 1e-9);
+}

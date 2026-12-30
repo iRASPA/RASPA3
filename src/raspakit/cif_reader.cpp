@@ -433,8 +433,19 @@ void CIFReader::parseSymmetry(std::string& string)
   if ((string == std::string("_space_group_it_number")) || (string == std::string("_space_group.it_number")) ||
       (string == std::string("_symmetry_int_tables_number")) || (string == std::string("_symmetry.int_tables_number")))
   {
-    spaceGroupInternationalNumber = scanInt();
-    hallNumberOfInternationalNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(*spaceGroupInternationalNumber);
+    // (as for the symbols above: a number that names no group, the nought that a placeholder '?' or '.' is read
+    // as, leaves the group of an earlier tag of this kind. It was assigned as it came, and a file that gives the
+    // number under one name and a placeholder under the other was expanded in P 1.)
+    const std::size_t number = scanInt();
+    if (const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(number))
+    {
+      spaceGroupInternationalNumber = number;
+      hallNumberOfInternationalNumber = hallNumber;
+    }
+    else if (!spaceGroupInternationalNumber.has_value())
+    {
+      spaceGroupInternationalNumber = number;
+    }
   }
 
   // The setting is taken from the most specific tag the block gives, whatever the order of the tags: the Hall

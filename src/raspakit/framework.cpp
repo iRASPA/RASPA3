@@ -451,6 +451,15 @@ void Framework::applyFrameworkDefinition(const ForceField& forceField,
 void Framework::setRigid(const ForceField& forceField, bool makeRigid)
 {
   if (rigid == makeRigid) return;
+  // A framework with groups is flexible: the reader of its definition and the reader of the input both refuse
+  // the two together, and the code that asks 'rigid' and 'isMixed' takes them to exclude each other (the
+  // thermostats, the molecular pressure, the rebuild for a framework, the layout of the minimization). This call
+  // made such a framework rigid with its groups still on it.
+  if (makeRigid && mixed)
+  {
+    throw std::runtime_error(
+        "[Framework]: a framework with 'Groups' cannot be made rigid; its groups require Type 'Flexible'\n");
+  }
   rigid = makeRigid;
   setBondDipoles(bondDipoleDefinitions);
   generateIntraMolecularPotentials(forceField);

@@ -403,13 +403,125 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     // planes face that sliver or the one opposite it on the sphere: for contacts on a circle a little off the
     // great one (all at one small height, the plain case) the heights over the tilted plane are below it between
     // the two contacts it goes through and above it outside them, and their sum had the wrong sign more often
-    // than not. Their planes are now turned to face the contacts as a whole: the sum over the planes of the
+    // than not. Their planes were then turned to face the contacts as a whole: the sum over the planes of the
     // heights of all the contacts over each, sum_i (t_i x t_i+1) . sum_k t_k, the closing plane among them. That
     // is a sum of triple products as well, which the tilt does not enter, every one of them of the sign of the
     // height where the contacts are the corners of their sliver in the order they are taken in.
+    //
+    // Whether the contacts go all the way round is the widest gap between two of them in a row being less than
+    // half a turn. It was asked as whether three of them have every gap less than half a turn, which four at the
+    // corners of a square do not, the gaps of any three of them being a quarter, a quarter and a half; and the
+    // triples that decide were those same ones, so that a contact out of the plane and opposite another one on
+    // the circle, half a turn from it in every triple it is in, decided nothing: with three contacts in the plane
+    // all the way round the sum was nought, the order was left as it came, and the planes faced the hemisphere the
+    // fourth contact is not in. A triple with a gap of half a turn has a triple product of the sign of the lean
+    // like the others (it is the heights weighted with the sines of the gaps, one of which is then nought), so
+    // those are counted too.
+    //
+    // Contacts that leave half the circle open are not taken round in the order of their angles at all. They are
+    // the corners of a sliver only where their heights are convex along the arc: with heights that go up and down
+    // the plane through two contacts next to each other is a diagonal of the sliver, with contacts on both sides
+    // of it. Its sides are the edges of the convex hull of the contacts, which is found below.
     {
+      // (an angle is known to the rounding of 'atan2': a gap of half a turn is one within this of it)
+      constexpr double rounding = 1.0e-9;
+      std::size_t afterWidest = 0;
+      double widest = -1.0;
+      for (std::size_t i = 0; i < touching; ++i)
+      {
+        const std::size_t next = (i + 1) % touching;
+        const double gap = angle[order[next]] - angle[order[i]] + (next == 0 ? 2.0 * std::numbers::pi : 0.0);
+        if (gap > widest)
+        {
+          widest = gap;
+          afterWidest = next;
+        }
+      }
+
+      if (widest >= std::numbers::pi - rounding)
+      {
+        // The contacts along their arc, from one end to the other, and their convex hull: they are in one open
+        // hemisphere, where the triple product of three directions is the turn of the three points in the plane
+        // the hemisphere is projected on from the centre, so that the hull is that of points in a plane, the lower
+        // side along the arc and the upper side back. Taken counter-clockwise as seen from outside, the plane of
+        // each edge faces the hull. The turns are taken as the numbers have them: contacts in one plane to the
+        // last digits are the two ends of the arc and nothing between, a sliver of no width.
+        std::vector<std::size_t> along(touching);
+        for (std::size_t i = 0; i < touching; ++i) along[i] = order[(afterWidest + i) % touching];
+        // Ends that are opposite each other are in no open hemisphere, and the plane through them, which closes
+        // the sliver, turns with their last digits. It was left out and the planes of the others kept: those are
+        // all but one plane, and what they bound without the one that closes them is a hemisphere, for contacts
+        // whose hull is a sliver between two half circles from one end to the other. There is no patch to bound.
+        if (double3::cross(t[along.front()], t[along.back()]).length() < pairTolerance) return false;
+
+        // The hull is taken of the points themselves, in the plane they are projected on from the centre: the one
+        // that faces the middle of the arc, with one axis along the chord from end to end and the other along the
+        // pole. It was taken of the contacts in the order of their angles with the triple product for a turn, and
+        // the order of a chain has to be that of the coordinates its turns are of: two contacts at one angle and
+        // different heights (or at angles that differ in the last digit, which a pole a little off theirs makes
+        // of one angle) came in the order the sort left them in, and the chain then went back on itself, with a
+        // contact in it twice and others 1e-7 behind its planes. The points are sorted by their two coordinates,
+        // and the turn is that of those same numbers.
+        const double3 chord = t[along.back()] - t[along.front()];
+        const double3 alongTheChord = (chord - double3::dot(chord, pole) * pole).normalized();
+        const double3 middle = double3::cross(alongTheChord, pole);
+        const double3 upwards = double3::cross(middle, alongTheChord);
+        struct Point
+        {
+          double x{};
+          double y{};
+          std::size_t contact{};
+        };
+        std::vector<Point> points;
+        points.reserve(touching);
+        for (const std::size_t contact : along)
+        {
+          // A contact that is not in front of that plane: the arc is half a circle to the digits its angles are
+          // known to, with ends that the heights alone keep from being opposite. As for opposite ends, the hull
+          // is a sliver of no width, and there is no patch.
+          const double depth = double3::dot(t[contact], middle);
+          if (!(depth > 0.0)) return false;
+          points.push_back({double3::dot(t[contact], alongTheChord) / depth, double3::dot(t[contact], upwards) / depth,
+                            contact});
+        }
+        std::ranges::sort(points, [](const Point& a, const Point& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+        const auto turn = [](const Point& a, const Point& b, const Point& c)
+        { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); };
+        std::vector<std::size_t> hull;
+        {
+          std::vector<Point> corners;
+          const auto addSide = [&](const auto& side)
+          {
+            const std::size_t base = corners.size();
+            for (const Point& point : side)
+            {
+              while (corners.size() >= base + 2 && turn(corners[corners.size() - 2], corners.back(), point) <= 0.0)
+              {
+                corners.pop_back();
+              }
+              corners.push_back(point);
+            }
+            corners.pop_back();  // the last one of a side is the first one of the next
+          };
+          addSide(points);
+          addSide(std::views::reverse(points));
+          for (const Point& corner : corners) hull.push_back(corner.contact);
+        }
+
+        for (std::size_t i = 0; i < hull.size(); ++i)
+        {
+          const std::size_t a = hull[i];
+          const std::size_t b = hull[(i + 1) % hull.size()];
+          const double3 normal = double3::cross(t[a], t[b]);
+          const double length = normal.length();
+          if (length < pairTolerance) continue;  // (two contacts all but in one direction)
+          normals.push_back(normal * (1.0 / length));
+          pairs.emplace_back(a, b);
+        }
+        return !normals.empty();
+      }
+
       double sense = 0.0;
-      bool goesRound = false;
       for (std::size_t i = 0; i + 2 < touching; ++i)
       {
         for (std::size_t j = i + 1; j + 1 < touching; ++j)
@@ -418,15 +530,17 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
           {
             const double toSecond = angle[order[j]] - angle[order[i]];
             const double toThird = angle[order[k]] - angle[order[j]];
-            if (toSecond < std::numbers::pi && toThird < std::numbers::pi && toSecond + toThird > std::numbers::pi)
+            if (toSecond <= std::numbers::pi + rounding && toThird <= std::numbers::pi + rounding &&
+                toSecond + toThird >= std::numbers::pi - rounding)
             {
-              goesRound = true;
               sense += double3::dot(t[order[i]], double3::cross(t[order[j]], t[order[k]]));
             }
           }
         }
       }
-      if (!goesRound)
+      // (contacts in one plane to the last digit lean to neither side by their triples; the planes then face
+      // the contacts as a whole)
+      if (sense == 0.0)
       {
         double3 planes(0.0, 0.0, 0.0);
         double3 contacts(0.0, 0.0, 0.0);
@@ -440,10 +554,34 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
       if (sense < 0.0) std::ranges::reverse(order);
     }
 
-    for (std::size_t i = 0; i < touching; ++i)
+    // The contacts that go all the way round, in the order of their angles, are the corners of a polygon around
+    // the direction they lean to, and its sides are the planes only where it is convex. A contact that leans more
+    // than the two next to it is inside the hull of the others: the planes through it had those others behind
+    // them, by the difference of the leans. Such a corner turns the other way (the triple product of the one
+    // before it, itself and the one after it is negative, as in the hull of an open arc above) and is taken out,
+    // until none is left: a polygon around a point inside it that has no such corner is the convex hull of its
+    // corners. Corners in one plane with those next to them stay, their turn being nought.
+    std::vector<std::size_t> corners(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(touching));
+    for (bool removed = true; removed && corners.size() > 3;)
     {
-      const std::size_t a = order[i];
-      const std::size_t b = order[(i + 1) % touching];
+      removed = false;
+      for (std::size_t i = 0; i < corners.size() && corners.size() > 3; ++i)
+      {
+        const std::size_t before = corners[(i + corners.size() - 1) % corners.size()];
+        const std::size_t after = corners[(i + 1) % corners.size()];
+        if (double3::dot(t[before], double3::cross(t[corners[i]], t[after])) < 0.0)
+        {
+          corners.erase(corners.begin() + static_cast<std::ptrdiff_t>(i));
+          removed = true;
+          break;
+        }
+      }
+    }
+
+    for (std::size_t i = 0; i < corners.size(); ++i)
+    {
+      const std::size_t a = corners[i];
+      const std::size_t b = corners[(i + 1) % corners.size()];
       const double3 normal = double3::cross(t[a], t[b]);
       const double length = normal.length();
       if (length < pairTolerance) continue;

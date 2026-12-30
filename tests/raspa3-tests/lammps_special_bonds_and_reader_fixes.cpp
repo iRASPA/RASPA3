@@ -304,7 +304,8 @@ TEST(LAMMPS_SPECIAL_BONDS_AND_READER_FIXES, the_listed_14_pairs_are_part_of_the_
   }
 
   // with charges and shifted pairs, two chains of different 1-4 scalings: the Coulomb style, the Lennard-Jones
-  // style and the list, whose pairs are not shifted (an intramolecular pair of RASPA is not)
+  // style and the list, whose pairs are shifted with the others (an intramolecular pair of RASPA is the pair of the
+  // force field, shift included, times its scaling)
   {
     const ForceField forceField = chargedForceField(true);
     const Component half = readComponent(forceField, chainDefinition({"Cq", "C", "O", "Cq", "C"}, 0.5, 0.5), "half");
@@ -318,17 +319,18 @@ TEST(LAMMPS_SPECIAL_BONDS_AND_READER_FIXES, the_listed_14_pairs_are_part_of_the_
     EXPECT_NE(files.input.find("pair_coeff * * coul/long\n"), std::string::npos) << files.input;
     EXPECT_NE(files.input.find("pair_coeff * * list\n"), std::string::npos) << files.input;
     EXPECT_NE(files.input.find(" shift yes\n"), std::string::npos) << files.input;
-    EXPECT_NE(files.input.find("pair_modify pair list shift no\n"), std::string::npos) << files.input;
+    EXPECT_EQ(files.input.find("pair_modify pair list"), std::string::npos) << files.input;
     EXPECT_EQ(files.data.find("PairIJ Coeffs"), std::string::npos);
 
     // The reader takes the script as it is written: the file of the list is no sub-style and its cut-off none of
-    // the pairs, the line on the shift of the list does not undo the shift of the pairs, and the pairs of the list,
-    // which are not read, are named once (not as a wildcard that is not expanded).
+    // the pairs, a line on the shift of the list alone (which the scripts of before carry) does not undo the shift
+    // of the pairs, and the pairs of the list, which are not read, are named once (not as a wildcard that is not
+    // expanded).
     TemporaryDirectory directory;
     const std::filesystem::path dataPath = directory.path / "raspa.data";
     const std::filesystem::path inputPath = directory.path / "raspa.in";
     std::ofstream(dataPath) << files.data;
-    std::ofstream(inputPath) << files.input;
+    std::ofstream(inputPath) << files.input << "pair_modify pair list shift no\n";
     std::ofstream(directory.path / "raspa.pairs") << files.pairList;
     const LAMMPS::ReadResult read = LAMMPS::readDataFile(dataPath, inputPath);
     EXPECT_EQ(read.positions.size(), 10uz);
@@ -689,4 +691,42 @@ TEST(LAMMPS_SPECIAL_BONDS_AND_READER_FIXES, a_cvff_improper_with_a_negative_mult
       LAMMPS::improperTorsionTerms(TorsionPotential({0, 1, 2, 3}, TorsionType::CVFF, {800.0, -2.5, 0.0}));
   ASSERT_EQ(none.size(), 1uz);
   EXPECT_NE(none.front().style, "cvff");
+}
+
+// A component of which no molecule is exported has no pair in LAMMPS, and its 1-4 factors are no statement about
+// those of the system. It was analysed with the others: next to a component with other factors the 1-4 scaling was
+// "not uniform", special_bonds lj was set to nought and every 1-4 pair of the molecules that are there was moved
+// into a pair list, for a component that the data file does not hold.
+TEST(LAMMPS_SPECIAL_BONDS_AND_READER_FIXES, a_component_without_molecules_does_not_decide_the_14_factors)
+{
+  const ForceField forceField = chargedForceField();
+  const Component chain = readComponent(forceField, chainDefinition({"C", "C", "O", "C", "C"}, 0.5, 1.0), "chain");
+  const Component absent = readComponent(forceField, chainDefinition({"C", "C", "O", "C", "C"}, 1.0, 1.0), "absent");
+
+  const auto systemWith = [&](std::size_t moleculesOfTheSecond)
+  {
+    System system(forceField, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e5, 1.0, {}, {chain, absent}, {},
+                  {1uz, moleculesOfTheSecond}, 5);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t index = 0; index < atoms.size(); ++index)
+    {
+      atoms[index].position = double3(5.0 + 10.0 * static_cast<double>(index / 5), 5.0, 5.0) +
+                              chain.atoms[index % 5].position;
+    }
+    return system;
+  };
+
+  // (with a molecule of both the two factors differ, and the pairs are listed)
+  {
+    const LAMMPS::Topology both = topologyOf(systemWith(1));
+    EXPECT_FALSE(both.pairList.empty());
+    EXPECT_DOUBLE_EQ(both.special.vdw14, 0.0);
+  }
+
+  const LAMMPS::Topology topology = topologyOf(systemWith(0));
+  ASSERT_TRUE(topology.special.present);
+  EXPECT_TRUE(topology.special.uniform);
+  EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.5);
+  EXPECT_TRUE(topology.pairList.empty());
+  EXPECT_FALSE(anyContains(topology.warnings, "absent"));
 }

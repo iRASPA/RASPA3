@@ -236,3 +236,223 @@ TEST(brute_force_validation, a_second_run_keeps_nothing_of_the_first)
 
   std::filesystem::remove(framework.name + ".brute-force.txt");
 }
+
+namespace
+{
+// contacts at the given angles (in degrees) round the z axis and heights over the plane z = 0
+std::vector<double3> contactsAt(const std::vector<std::pair<double, double>>& anglesAndHeights)
+{
+  std::vector<double3> contacts;
+  for (const auto& [angle, height] : anglesAndHeights)
+  {
+    const double ring = std::sqrt(1.0 - height * height);
+    const double radians = angle * std::numbers::pi / 180.0;
+    contacts.push_back(double3(ring * std::cos(radians), ring * std::sin(radians), height));
+  }
+  return contacts;
+}
+
+// the smallest height of a contact over a plane it is not one of the two contacts of
+double lowestOverThePlanes(const std::vector<double3>& contacts, const std::vector<double3>& normals,
+                           const std::vector<std::pair<std::size_t, std::size_t>>& pairs)
+{
+  double lowest = std::numeric_limits<double>::max();
+  for (std::size_t plane = 0; plane < normals.size(); ++plane)
+  {
+    for (std::size_t contact = 0; contact < contacts.size(); ++contact)
+    {
+      if (contact == pairs[plane].first || contact == pairs[plane].second) continue;
+      lowest = std::min(lowest, double3::dot(normals[plane], contacts[contact]));
+    }
+  }
+  return lowest;
+}
+}  // namespace
+
+// Three contacts in one plane all the way round and a fourth a little off it, opposite one of the three: the patch
+// is the hemisphere the fourth is in. Which way the planes face was summed over the triples of contacts that have
+// every gap below half a turn; the fourth is half a turn from the one opposite in every triple that goes round, so
+// that only the three in the plane were asked, which lean to neither side: the planes kept the order the contacts
+// came in, and faced the other hemisphere for one of the two signs of the height. The fourth contact itself is
+// inside the hull of the three and is no corner of it.
+TEST(brute_force_solvent_excluded, a_contact_off_the_plane_and_opposite_another_decides_the_hemisphere)
+{
+  for (const double height : {1.5e-7, -1.5e-7, 7.5e-8, -7.5e-8})
+  {
+    for (const double opposite : {180.0, 300.0, 60.0})
+    {
+      const std::vector<double3> contacts = contactsAt({{0.0, 0.0}, {120.0, 0.0}, {240.0, 0.0}, {opposite, height}});
+      std::vector<double3> normals;
+      std::vector<std::pair<std::size_t, std::size_t>> pairs;
+      ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+      ASSERT_EQ(normals.size(), pairs.size());
+      ASSERT_GE(normals.size(), 3uz) << "height " << height << ", opposite " << opposite;
+      for (std::size_t plane = 0; plane < normals.size(); ++plane)
+      {
+        EXPECT_GT(double3::dot(normals[plane], contacts.back()), 0.0)
+            << "height " << height << ", opposite " << opposite << ", plane " << plane;
+        EXPECT_NE(pairs[plane].first, 3uz);
+        EXPECT_NE(pairs[plane].second, 3uz);
+      }
+      EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13) << height << " " << opposite;
+    }
+  }
+}
+
+// Contacts along half a circle, the first and the last opposite each other: their hull is a sliver between two half
+// circles from one end to the other, of no width to the digits the contacts are known to. The plane through the two
+// ends, which closes it, was left out (two opposite directions give no plane) and the planes of the others were
+// kept: all of them all but the plane of the contacts, and what they bound is a hemisphere. There is no patch. With
+// the ends a degree short of opposite the sliver has its closing plane and every contact in front of every plane.
+TEST(brute_force_solvent_excluded, contacts_along_half_a_circle_bound_no_hemisphere)
+{
+  for (const double height : {0.0, 7.5e-8})
+  {
+    const std::vector<double3> contacts = contactsAt(
+        {{0.0, height}, {180.0, height}, {30.0, height}, {60.0, height}, {90.0, height}, {120.0, height}});
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    EXPECT_FALSE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs)) << height;
+  }
+
+  const double height = 1.5e-7;
+  const std::vector<double3> contacts =
+      contactsAt({{0.0, height}, {179.0, height}, {30.0, height}, {60.0, height}, {90.0, height}, {120.0, height}});
+  std::vector<double3> normals;
+  std::vector<std::pair<std::size_t, std::size_t>> pairs;
+  ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+  ASSERT_EQ(normals.size(), contacts.size());
+  EXPECT_TRUE(std::ranges::any_of(pairs, [](const std::pair<std::size_t, std::size_t>& pair)
+                                  { return (pair.first == 0 && pair.second == 1) || (pair.first == 1 && pair.second == 0); }));
+  EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13);
+}
+
+// Contacts that leave half the circle open are the corners of a sliver only where their heights are convex along
+// the arc. With heights that go up and down, the plane through two contacts next to each other is a diagonal of the
+// sliver and has contacts on both sides: the sides are those of the convex hull, and a contact inside it is no
+// corner. The same holds for contacts that go all the way round with one of them leaning more than those next to it.
+TEST(brute_force_solvent_excluded, the_planes_of_contacts_with_uneven_heights_are_those_of_their_hull)
+{
+  // an open arc
+  {
+    const std::vector<double3> contacts = contactsAt(
+        {{0.0, 5.0e-8}, {30.0, 1.5e-7}, {60.0, 5.0e-8}, {90.0, 1.5e-7}, {120.0, 5.0e-8}, {150.0, 1.5e-7}});
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+    ASSERT_EQ(normals.size(), pairs.size());
+    ASSERT_GE(normals.size(), 3uz);
+    EXPECT_LT(normals.size(), contacts.size());
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13);
+  }
+  // all the way round: seen from the side they lean to, a contact at five times the height of the others is at a
+  // fifth of their distance, inside the line between the two next to it (at cos 72 degrees of that distance)
+  {
+    const std::vector<double3> contacts = contactsAt(
+        {{0.0, 3.0e-8}, {72.0, 3.0e-8}, {144.0, 1.5e-7}, {216.0, 3.0e-8}, {288.0, 3.0e-8}});
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+    ASSERT_EQ(normals.size(), 4uz);
+    for (const std::pair<std::size_t, std::size_t>& pair : pairs)
+    {
+      EXPECT_NE(pair.first, 2uz);
+      EXPECT_NE(pair.second, 2uz);
+    }
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13);
+  }
+}
+
+// Contacts of an open arc at one angle and different heights: the hull was a chain over the contacts in the order
+// of their angles, which says nothing of two at one angle, with the triple product for a turn. In the order the
+// sort left them in the chain went back on itself, with a contact in it twice and others 1e-7 behind its planes.
+// The hull is that of the points in the plane they are projected on, sorted by both coordinates.
+TEST(brute_force_solvent_excluded, contacts_of_an_open_arc_at_one_angle_are_taken_by_their_heights)
+{
+  const std::array<double, 3> heights{2.0e-7, -1.0e-7, 3.0e-7};
+  std::array<std::size_t, 3> order{0, 1, 2};
+  do
+  {
+    for (const double angle : {30.0, 0.5 * 180.0 / std::numbers::pi})
+    {
+      // the two ends in the plane, and three contacts at one angle between them
+      std::vector<std::pair<double, double>> anglesAndHeights{{0.0, 0.0}};
+      for (const std::size_t which : order) anglesAndHeights.emplace_back(angle, heights[which]);
+      anglesAndHeights.emplace_back(90.0, 0.0);
+      const std::vector<double3> contacts = contactsAt(anglesAndHeights);
+
+      std::vector<double3> normals;
+      std::vector<std::pair<std::size_t, std::size_t>> pairs;
+      ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+      ASSERT_EQ(normals.size(), pairs.size());
+      const std::string label = std::format("angle {}, order {} {} {}", angle, order[0], order[1], order[2]);
+      // the two ends, the lowest and the highest of the three: the one between them is no corner
+      EXPECT_EQ(normals.size(), 4uz) << label;
+      std::vector<std::size_t> starts(contacts.size(), 0uz);
+      for (const std::pair<std::size_t, std::size_t>& pair : pairs) ++starts[pair.first];
+      for (std::size_t contact = 0; contact < contacts.size(); ++contact)
+      {
+        EXPECT_LE(starts[contact], 1uz) << label << ", contact " << contact;
+        if (contact >= 1 && contact <= 3 && heights[order[contact - 1]] == 2.0e-7)
+        {
+          EXPECT_EQ(starts[contact], 0uz) << label;
+        }
+      }
+      EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13) << label;
+    }
+  } while (std::ranges::next_permutation(order).found);
+}
+
+// The same asked of contacts drawn at random, all but in one plane: along an open arc with heights of both signs,
+// and all the way round leaning to one side; some of them at the angle of another one. Every contact is in front of
+// every plane or in it, and no contact is the start of two planes.
+TEST(brute_force_solvent_excluded, the_planes_of_random_contacts_all_but_in_one_plane_are_those_of_their_hull)
+{
+  RandomNumber random(11uz);
+  std::size_t patches = 0;
+  for (std::size_t draw = 0; draw < 4000; ++draw)
+  {
+    const bool round = draw % 2 == 1;
+    const std::size_t count = 4 + static_cast<std::size_t>(6.0 * random.uniform());
+    std::vector<std::pair<double, double>> anglesAndHeights;
+    if (round)
+    {
+      // one in every third of the circle, so that no gap is half a turn
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        const double angle = i < 3 ? 120.0 * (static_cast<double>(i) + 0.8 * random.uniform()) : 360.0 * random.uniform();
+        anglesAndHeights.emplace_back(angle, 2.0e-8 + 8.0e-8 * random.uniform());
+      }
+    }
+    else
+    {
+      const double span = 100.0 + 75.0 * random.uniform();
+      anglesAndHeights.emplace_back(0.0, 1.0e-7 * (2.0 * random.uniform() - 1.0));
+      anglesAndHeights.emplace_back(span, 1.0e-7 * (2.0 * random.uniform() - 1.0));
+      for (std::size_t i = 2; i < count; ++i)
+      {
+        anglesAndHeights.emplace_back(span * random.uniform(), 1.0e-7 * (2.0 * random.uniform() - 1.0));
+      }
+    }
+    // (a contact at the angle of another one, at a height of its own)
+    if (random.uniform() < 0.5)
+    {
+      const std::size_t twin = static_cast<std::size_t>(static_cast<double>(count) * random.uniform()) % count;
+      anglesAndHeights.emplace_back(anglesAndHeights[twin].first,
+                                    (round ? 2.0e-8 : -1.0e-7) + (round ? 8.0e-8 : 2.0e-7) * random.uniform());
+    }
+    const std::vector<double3> contacts = contactsAt(anglesAndHeights);
+
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    if (!BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs)) continue;
+    ASSERT_EQ(normals.size(), pairs.size());
+    if (normals.empty()) continue;
+    ++patches;
+    std::vector<std::size_t> starts(contacts.size(), 0uz);
+    for (const std::pair<std::size_t, std::size_t>& pair : pairs) ++starts[pair.first];
+    EXPECT_LE(std::ranges::max(starts), 1uz) << "draw " << draw;
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-12) << "draw " << draw << (round ? ", round" : ", arc");
+  }
+  EXPECT_GT(patches, 3000uz);
+}

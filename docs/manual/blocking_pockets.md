@@ -49,9 +49,13 @@ The output file lists the spheres that are used, under
 The framework is measured once, before the first molecule is placed:
 
 1. The framework atoms get the size \f$\sigma\f$ of their own
-   self-interaction in the force field. The probe is helium, with
+   self-interaction in the force field. A site without a van der Waals
+   interaction (a site that only carries a charge) is left out: the helium
+   does not feel it. An atom that does interact but whose potential has no
+   size (a Buckingham or Morse pair, for example) is refused with an error;
+   list the pockets for such a framework. The probe is helium, with
    \f$\sigma = 2.64\f$ Å, or the size of the pseudo-atom `probe-He` if the
-   force field defines one.
+   force field defines one with a self-interaction.
 2. The space where the centre of the probe fits is divided into *channels*,
    which run through the crystal, and *pockets*, which are closed on all
    sides.

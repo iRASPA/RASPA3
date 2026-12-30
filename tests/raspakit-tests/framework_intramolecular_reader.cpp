@@ -964,3 +964,29 @@ TEST(BondDipoles, MixedHostPreservesOriginalEndpointOrder)
   EXPECT_EQ(host.mobileBondDipoles[0].B, 0uz);
   EXPECT_LT(host.mobileBondDipoles[0].magnitude, 0.0);
 }
+
+// A framework with groups is flexible: its definition and the input both refuse 'Groups' with a rigid framework, and
+// the code that asks 'rigid' and 'isMixed' takes the two to exclude each other. Making such a framework rigid
+// afterwards left its groups on it, a framework that is rigid and mixed at once. It is refused; made flexible, which
+// it is, nothing changes.
+TEST(framework_intramolecular_reader, a_framework_with_groups_is_not_made_rigid)
+{
+  ForceField forceField = makeTestForceField();
+  const std::vector<Atom> atoms{fractionalAtom({0.1, 0.5, 0.5}, *forceField.findPseudoAtom("C1")),
+                                fractionalAtom({0.4, 0.5, 0.5}, *forceField.findPseudoAtom("C1")),
+                                fractionalAtom({0.7, 0.5, 0.5}, *forceField.findPseudoAtom("C1"))};
+  Framework framework(forceField, "three-atoms", SimulationBox(10.0, 10.0, 10.0), 1, atoms, atoms, {1, 1, 1});
+  TemporaryFile definition("raspa3-framework-groups-not-rigid.json",
+                           R"({"Type": "Flexible",
+                               "Groups": [{"Type": "Fixed", "Atoms": [0]}, {"Type": "Flexible", "Atoms": [1, 2]}]})");
+  framework.readFrameworkDefinition(forceField, definition.path().string());
+  ASSERT_TRUE(framework.isMixed());
+  ASSERT_FALSE(framework.rigid);
+
+  EXPECT_THROW(framework.setRigid(forceField, true), std::runtime_error);
+  EXPECT_FALSE(framework.rigid);
+  EXPECT_TRUE(framework.isMixed());
+  EXPECT_NO_THROW(framework.setRigid(forceField, false));
+  EXPECT_FALSE(framework.rigid);
+  EXPECT_TRUE(framework.isMixed());
+}

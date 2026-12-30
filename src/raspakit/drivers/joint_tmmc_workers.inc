@@ -113,6 +113,15 @@ struct JointWorker
       }
     }
   }
+  // A window coordinator is the leader of a process group that its walkers are in. One that ends other than by
+  // a clean exit (killed for memory, a fault, an abort) leaves them running: it was reaped and its id forgotten,
+  // so that the destructor, which kills the group of a worker that it still has the id of, did nothing, and the
+  // walkers kept their processor and their device while the next window was given the same device. The group is
+  // killed here, by the id it keeps for as long as a member of it lives.
+  void endGroupOf(pid_t reaped, bool cleanExit) const
+  {
+    if (ownProcessGroup && reaped > 0 && !cleanExit) ::kill(-reaped, SIGKILL);
+  }
   void start(const std::filesystem::path& dir, const std::string& device, bool useChannel = true,
              bool createProcessGroup = false, bool capture = false)
   {
@@ -212,9 +221,11 @@ struct JointWorker
     {
       result = ::waitpid(pid, &status, 0);
     } while (result < 0 && errno == EINTR);
+    const pid_t reaped = pid;
     pid = -1;
-    if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
-      throw std::runtime_error("Joint ParallelTMMC worker failed. See walker.log");
+    const bool failed = result < 0 || !WIFEXITED(status) || WEXITSTATUS(status);
+    endGroupOf(reaped, !failed);
+    if (failed) throw std::runtime_error("Joint ParallelTMMC worker failed. See walker.log");
   }
   bool finished(int& code)
   {
@@ -222,8 +233,10 @@ struct JointWorker
     const auto rc = ::waitpid(pid, &status, WNOHANG);
     if (rc == 0 || (rc < 0 && errno == EINTR)) return false;
     if (rc < 0) throw std::runtime_error("Cannot inspect the joint window process");
+    const pid_t reaped = pid;
     pid = -1;
     code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    endGroupOf(reaped, code == 0);
     return true;
   }
   void expect(std::size_t cycle)

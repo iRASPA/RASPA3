@@ -53,7 +53,17 @@ inline std::array<double, 5> permanentRadial(const ForceField& ff, double rr, co
   const double a = types[probe.type].polarizability;
   const double b = 0.5 * (types[first.type].polarizability + types[last.type].polarizability);
   const double volume = a > 0.0 && b > 0.0 ? std::sqrt(a * b) : std::max(a, b);
-  if (!(volume > 0.0)) return DipoleTensor::radial(ff.EwaldAlpha, rr, false);
+  // Two sites without a polarizability have no screening, and the tensor of point charges, which is taken as it
+  // is: at a distance of nought it divides by that distance, and these factors are put in the place of those of
+  // the Coulomb pair, which are nought there and are taken at 1e-10 Angstrom below it ('potentialCoulomb'). Two
+  // such sites on top of each other (sites without Van der Waals interaction, which nothing keeps apart) then
+  // put an infinity times a displacement of nought, which is not a number, into the electric field, where no
+  // later move takes it out. The same two rules hold here.
+  if (!(volume > 0.0))
+  {
+    if (!(rr > 0.0)) return {};
+    return DipoleTensor::radial(ff.EwaldAlpha, std::max(rr, 1.0e-20), false);
+  }
   return dampedRadial(ff.EwaldAlpha, rr, ff.settings.polarization.thole / volume);
 }
 

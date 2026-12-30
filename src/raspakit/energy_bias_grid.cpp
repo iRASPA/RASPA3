@@ -481,12 +481,20 @@ void EnergyBiasGrid::build(std::ostream& stream, const BuildInput& input)
   // The MBX target adds the orientation rows of the force field to each whole triatomic guest
   // ('System::computeMBXEnergies'). Without them the map lacks the well of an angular-Morse site and keeps
   // only its radial wall: the proposal would then avoid the sites the guests occupy.
+  // The guest is one centre and two terminal sites in any order: that is what the check of the definitions asks
+  // ('System::validateMBXComponentDefinitions') and what 'frameworkOrientation' finds the three sites by. Here
+  // the centre had to be the first atom, so that the map of a guest written terminal, centre, terminal was built
+  // without the rows.
+  const auto sitesOfType = [&](std::size_t type)
+  {
+    return std::ranges::count_if(templateAtoms,
+                                 [&](const Atom &atom) { return static_cast<std::size_t>(atom.type) == type; });
+  };
   const bool addOrientationTerms =
       input.usesMBX && probeIsFullMolecule && templateAtoms.size() == 3uz &&
       !input.forceField.orientationRows.empty() &&
-      static_cast<std::size_t>(templateAtoms[0].type) == input.forceField.orientationRows.front().center &&
-      static_cast<std::size_t>(templateAtoms[1].type) == input.forceField.orientationRows.front().terminal &&
-      static_cast<std::size_t>(templateAtoms[2].type) == input.forceField.orientationRows.front().terminal;
+      sitesOfType(input.forceField.orientationRows.front().center) == 1 &&
+      sitesOfType(input.forceField.orientationRows.front().terminal) == 2;
   std::vector<double> rawLogRho(totalVoxels, 0.0);
   std::vector<std::uint8_t> voxelValid(totalVoxels, 0u);
 

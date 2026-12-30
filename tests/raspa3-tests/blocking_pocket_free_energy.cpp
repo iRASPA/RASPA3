@@ -337,3 +337,68 @@ INSTANTIATE_TEST_SUITE_P(MOVES, POCKET_FREE_ENERGY,
                              default: return "SwapCBCFCMC";
                            }
                          });
+
+// The automatic pockets are found between hard atoms of half their Lennard-Jones size, each widened by the radius of
+// the helium. A site that carries a charge and no van der Waals interaction was one of them: a point that the helium
+// was kept 1.32 Angstrom away from (and half the sigma that such a site is given for the mixing rule). At the centre
+// of a sodalite cage that leaves the helium no room in the cage, which then is no cavity and gets no pocket.
+TEST(BLOCKING_POCKET_FREE_ENERGY, a_site_without_van_der_waals_interaction_takes_no_room_from_the_helium)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeFAU(forceField, int3(1, 1, 1));
+  const std::vector<double4> pockets = BlockingPockets::compute(framework, forceField);
+  ASSERT_EQ(pockets.size(), 8uz);
+
+  Framework withCharges = framework;
+  const std::size_t chargeSite = forceField.findPseudoAtom("Lw").value();
+  ASSERT_EQ(forceField(chargeSite, chargeSite).parameters.x, 0.0);
+  for (const double4& pocket : pockets)
+  {
+    Atom site = framework.unitCellAtoms.front();
+    site.position = framework.simulationBox.cell * double3(pocket.x, pocket.y, pocket.z);
+    site.type = static_cast<decltype(site.type)>(chargeSite);
+    site.charge = -0.241;
+    withCharges.unitCellAtoms.push_back(site);
+  }
+  const std::vector<double4> withSites = BlockingPockets::compute(withCharges, forceField);
+  ASSERT_EQ(withSites.size(), pockets.size());
+  for (std::size_t i = 0; i < pockets.size(); ++i)
+  {
+    EXPECT_NEAR(withSites[i].x, pockets[i].x, 1.0e-9) << i;
+    EXPECT_NEAR(withSites[i].y, pockets[i].y, 1.0e-9) << i;
+    EXPECT_NEAR(withSites[i].z, pockets[i].z, 1.0e-9) << i;
+    EXPECT_NEAR(withSites[i].w, pockets[i].w, 1.0e-9) << i;
+  }
+
+  // An atom that does interact and has no size (a Morse pair has no distance that stands for one) is not a point:
+  // the room around it is not known.
+  ForceField withoutSize = forceField;
+  const std::size_t oxygen = forceField.findPseudoAtom("O").value();
+  withoutSize(oxygen, oxygen) = VDWParameters(double4(100.0, 2.0, 3.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::Morse);
+  EXPECT_THROW((void)BlockingPockets::compute(framework, withoutSize), std::runtime_error);
+}
+
+// A 'probe-He' that the force field names without a self-interaction was a probe of radius zero: a point passes every
+// window, so that no cavity was closed and no pocket made, without a message. It is the helium of the standard size.
+TEST(BLOCKING_POCKET_FREE_ENERGY, a_helium_probe_without_self_interaction_has_the_standard_size)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeFAU(forceField, int3(1, 1, 1));
+  const std::vector<double4> pockets = BlockingPockets::compute(framework, forceField);
+  ASSERT_EQ(pockets.size(), 8uz);
+
+  const std::size_t probe = forceField.findPseudoAtom("probe-He").value();
+  ASSERT_EQ(forceField(probe, probe).parameters.y, BlockingPockets::heliumProbeSizeParameter);
+  for (const VDWParameters& none :
+       {VDWParameters(double4(0.0, 0.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None), VDWParameters(10.9, 0.0)})
+  {
+    ForceField withoutProbeSize = forceField;
+    withoutProbeSize(probe, probe) = none;
+    const std::vector<double4> found = BlockingPockets::compute(framework, withoutProbeSize);
+    ASSERT_EQ(found.size(), pockets.size());
+    for (std::size_t i = 0; i < pockets.size(); ++i)
+    {
+      EXPECT_NEAR(found[i].w, pockets[i].w, 1.0e-9) << i;
+    }
+  }
+}

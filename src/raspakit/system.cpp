@@ -3856,6 +3856,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   archive >> s.atomDynamics;
   archive >> s.moleculeData;
   archive >> s.groupData;
+  s.groupDataInUse = !s.groupData.empty();
   archive >> s.frameworkGroupData;
   archive >> s.electricPotential;
   archive >> s.electricField;

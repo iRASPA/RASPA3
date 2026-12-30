@@ -790,6 +790,12 @@ double Interactions::computeEwaldFourierEnergySingleIon(
     std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy, const ForceField& forceField,
     const SimulationBox& simulationBox, double3 position, double charge)
 {
+  // This is called for every system, whatever its charge method. A force field without the Fourier part has no
+  // such energy, and it may have wave vectors next to an alpha of nought (the cut-off methods without damping,
+  // as the LAMMPS reader writes them for 'coul/wolf 0.0'): the sum below then divides by that alpha, and by the
+  // volume of a box that has none. Every other entry point of the Fourier part asks this first.
+  if (!forceField.usesEwaldFourier() || !(forceField.EwaldAlpha > 0.0) || !(simulationBox.volume > 0.0)) return 0.0;
+
   double alpha = forceField.EwaldAlpha;
   double alpha_squared = alpha * alpha;
   std::size_t recip_integer_cutoff_squared = forceField.reciprocalIntegerCutOffSquared;

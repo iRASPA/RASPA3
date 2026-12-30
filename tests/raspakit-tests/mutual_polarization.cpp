@@ -23,6 +23,9 @@ import mc_moves_volume;
 import mc_moves_probabilities;
 import mc_cell_list;
 import double3x3;
+import connectivity_table;
+import intra_molecular_potentials;
+import finite_value;
 
 namespace
 {
@@ -326,4 +329,41 @@ TEST(MutualPolarization, SparseSitesAndPeriodicCellList)
   const auto solution = Pol::solve(ff, box, atoms, x);
   op.apply(solution.moments, ax);
   for (auto i : op.active) EXPECT_NEAR((x[i] - ax[i]).length(), 0.0, 1.e-10);
+}
+
+// Two sites of two molecules at one place, neither of them polarizable (charges without a Van der Waals interaction,
+// which nothing keeps apart): with the full Thole damping the permanent field of the one at the other is taken
+// without damping, as that of two sites without a damping volume, and its radial factors were those of a distance
+// of nought, one over nought, times a displacement of nought. The field at the two sites was no number. Such a pair
+// gives no field at each other.
+TEST(MutualPolarization, CoincidentSitesWithoutPolarizabilityUnderFullThole)
+{
+  ForceField ff({{"Na+", false, 22.99, 1.0, 1.5, 11, false},
+                 {"Qp", false, 12.0, 0.5, 0.0, 6, false},
+                 {"Qm", false, 12.0, -0.5, 0.0, 6, false}},
+                {{15.0966, 2.65755}, {0.0, 1.0}, {0.0, 1.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0,
+                12.0, true, false, true);
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  ff.automaticEwald = false;
+  ff.EwaldAlpha = 0.30;
+  ff.numberOfWaveVectors = {9, 9, 9};
+  ff.settings.polarization = {P::Model::Mutual, P::Damping::TholeFull, 0.39, 1.e-12, 100};
+
+  const auto na = Component::makeIon(ff, 0, "Na+", 0, 1.0);
+  const auto plus = Component::makeIon(ff, 1, "Qp", 1, 0.5);
+  const auto minus = Component::makeIon(ff, 2, "Qm", 2, -0.5);
+  const std::vector<std::vector<double3>> positions{{{5.0, 5.0, 5.0}}, {{8.5, 6.0, 5.2}}, {{8.5, 6.0, 5.2}}};
+  System s(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1e5, 1.0, {}, {na, plus, minus}, positions, {0, 0, 0},
+           5);
+
+  s.computeTotalElectricField();
+  const auto field = s.spanOfMoleculeElectricField();
+  ASSERT_EQ(field.size(), 3uz);
+  for (std::size_t i = 0; i < field.size(); ++i)
+  {
+    EXPECT_TRUE(isFiniteValue(field[i].x) && isFiniteValue(field[i].y) && isFiniteValue(field[i].z)) << "site " << i;
+  }
+  // (the two charges cancel: the ion feels nothing of them but the tails of the sums)
+  EXPECT_LT(field[0].length(), 1.0e-6 * Units::CoulombicConversionFactor);
 }

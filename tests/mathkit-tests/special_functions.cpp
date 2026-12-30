@@ -132,3 +132,44 @@ TEST(special_functions, hypergeometric2F1_polynomials_of_a_high_degree)
   EXPECT_NEAR(hypergeometric2F1(-2.0, 1.0, 1.0, 0.4), 0.36, 1.0e-15);
   EXPECT_NEAR(hypergeometric2F1(-1.0, 2.0, -2.0, 0.5), 1.5, 1.0e-15);
 }
+
+// A polynomial was summed for as many terms as its degree, whatever that is: a parameter of -1e16 or of 1e10 (a
+// Pfaff transformation turns the second one into a degree) was a loop of that many passes, and one of -1e300 one
+// whose counter no longer advances, since adding one to a double of that size returns it. The degree that is
+// summed has a bound; above it the function returns, with the value where another representation has it and
+// with no number where none does (an infinity is not that: the partial sum of terms of both signs came back as the
+// infinity of the term that left the range). Asked for here: an answer, and a right one when it is a number.
+TEST(special_functions, hypergeometric2F1_with_a_parameter_no_loop_can_count_to)
+{
+  const auto rightOrNoNumber = [](double value, double reference, double tolerance)
+  { return isNotANumber(value) || (isFiniteValue(value) && std::abs(value / reference - 1.0) < tolerance); };
+
+  // (references: 60 digits of mpmath; the first two are Gamma(c) / Gamma(c - a) (-b z)^(-a) to their digits)
+  // The form next to one has the first: Gamma(1e10 - 1/2) / Gamma(1e10) of its connection formula was the
+  // difference of two logarithms of 2e11, which left it five digits.
+  EXPECT_NEAR(hypergeometric2F1(0.5, 1.0e10, 1.0, -10.0) / 1.7841241162241361e-6, 1.0, 1.0e-13);
+  EXPECT_TRUE(rightOrNoNumber(hypergeometric2F1(0.5, 2.0e16, 1.5, -10.0), 1.9816636488030055e-9, 1.0e-9))
+      << hypergeometric2F1(0.5, 2.0e16, 1.5, -10.0);
+  // (1 - (1 - z)^(n + 1)) / ((n + 1) z)
+  EXPECT_TRUE(rightOrNoNumber(hypergeometric(-1.0e16, 1.0, 2.0, 0.5), 1.9999999999999998e-16, 1.0e-9))
+      << hypergeometric(-1.0e16, 1.0, 2.0, 0.5);
+  EXPECT_TRUE(rightOrNoNumber(hypergeometric2F1(-1.0e16, 1.0, 2.0, 0.5), 1.9999999999999998e-16, 1.0e-9))
+      << hypergeometric2F1(-1.0e16, 1.0, 2.0, 0.5);
+  const double belowOne = 1.0 - std::ldexp(1.0, -53);
+  EXPECT_TRUE(rightOrNoNumber(hypergeometric(-1.0e300, 1.0e-16, 1.0, belowOne), 0.99999999999993086, 1.0e-9))
+      << hypergeometric(-1.0e300, 1.0e-16, 1.0, belowOne);
+  EXPECT_TRUE(rightOrNoNumber(hypergeometric2F1(-1.0e300, 1.0e-16, 1.0, belowOne), 0.99999999999993086, 1.0e-9))
+      << hypergeometric2F1(-1.0e300, 1.0e-16, 1.0, belowOne);
+}
+
+// At z = 1 a polynomial is the ratio of two Pochhammer symbols, (c - b)_m / (c)_m. With c a negative integer below
+// -m the symbols are taken from the other end, where the first factor is 1 - m - x. For m above 2^53 the 1 - m of
+// that was -m again, the one being below its last digit, so that every factor was one off and the ratio of
+// -1e16, 2, -1e16 - 4, which is (m + 6)(m + 5) / 30, came out wrong.
+TEST(special_functions, hypergeometric2F1_at_one_of_a_polynomial_of_a_degree_above_two_to_the_53)
+{
+  // (c - b)_m / (c)_m with m = 1e16, b = 2, c = -m - 4: 60 digits of mpmath
+  EXPECT_NEAR(hypergeometric2F1(-1.0e16, 2.0, -1.0e16 - 4.0, 1.0) / 3.333333333333337e30, 1.0, 1.0e-12);
+  // of a degree that the old order had right, as before
+  EXPECT_NEAR(hypergeometric2F1(-1.0e6, 2.0, -1.0e6 - 4.0, 1.0) / (1000006.0 * 1000005.0 / 30.0), 1.0, 1.0e-12);
+}

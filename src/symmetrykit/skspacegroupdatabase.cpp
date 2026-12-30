@@ -10309,7 +10309,12 @@ const std::array<SKSpaceGroupSetting, 531> SKSpaceGroupDataBase::spaceGroupData{
                         "Oh^4",
                         "201N8BINS",
                         "012N8B342=IB045=8S315NIS201IB=5318S=2348BN504ISN120153B=I423SNI450BN8S=8INS1358=S405I=B4328NB102SIN054B8N324S8=351BI=021NSINB8540=S8210=BI513243",
-                        {{24, 49}, {24, 49}, {12, 36}},
+                        // (closed at one: the box of the second origin choice below, [1/4, 3/4] x [1/4, 3/4] x [0, 1/2],
+                        // moved by the quarter that the two origins differ by. It was open there, [1/2, 1), the only
+                        // setting with an open upper bound whose lower bound is above nought, so that a coordinate of
+                        // nought was in the box at neither end: every image of a point on (0, y, 1/2) has such a
+                        // coordinate, and none of them was inside.)
+                        {{24, 48}, {24, 48}, {12, 36}},
                         SKTransformationMatrix(SKRotationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 1)), int3(-6, -6, -6))},
     SKSpaceGroupSetting{522,
                         224,

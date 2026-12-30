@@ -253,6 +253,9 @@ continueProductionStage:
   production();
 
   output();
+  // (as 'MonteCarlo::tearDown' does: the logs of the energy terms are buffered, and were left to the destructors
+  // of the systems, which cannot report a write that fails)
+  for (const System& system : systems) system.flushEnergyTermsLog();
 }
 
 void MonteCarloTransitionMatrix::setup()

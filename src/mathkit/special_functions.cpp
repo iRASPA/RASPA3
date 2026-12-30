@@ -99,33 +99,67 @@ double laterRatiosBound(double a, double b, double c, double z, double n)
                                  bounded(b + n, n + 1.0) * bounded(a + n, c + n));
 }
 
+// The highest degree of a polynomial that is summed term by term, that of the product of 'chuVandermonde' and of
+// the logarithmic forms. A polynomial was summed to its end whatever its degree, with a count kept in a double:
+// for a degree of 1e10 that is ten thousand million terms, and from 2^53 on the count plus one is the count, so
+// that the loop never ended (2F1(1/2, 2e16; 3/2; -10), whose Pfaff form is a polynomial of that degree). A
+// polynomial beyond this degree is a sum that did not converge, unless its terms end it before; the
+// representations that do not go term by term have it.
+constexpr double longestPolynomial = 1.0e6;
+
 // Note convergence restrictions: abs(x) < 1 and c not a negative integer or zero
 // the direct series sum_n (a)_n (b)_n / (c)_n x^n / n!, which converges for |x| < 1 (and for a terminating series)
 double hypergeometric(double a, double b, double c, double x)
 {
   // (a polynomial is summed to its end: stopped after 2000 terms, 2F1(-10000, 1; 5500; -1) was 34000 times too
-  // small)
+  // small; up to 'longestPolynomial')
   const auto degree = [](double parameter)
-  { return parameter <= 0.0 && parameter == std::floor(parameter) ? -parameter : 0.0; };
+  { return parameter <= 0.0 && parameter == std::floor(parameter) ? std::min(-parameter, longestPolynomial) : 0.0; };
   const double terms = std::max({2000.0, degree(a) + 1.0, degree(b) + 1.0});
+  // (a polynomial of a higher degree than is summed: it ends at the first of the two parameters that end it)
+  const auto endOf = [](double parameter)
+  {
+    return parameter <= 0.0 && parameter == std::floor(parameter) ? -parameter : std::numeric_limits<double>::max();
+  };
+  const double end = std::min(endOf(a), endOf(b));
+  const bool longPolynomial = end > longestPolynomial && end < std::numeric_limits<double>::max();
   double term = 1.0;
   double value = 1.0;
+  bool ended = false;  // at its last term, or where the rest is below its last digit
 
   for (double n = 0.0; n < terms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
-    if (a + n == 0.0 || b + n == 0.0) break;
+    if (a + n == 0.0 || b + n == 0.0)
+    {
+      ended = true;
+      break;
+    }
     // the ratio of successive terms tends to x, but for large a or b the early terms grow before they decay
     const double ratio = (a + n) * (b + n) * x / ((c + n) * (n + 1.0));
     term *= ratio;
-    if (term == 0.0) break;
+    if (term == 0.0)
+    {
+      ended = true;
+      break;
+    }
     value += term;
+    // A sum that has left the range of a double is no value: the terms after it were still added, each an
+    // infinity or not a number, to the end of the polynomial, and what came back was the infinity of the first
+    // term beyond the range, with its sign, for a sum of terms of both signs that may be an ordinary number
+    // (2F1(-1e16, 1; 2; 1/2) = 2e-16 came back as minus infinity).
+    if (!isFiniteValue(value)) return std::numeric_limits<double>::quiet_NaN();
     // (the rest of the series is below term * bound / (1 - bound), see 'laterRatiosBound')
     const double bound = laterRatiosBound(a, b, c, x, n);
     if (bound < 1.0 &&
         std::fabs(term) * bound <= std::numeric_limits<double>::epsilon() * (1.0 - bound) * std::fabs(value))
+    {
+      ended = true;
       break;
+    }
   }
+  // (the first terms of a polynomial that goes on beyond them are not its value)
+  if (!ended && longPolynomial) return std::numeric_limits<double>::quiet_NaN();
 
   return value;
 }
@@ -215,6 +249,57 @@ double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / 
 // because the two are of opposite extremes where the parameters are large (for 2F1(300, 300; 1000.5; 0.99999) the
 // ratio of the second term of the connection formula is beyond the range of a double and w^m below it, an infinity
 // times zero for a term that is itself 1e-1500 of the first).
+double logGammaDifferenceOfLargeArguments(double y, double d);
+bool gammaArgumentsAreClose(double y, double d);
+
+// ln |Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3))|, and the largest in size of the terms it is the sum of,
+// which is what its rounding is a unit of.
+// The five logarithms were taken one by one. A gamma function above and one below with large arguments close to
+// each other have logarithms of the size of y ln y and a difference of the size of d ln y, so that the digits of
+// the first that are beyond those of the second were lost: with Gamma(1e10 - 1/2) / Gamma(1e10) in its ratio, the
+// connection formula had 2F1(1/2, 1e10; 1; -10) to five digits. Such a pair is taken as one difference.
+struct LogGammaQuotient
+{
+  double value{};
+  double largest{};
+};
+LogGammaQuotient logGammaQuotient(const std::array<double, 2>& numerators, const std::array<double, 3>& denominators)
+{
+  LogGammaQuotient quotient;
+  const auto add = [&](double term)
+  {
+    quotient.value += term;
+    quotient.largest = std::max(quotient.largest, std::fabs(term));
+  };
+  std::array<bool, 3> taken{};
+  for (const double numerator : numerators)
+  {
+    std::optional<std::size_t> partner;
+    for (std::size_t j = 0; j < denominators.size(); ++j)
+    {
+      if (taken[j] || !gammaArgumentsAreClose(denominators[j], numerator - denominators[j])) continue;
+      if (!partner || std::fabs(numerator - denominators[j]) < std::fabs(numerator - denominators[*partner]))
+      {
+        partner = j;
+      }
+    }
+    if (partner)
+    {
+      taken[*partner] = true;
+      add(logGammaDifferenceOfLargeArguments(denominators[*partner], numerator - denominators[*partner]));
+    }
+    else
+    {
+      add(std::lgamma(numerator));
+    }
+  }
+  for (std::size_t j = 0; j < denominators.size(); ++j)
+  {
+    if (!taken[j]) add(-std::lgamma(denominators[j]));
+  }
+  return quotient;
+}
+
 double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0, double logScale = 0.0)
 {
   if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3)) return 0.0;
@@ -245,7 +330,7 @@ double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0, d
   // (the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...)
   const auto sign = [](double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; };
   return sign(n1) * sign(n2) * sign(d1) * sign(d2) * sign(d3) *
-         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3) + logScale);
+         std::exp(logGammaQuotient({n1, n2}, {d1, d2, d3}).value + logScale);
 }
 
 // psi(x) = Gamma'(x) / Gamma(x): reflection for x <= 0, the recurrence up to x >= 10 and the asymptotic series
@@ -322,9 +407,11 @@ struct SeriesSum
 // number of terms after which a series that does not end is given up.
 SeriesSum powerSeries(double a, double b, double c, double z, bool scaled = false, double mostTerms = 200000.0)
 {
-  // (a polynomial is summed to its end, whatever its degree)
-  const double maximumNumberOfTerms =
-      std::max({mostTerms, isNonPositiveInteger(a) ? 1.0 - a : 0.0, isNonPositiveInteger(b) ? 1.0 - b : 0.0});
+  // (a polynomial is summed to its end, up to 'longestPolynomial'; with 'scaled' its sum does not leave the range
+  // of a double, so that nothing else ends a polynomial whose terms keep growing)
+  const auto termsOfPolynomial = [](double parameter)
+  { return isNonPositiveInteger(parameter) ? std::min(1.0 - parameter, longestPolynomial + 1.0) : 0.0; };
+  const double maximumNumberOfTerms = std::max({mostTerms, termsOfPolynomial(a), termsOfPolynomial(b)});
   constexpr int step = 512;  // (of the exponent: a power of two takes no digit off the terms)
   double term = 1.0;
   double value = 1.0;
@@ -453,6 +540,9 @@ Estimate pfaffPolynomialFromItsEnd(double m, double other, double c, double z)
   constexpr double epsilon = std::numeric_limits<double>::epsilon();
   // the degree in z / (z - 1): m, or lower where c - q ends the polynomial before -m does
   const double degree = (isNonPositiveInteger(other) && -other < m) ? -other : m;
+  // (both loops below run over the degree, see 'longestPolynomial': 2F1(-1e300, 1e-16; 1; 1 - 2^-53) has terms
+  // that stay in the range of a double all the way)
+  if (!(degree <= longestPolynomial)) return {};
 
   // the last term (for the full degree t_m (-z)^m = z^m (c - q)_m / (c)_m, the binomial of the general term
   // being one there), and the rounding it has gathered, in rounding units
@@ -584,7 +674,8 @@ double signOfGamma(double x);
 // not a number.
 // The rounding of the logarithms of the gamma functions, each a rounding unit of its own size, is part of the
 // error: for a third parameter of 1e9 they are 2e10, and the sixth digit of the result is the last one they hold
-// (as it is the last one that c - a and c - a - b, rounded where they were formed, leave of it).
+// (as it is the last one that c - a and c - a - b, rounded where they were formed, leave of it). Two of them with
+// large arguments close to each other are one term, of the size of their difference ('logGammaQuotient').
 Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, double logPrefactor, bool firstIsAPole,
                                        bool secondIsAPole)
 {
@@ -594,16 +685,16 @@ Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, d
     double sign{};
     double logValue{};      // of the magnitude of the ratio, the power and the sum of the series
     double logMagnitude{};  // the same with the sum of the magnitudes of the terms of the series
-    double largestLogGamma{};  // the largest of the logarithms of the gamma functions of the ratio
+    double largestLogGamma{};  // the largest of the terms that the logarithm of the ratio is the sum of
     bool present{false};
   };
   const auto termOf = [](double n1, double n2, double d1, double d2, double logScale, const SeriesSum& sum)
   {
     Term term;
     if (sum.value == 0.0 && sum.magnitude == 0.0) return term;
-    const std::array<double, 4> logGammas{std::lgamma(n1), std::lgamma(n2), std::lgamma(d1), std::lgamma(d2)};
-    const double logRatio = logGammas[0] + logGammas[1] - logGammas[2] - logGammas[3] + logScale + sum.logScale;
-    for (const double logGamma : logGammas) term.largestLogGamma = std::max(term.largestLogGamma, std::fabs(logGamma));
+    const LogGammaQuotient quotient = logGammaQuotient({n1, n2}, {d1, d2, 1.0});
+    const double logRatio = quotient.value + logScale + sum.logScale;
+    term.largestLogGamma = quotient.largest;
     term.sign = signOfGamma(n1) * signOfGamma(n2) * signOfGamma(d1) * signOfGamma(d2) * (sum.value < 0.0 ? -1.0 : 1.0);
     term.logValue = sum.value == 0.0 ? 0.0 : logRatio + std::log(std::fabs(sum.value));
     if (sum.value == 0.0) term.sign = 0.0;
@@ -768,8 +859,7 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
     if (ratio.pole) return ratio;
     ratio.value = sign * gammaRatio(n1, n2, d1, d2, d3, logScale);
     ratio.sign = sign * signOfGamma(n1) * signOfGamma(n2) * signOfGamma(d1) * signOfGamma(d2) * signOfGamma(d3);
-    ratio.logMagnitude =
-        std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3) + logScale;
+    ratio.logMagnitude = logGammaQuotient({n1, n2}, {d1, d2, d3}).value + logScale;
     return ratio;
   };
 
@@ -999,7 +1089,14 @@ double chuVandermonde(double m, double q, double c)
       // every factor is negative: (x)_m = (-1)^m (1 - x - m)_m = (-1)^m Gamma(1 - x) / Gamma(1 - x - m)
       symbol.sign = std::fmod(m, 2.0) != 0.0 ? -1.0 : 1.0;
       symbol.large = 1.0 - x;
-      symbol.below = (1.0 - m) - x;
+      // 1 - x - m, with x + m taken first: that sum is of two numbers of opposite sign and of sizes within a
+      // factor of two of each other wherever its size matters, and is exact there. As (1 - m) - x the one was lost
+      // in 1 - m for a degree beyond 2^53 (1 - 1e16 is -1e16), and the gamma function below was taken one off its
+      // argument: 2F1(-1e16, 2; -1e16 - 4; 1) = 3.33e30 came out as 5e30, and with c = -1e16 the argument was
+      // nought, a pole. The sum is kept in a variable the compiler has to store, so that the fast-math flags
+      // do not put the terms back in the other order.
+      const volatile double sum = x + m;
+      symbol.below = 1.0 - sum;
       symbol.rest = -std::lgamma(symbol.below);
       symbol.reflected = true;
       symbol.single = true;
@@ -1140,7 +1237,11 @@ double hypergeometric2F1(double a, double b, double c, double z)
   const auto pfaff = [&](double first, double second)
   {
     const double zPfaff = z / (z - 1.0);
-    if (zPfaff <= 0.5 || isNonPositiveInteger(c - second))
+    // (the transformed series is a polynomial where c - 'second' is a non-positive integer, and is summed as one
+    // where its degree allows: c - 'second' is such an integer for every 'second' beyond 2^53, and for a large one
+    // that is an integer, parameters as ordinary as a = 1/2, b = 1e10, c = 1, whose polynomial of 1e10 terms was
+    // summed where the form next to one has the value in three hundred)
+    if (zPfaff <= 0.5 || (isNonPositiveInteger(c - second) && second - c <= longestPolynomial))
     {
       return poweredSeriesEstimate(1.0 - z, -first, first, c - second, c, zPfaff);
     }

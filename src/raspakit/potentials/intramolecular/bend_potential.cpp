@@ -435,6 +435,8 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
                                       const std::optional<const double3> &posD) const
 {
   double cos_theta, theta;
+  // the sine of the angle, from the cross product of the two arms (in the measure of 'cos_theta')
+  double sin_theta;
   double temp, temp2;
 
   // For four atoms, compute the in-plane angle: project B onto the A-C-D plane
@@ -462,6 +464,7 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
 
     cos_theta = double3::dot(ap, cp) / std::sqrt(rap2 * rcp2);
     cos_theta = std::clamp(cos_theta, -1.0, 1.0);
+    sin_theta = double3::cross(ap, cp).length() / std::sqrt(rap2 * rcp2);
   }
   else
   {
@@ -479,9 +482,13 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
 
     cos_theta = double3::dot(dr_ab, dr_cb);
     cos_theta = std::clamp(cos_theta, -1.0, 1.0);
+    sin_theta = double3::cross(dr_ab, dr_cb).length();
   }
 
-  // the angle itself (an arc cosine) only for the types written in the angle; the cosine forms use cos_theta
+  // the angle itself only for the types written in the angle; the cosine forms use cos_theta
+  // It is taken from the sine and the cosine together, as the gradient takes it: the arc cosine resolves an angle
+  // near 0 or 180 degrees to about 1.5e-8 rad only, so that the energy there was that of another angle than the
+  // one the gradient and the Hessian are of.
   switch (type)
   {
     case BendType::Harmonic:
@@ -493,7 +500,7 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
     case BendType::Tafipolsky:
     case BendType::MM3:
     case BendType::MM3_inplane:
-      theta = std::acos(cos_theta);
+      theta = std::atan2(sin_theta, cos_theta);
       break;
     default:
       theta = 0.0;

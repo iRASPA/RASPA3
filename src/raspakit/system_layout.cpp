@@ -302,6 +302,7 @@ void System::initializeGroupData()
   {
     groupData.assign(totalRigidGroups, GroupState{});
   }
+  groupDataInUse = true;
   if (totalRigidGroups == 0) return;
 
   std::span<const Atom> atoms = spanOfMoleculeAtoms();
@@ -383,7 +384,9 @@ std::size_t System::groupDataOffsetOfMolecule(std::size_t componentId, std::size
 void System::groupDataMoleculeInserted(std::size_t selectedComponent, std::size_t moleculeIndex)
 {
   const Component& component = components[selectedComponent];
-  if (groupData.empty() || !component.isSemiFlexible()) return;
+  // (in use, and not 'not empty': the list is empty too when the last semi-flexible molecule was deleted, and
+  // the states of the molecule that comes in next have to be made)
+  if (!keepsGroupData() || !component.isSemiFlexible()) return;
   const std::size_t offset = groupDataOffsetOfMolecule(selectedComponent, moleculeIndex);
   const std::span<const Atom> atoms = spanOfMolecule(selectedComponent, moleculeIndex);
   std::vector<GroupState> states;
@@ -398,6 +401,7 @@ void System::groupDataMoleculeInserted(std::size_t selectedComponent, std::size_
 void System::groupDataMoleculeDeleted(std::size_t selectedComponent, std::size_t moleculeIndex)
 {
   const Component& component = components[selectedComponent];
+  // (by the list itself: one that is empty has nothing of this molecule to take out, whether it is kept or not)
   if (groupData.empty() || !component.isSemiFlexible()) return;
   const std::size_t offset = groupDataOffsetOfMolecule(selectedComponent, moleculeIndex);
   const std::ptrdiff_t begin = static_cast<std::ptrdiff_t>(offset);

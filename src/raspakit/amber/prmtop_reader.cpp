@@ -1229,36 +1229,43 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
           "[prmtop reader] component '{}': no coordinates given, the reference geometry is all zeros", component.name));
 
     // rigid three-site water: ideal geometry from the equilibrium bond lengths and angle
+    //
+    // This is for a molecule of the shape of water alone: an atom bonded to the two others, which have one mass
+    // and one bond length to it, with the angle at that atom from its angle term or from the bond between the two
+    // (the triangle of a rigid water model). It was done for every rigid residue of three atoms, with the
+    // heaviest atom for the middle one where no atom with two bonds was the heaviest: in O-C-O that is an oxygen
+    // at the end, the one bond it has was taken for both of its distances and the bond between the two others for
+    // the one opposite, so that carbon dioxide became a triangle of equal sides, written over the coordinates that
+    // were read; and a molecule with two bond lengths (HCN, OCS) got one of them twice. Such a residue keeps the
+    // coordinates it was given, and without coordinates it has no geometry (the error below).
     bool idealWater = false;
     if (rigid && n == 3 && tpl.bonds.size() >= 2)
     {
-      std::array<std::size_t, 3> bondCount{};
-      for (const std::array<std::int64_t, 3>& bond : tpl.bonds)
+      // the equilibrium length of the bond between two atoms, if they are bonded
+      const auto bondLength = [&](std::size_t a, std::size_t b) -> std::optional<double>
       {
-        ++bondCount[static_cast<std::size_t>(bond[0])];
-        ++bondCount[static_cast<std::size_t>(bond[1])];
-      }
+        for (const std::array<std::int64_t, 3>& bond : tpl.bonds)
+        {
+          const std::size_t i = static_cast<std::size_t>(bond[0]), j = static_cast<std::size_t>(bond[1]);
+          if ((i == a && j == b) || (i == b && j == a)) return prmtop.bondEquilValue[static_cast<std::size_t>(bond[2] - 1)];
+        }
+        return std::nullopt;
+      };
+      const auto same = [](double a, double b) { return std::abs(a - b) <= 1e-8 * std::max(std::abs(a), std::abs(b)); };
       std::optional<std::size_t> centralAtom{};
-      for (std::size_t k = 0; k < 3; ++k)
-        if (bondCount[k] == 2 && masses[k] > masses[(k + 1) % 3] && masses[k] > masses[(k + 2) % 3]) centralAtom = k;
-      if (!centralAtom)
-        for (std::size_t k = 0; k < 3; ++k)
-          if (masses[k] >= masses[(k + 1) % 3] && masses[k] >= masses[(k + 2) % 3]) centralAtom = k;
+      for (std::size_t k = 0; k < 3 && !centralAtom; ++k)
+      {
+        const std::size_t a = (k + 1) % 3, b = (k + 2) % 3;
+        const std::optional<double> toA = bondLength(k, a), toB = bondLength(k, b);
+        if (toA && toB && *toA > 0.0 && same(*toA, *toB) && same(masses[a], masses[b])) centralAtom = k;
+      }
       if (centralAtom)
       {
         std::size_t o = *centralAtom;
         std::size_t h1 = (o + 1) % 3, h2 = (o + 2) % 3;
         if (h1 > h2) std::swap(h1, h2);
-        std::optional<double> rOH{}, rHH{}, theta{};
-        for (const std::array<std::int64_t, 3>& bond : tpl.bonds)
-        {
-          std::size_t a = static_cast<std::size_t>(bond[0]), b = static_cast<std::size_t>(bond[1]);
-          double r0 = prmtop.bondEquilValue[static_cast<std::size_t>(bond[2] - 1)];
-          if (a == o || b == o)
-            rOH = r0;
-          else
-            rHH = r0;
-        }
+        const std::optional<double> rOH = bondLength(o, h1), rHH = bondLength(h1, h2);
+        std::optional<double> theta{};
         for (const std::array<std::int64_t, 4>& angle : tpl.angles)
           if (static_cast<std::size_t>(angle[1]) == o)
             theta = prmtop.angleEquilValue[static_cast<std::size_t>(angle[3] - 1)];

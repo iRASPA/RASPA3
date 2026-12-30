@@ -473,6 +473,9 @@ void MonteCarlo::writeOutputHeader()
 
 void MonteCarlo::createInterpolationGrids()
 {
+  // (the time that the output reports as 'Grid creation time' and under 'gridCreation': it was declared and
+  // written, and nothing ever added to it)
+  const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   for (std::size_t system_id{0}; System& system : systems)
   {
     if (outputToFiles)
@@ -490,6 +493,7 @@ void MonteCarlo::createInterpolationGrids()
 
     ++system_id;
   }
+  totalGridCreationTime += std::chrono::steady_clock::now() - begin;
 }
 
 void MonteCarlo::performCycle()

@@ -595,3 +595,28 @@ TEST(cif_reader, the_hermann_mauguin_symbol_goes_before_the_group_number_in_eith
                                                     "_space_group_name_Hall '-P 4 2 3'"),
             hall);
 }
+
+// The number of the International Tables has two names, '_space_group_IT_number' and the older
+// '_symmetry_Int_Tables_number', and a file may give it under one and a placeholder under the other. The
+// placeholder is read as nought, which names no group; it was assigned as it came, over the number of the tag
+// before it, and the structure was expanded in P 1.
+TEST(cif_reader, a_placeholder_for_the_group_number_keeps_the_number_of_the_other_tag)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::size_t reference = hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 221");
+  ASSERT_NE(reference, 1uz);
+  for (const std::string placeholder : {"?", ".", "0", "231"})
+  {
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(
+                  forceField, std::format("_space_group_IT_number 221\n_symmetry_Int_Tables_number {}", placeholder)),
+              reference)
+        << placeholder;
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(
+                  forceField, std::format("_symmetry_Int_Tables_number {}\n_space_group_IT_number 221", placeholder)),
+              reference)
+        << placeholder;
+  }
+  // (the later of two numbers that both name a group is taken, as before)
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 225\n_symmetry_Int_Tables_number 221"),
+            reference);
+}

@@ -1387,8 +1387,15 @@ InputReader::InputReader(const std::string inputFile)
   // below; for every other one it is refused, wherever in the input it stands.
   {
     using Json = std::remove_cvref_t<decltype(parsed_data)>;
-    static const std::array<std::string, 4> zeroDisables{"WriteRestartEvery", "WriteBinaryRestartEvery", "ParallelTemperingSwapEvery",
-                                                         "LambdaExchangeEvery"};
+    // (The list had the first four only. For the others zero is what the code that reads them takes for 'off',
+    // and for some the only way to switch off something that is on by default: an energy-bias grid that is not
+    // rebuilt ('EnergyBiasRebuildEvery', 25 by default), properties that are sampled and written at the end only,
+    // and the MBX logs, which are off at their default of zero. They were refused here, before they were read.)
+    static const std::array<std::string, 12> zeroDisables{
+        "WriteRestartEvery",           "WriteBinaryRestartEvery",   "ParallelTemperingSwapEvery",
+        "LambdaExchangeEvery",         "EnergyBiasRebuildEvery",    "WriteMoleculePropertiesEvery",
+        "WriteMoleculeShapeEvery",     "WriteMoleculeBackboneEvery", "WriteEndToEndACFEvery",
+        "MBXFrameworkWriteEvery",      "MBXPCGLogEvery",            "MBXESPValidationEvery"};
     const std::function<void(const Json&)> checkIntervals = [&](const Json& node)
     {
       if (node.is_object())

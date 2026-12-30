@@ -401,3 +401,62 @@ TEST(INTRAMOLECULAR_POTENTIAL_FIXES, degenerate_internal_coordinates_have_no_der
     }
   }
 }
+
+// The energy of a bend written in its angle took the angle as an arc cosine, which resolves it to about 1.5e-8 rad
+// near 0 and 180 degrees; the gradient takes it from the sine and the cosine together. Close to a straight bend the
+// energy was that of another angle than the one the gradient is of: nought, within 1e-8 rad of it, for a harmonic
+// bend around 180 degrees.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, the_energy_of_a_bend_close_to_straight_is_that_of_its_angle)
+{
+  const double k = 62500.0;
+  const BendPotential potential({0, 1, 2}, BendType::Harmonic, {k, 180.0});
+  for (const double away : {3.0e-9, 1.0e-8, 4.0e-8, 1.0e-6})
+  {
+    const double3 a(-1.4 * std::cos(away), 1.4 * std::sin(away), 0.0);
+    const double3 b(0.0, 0.0, 0.0);
+    const double3 c(1.5, 0.0, 0.0);
+    const double expected = 0.5 * k * Units::KelvinToEnergy * away * away;
+    EXPECT_NEAR(potential.calculateEnergy(a, b, c, std::nullopt), expected, 1.0e-5 * expected) << away;
+    EXPECT_NEAR(std::get<0>(potential.potentialEnergyGradientStrain(a, b, c)), expected, 1.0e-5 * expected) << away;
+  }
+}
+
+// The smoothed bend-torsion took its dihedral angle as the arc cosine of cos(Phi) with the sign of a triple product,
+// and its gradient from the routine that takes it from a sine and a cosine. Within 1.5e-8 rad of cis and trans the
+// two angles differ, and with a phase the energy was not the one that the gradient is of.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, the_smoothed_bend_torsion_energy_is_that_of_its_gradient_routine_close_to_trans)
+{
+  const BendTorsionPotential potential({0, 1, 2, 3}, BendTorsionType::Smoothed, {1500.0, 3.0, 30.0});
+  const double3 a(-0.5, 1.2, 0.0);
+  const double3 b(0.0, 0.0, 0.0);
+  const double3 c(1.5, 0.0, 0.0);
+  for (const double twist : {1.0e-9, -1.0e-9, 4.0e-9, 1.0e-6})
+  {
+    for (const double side : {-1.0, 1.0})  // trans and cis
+    {
+      const double3 d(2.0, side * 1.2 * std::cos(twist), 1.2 * std::sin(twist));
+      const double energy = potential.calculateEnergy(a, b, c, d);
+      const double reference = std::get<0>(potential.potentialEnergyGradientStrain(a, b, c, d));
+      ASSERT_GT(std::abs(reference), 1.0e-3);
+      EXPECT_NEAR(energy, reference, 1.0e-11 * std::abs(reference)) << "twist " << twist << ", side " << side;
+    }
+  }
+}
+
+// The truncated Vessal form with an exponent below one: its derivative is written with theta^(p_2 - 1) taken out,
+// which at a bend of nought is one over nought, times a bracket that is nought there for p_2 = 0. The gradient and
+// the strain derivative were not numbers for two arms that lie on each other.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, the_truncated_vessal_gradient_at_a_bend_of_nought_is_finite)
+{
+  for (const double exponent : {0.0, 0.5})
+  {
+    const BondBendPotential potential({0, 1, 2}, BondBendType::TruncatedVessal, {60000.0, 109.5, exponent, 2.6});
+    const auto [energy, gradient, strain] =
+        potential.potentialEnergyGradientStrain(double3(1.4, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0));
+    EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain)) << exponent;
+    EXPECT_NEAR(energy,
+                potential.calculateEnergy(double3(1.4, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0)),
+                1.0e-12 * std::abs(energy))
+        << exponent;
+  }
+}

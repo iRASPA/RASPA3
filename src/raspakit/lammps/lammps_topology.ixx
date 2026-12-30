@@ -130,6 +130,8 @@ struct Topology
   double ewaldPrecision{1e-6};
   double alpha{0.0};
   bool anyTail{false}, anyShift{false}, allShift{false};
+  /// Whether the pairs of 'pair_style list' are shifted to zero at their cut-off, as RASPA shifts them.
+  bool listShift{false};
   ForceField::MixingRule mixingRule{ForceField::MixingRule::Lorentz_Berthelot};
   SpecialBonds special{};
 

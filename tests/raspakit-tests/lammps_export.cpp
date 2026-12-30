@@ -3108,3 +3108,96 @@ TEST(lammps_export, the_pairs_inside_a_rigid_group_of_a_framework_are_reported)
   // without a rigid group there is nothing to say
   EXPECT_FALSE(reports(warningsOf(""), "rigid groups"));
 }
+
+// The 1-4 pairs through a polymer bond are pairs of atoms of two molecules: no component has them, and what
+// special_bonds can do for the 1-4 pairs was decided from the components alone. With 1-4 parameters in the force
+// field those pairs take them, which no factor of special_bonds expresses: the scaling was "uniform", nothing was
+// listed, and LAMMPS computed them with the regular parameters of their types. They are listed with their own.
+TEST(lammps_export, pairs_through_a_polymer_bond_with_14_parameters_of_their_own_are_listed)
+{
+  System system = polymerSystem();
+  {
+    const LAMMPS::Topology topology = reactedTopology(system);
+    ASSERT_TRUE(topology.special.uniform);
+    ASSERT_TRUE(topology.pairList.empty());
+  }
+
+  // 1-4 parameters for the backbone carbon, and the polymer table made again with them
+  ForceField& forceField = system.forceField;
+  forceField.setPair14SelfInteraction(forceField.findPseudoAtom("CH2_bb").value(), VDWParameters(30.0, 3.5));
+  forceField.applyMixingRule();
+  forceField.preComputeDerivedParameters();
+  forceField.preComputePotentialShift();
+  forceField.preComputeTailCorrection();
+  ASSERT_TRUE(forceField.hasPair14Parameters());
+  system.polymerLinks.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent,
+                              system.spanOfMoleculeAtoms());
+
+  const LAMMPS::Topology topology = reactedTopology(system);
+  ASSERT_TRUE(topology.special.present);
+  EXPECT_FALSE(topology.special.uniform);
+  EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.0);
+
+  const std::map<std::array<std::size_t, 2>, std::array<double, 3>> listed = listedPairs(topology);
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const auto expectListed = [&](std::size_t a, std::size_t b, bool with14Parameters)
+  {
+    const std::array<std::size_t, 2> ids{static_cast<std::size_t>(system.atomTags[a]) + 1,
+                                         static_cast<std::size_t>(system.atomTags[b]) + 1};
+    const auto found = listed.find({std::min(ids[0], ids[1]), std::max(ids[0], ids[1])});
+    ASSERT_NE(found, listed.end()) << "atoms " << a << " and " << b << " are not listed";
+    const VDWParameters& vdw = forceField.pair(static_cast<std::size_t>(atoms[a].type),
+                                               static_cast<std::size_t>(atoms[b].type), with14Parameters);
+    EXPECT_NEAR(found->second[0], 0.5 * vdw.parameters.x * Units::EnergyToKCalPerMol, 1e-9) << a << " " << b;
+    EXPECT_NEAR(found->second[1], vdw.parameters.y, 1e-9) << a << " " << b;
+  };
+  // the 1-4 pairs that the monomers list themselves, with the parameters of their types
+  expectListed(0, 3, false);
+  expectListed(4, 3, false);
+  expectListed(5, 8, false);
+  expectListed(9, 8, false);
+  // the pairs three bonds apart through the polymer bond, tail 1 of the first to head 5 of the second
+  for (const auto [a, b] : {std::pair{0uz, 6uz}, std::pair{2uz, 6uz}, std::pair{4uz, 6uz}, std::pair{3uz, 5uz},
+                            std::pair{1uz, 7uz}, std::pair{1uz, 9uz}})
+  {
+    expectListed(a, b, true);
+  }
+  EXPECT_EQ(listed.size(), 10uz);
+  // (the head 5 of the second monomer is a backbone carbon now: its pair with a methyl group differs)
+  const std::size_t backbone = forceField.findPseudoAtom("CH2_bb").value();
+  const std::size_t methyl = forceField.findPseudoAtom("CH3").value();
+  EXPECT_NE(forceField.pair(backbone, methyl, true).parameters.y, forceField.pair(backbone, methyl, false).parameters.y);
+}
+
+// A term that cannot be written exactly says so in a note. For a bond, a bend and a torsion the note is a warning
+// of the export; for an inversion bend, a bend-bend term and a Urey-Bradley term it was a comment in the data file
+// only, which nobody is told to read.
+TEST(lammps_export, an_inversion_bend_that_is_not_written_exactly_is_a_warning)
+{
+  const ForceField forceField = chainForceField();
+  ASSERT_FALSE(LAMMPS::inversionBendTerm(InversionBendPotential({0, 1, 2, 3}, InversionBendType::Harmonic, {20000.0, 10.0})).exact);
+
+  ConnectivityTable connectivityTable(4);
+  Potentials::IntraMolecularPotentials potentials{};
+  for (const std::size_t outer : {0uz, 2uz, 3uz})
+  {
+    connectivityTable[1, outer] = true;
+    connectivityTable[outer, 1] = true;
+    potentials.bonds.push_back(BondPotential({1, outer}, BondType::Harmonic, {96500.0, 1.4}));
+  }
+  potentials.inversionBends = {InversionBendPotential({0, 1, 2, 3}, InversionBendType::Harmonic, {20000.0, 10.0})};
+  const std::vector<Atom> atoms{Atom({1.4, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                                Atom({0.0, 0.0, 0.2}, 0.0, 1.0, 0, 0, 0, false, false),
+                                Atom({-0.7, 1.2, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                                Atom({-0.7, -1.2, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)};
+  const Component pyramid(forceField, "pyramid", 425.0, 3796000.0, 0.199, atoms, connectivityTable, potentials, 5, 21);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {pyramid}, {}, {1}, 5);
+  std::span<Atom> placed = system.spanOfMoleculeAtoms();
+  for (std::size_t i = 0; i < placed.size(); ++i) placed[i].position = double3(10.0, 10.0, 10.0) + atoms[i].position;
+
+  const LAMMPS::Topology topology = reactedTopology(system);
+  ASSERT_EQ(topology.improperList.size(), 1uz);
+  EXPECT_TRUE(std::ranges::any_of(topology.warnings, [](const std::string& warning)
+                                  { return warning.contains("inversion bend") && warning.contains("inversion/harmonic"); }))
+      << topology.warnings.size();
+}
