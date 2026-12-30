@@ -290,7 +290,12 @@ constant from the log weight for numerical stability. Large contrasts require na
   four-way intersections, connected components and largest component. Only successful
   windows enter the component count. Two neighboring windows must visit the same **pair**
   in production to share an edge.
-- `joint-tmmc/distribution.csv` contains probabilities normalized on observed support.
+- `joint-tmmc/distribution.csv` contains probabilities normalized on observed support, as
+  `probability_on_observed_support` and as its natural logarithm
+  `log_probability_on_observed_support`. Use the logarithm for reweighting: over a subdivided
+  grid the distribution spans more than a double holds, and the probability of a state far
+  below the most probable one is written as 0. For the same reason `grid.json` has
+  `log_normalizers` next to `normalizers`.
   The driver writes it only after every window succeeds, the observed graph connects
   and the WHAM iteration converges. Inspect `status` even after a zero exit code.
   `disconnected` and `wham_iteration_limit` withhold the distribution. A failed worker

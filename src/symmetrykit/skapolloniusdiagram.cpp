@@ -2602,12 +2602,27 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     // space nothing is clipped and the branch shows as the valence its vertex is short of.
     if (region != SKApolloniusRegion::EntireSpace)
     {
+      // Where the clearance of an open curve turns, if it is negative there: the one stretch of such a curve that
+      // lies inside the spheres.
+      std::optional<double> buriedTurn;
+      if (shape != Shape::Ellipse && turningCount > 0)
+      {
+        const std::optional<std::pair<double3, double>> turn = curvePoint(turningPoints[0]);
+        if (turn.has_value() && turn->second < 0.0) buriedTurn = turningPoints[0];
+      }
       for (std::size_t p = 0; p < ordered.size(); ++p)
       {
         if (paired[p]) continue;
-        // an edge running outwards from the end of an open curve is not clipped but short of its far vertex
-        if (shape != Shape::Ellipse && ((p == 0 && !ordered[p].forward) || (p + 1 == ordered.size() && ordered[p].forward)))
-          continue;
+        // An edge running outwards from the end of an open curve is not clipped but short of its far vertex: the
+        // clearance grows that way without bound. Unless the turn of the clearance lies that way, beyond every
+        // vertex that was found, and is inside the spheres: the edge from the extreme vertex on that side runs
+        // down into them and ends at a vertex of negative clearance, as any clipped arc does. It was taken for
+        // the first kind, and a diagram that was complete was reported as one that is not.
+        const bool outwardsDown = p == 0 && !ordered[p].forward;
+        const bool outwardsUp = p + 1 == ordered.size() && ordered[p].forward;
+        const bool intoTheSpheres = buriedTurn.has_value() && ((outwardsDown && *buriedTurn < ordered[p].along) ||
+                                                               (outwardsUp && *buriedTurn > ordered[p].along));
+        if (shape != Shape::Ellipse && (outwardsDown || outwardsUp) && !intoTheSpheres) continue;
         ++diagram.verification.truncatedTriples;
         diagram.verification.truncatedSheets +=
             diagram.vertices[ordered[p].vertex].branches[ordered[p].branch].sites.size();

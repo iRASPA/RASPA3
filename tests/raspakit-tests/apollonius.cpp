@@ -2336,3 +2336,49 @@ TEST(apollonius, inputs_that_are_not_finite_are_refused)
   const SKApolloniusDiagram diagram = SKApolloniusDiagram::create(cubic, sites, radii);
   EXPECT_GT(diagram.largestEmptySphereRadius(), 0.0);
 }
+
+// A straight trisector whose clearance turns inside the spheres, with all of its vertices in the free region on
+// one side of that turn. Three equal spheres around the line x = y = 10 leave a clearance of -0.5 where the line
+// passes their plane, and two more spheres put vertices on it at z = 3.4, 8.4 and 9.1; the fourth, at z = 0.2,
+// is inside the spheres and not in the diagram. The lowest vertex sends its edge down the line, into the spheres:
+// a clipped arc. It runs outwards from the end of an open curve, and such an edge was always taken for one that
+// is short of a vertex further out, where the clearance grows without bound: it does not grow this way. The arc
+// was not counted with the clipped ones, and a diagram that is complete was reported as one that is not.
+TEST(apollonius, an_arc_that_runs_from_the_end_of_an_open_trisector_into_the_spheres_is_clipped)
+{
+  const double edge = 20.0;
+  const double3x3 cell(double3(edge, 0.0, 0.0), double3(0.0, edge, 0.0), double3(0.0, 0.0, edge));
+  const double third = 2.0 * std::numbers::pi / 3.0;
+  std::vector<double3> positions;
+  std::vector<double> radii;
+  for (std::size_t k = 0; k < 3; ++k)
+  {
+    const double angle = third * static_cast<double>(k);
+    positions.push_back(double3(10.0 + 4.5 * std::cos(angle), 10.0 + 4.5 * std::sin(angle), 0.0) / edge);
+    radii.push_back(5.0);
+  }
+  positions.push_back(double3(11.15, 10.0, 3.5) / edge);
+  radii.push_back(0.5);
+  positions.push_back(double3(10.0, 10.0, 17.5) / edge);
+  radii.push_back(3.2);
+
+  const SKApolloniusDiagram diagram = SKApolloniusDiagram::create(cell, positions, radii);
+
+  // the lowest vertex of the free region on the line, with the clearance the field itself has there
+  bool found = false;
+  for (const SKApolloniusVertex& vertex : diagram.vertices)
+  {
+    const double3 position = vertex.position;
+    if (std::abs(position.x - 10.0) > 1.0e-6 || std::abs(position.y - 10.0) > 1.0e-6) continue;
+    if (std::abs(position.z - 3.423) > 0.01) continue;
+    found = true;
+    EXPECT_NEAR(vertex.radius, clearanceAt(cell, positions, radii, position / edge), 1.0e-8);
+  }
+  EXPECT_TRUE(found);
+
+  EXPECT_EQ(diagram.verification.unpairedTriples, 0u);
+  EXPECT_GT(diagram.verification.truncatedTriples, 0u);
+  EXPECT_LE(diagram.verification.branchesWithoutEdge, diagram.verification.truncatedTriples);
+  EXPECT_LE(diagram.verification.unclosedFaces, diagram.verification.truncatedSheets);
+  EXPECT_TRUE(diagram.verification.isComplete());
+}

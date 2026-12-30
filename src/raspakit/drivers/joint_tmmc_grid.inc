@@ -14,7 +14,7 @@ struct JointTile
   std::filesystem::path warmStart;
   std::size_t visits{};
   std::vector<std::size_t> counts;
-  std::vector<double> weight;
+  std::vector<double> logWeight;
   int code{-1};
   std::chrono::steady_clock::time_point launched;
 
@@ -50,7 +50,7 @@ struct JointTile
     const auto size = (hi[0] - lo[0] + 1) * width();
     visits = 0;
     counts.resize(size);
-    weight.resize(size);
+    logWeight.resize(size);
     for (std::size_t k = 0; k < size; ++k)
     {
       std::size_t state{}, a{}, b{};
@@ -60,11 +60,12 @@ struct JointTile
           state != k || a != lo[0] + k / width() || b != lo[1] + k % width())
         throw std::runtime_error("Unexpected joint tile axes or incomplete row in " + dir.string());
       // Sampled density relative to the parent reservoir. A constant offset
-      // per window cancels against its WHAM normalizer. Center to bound exp().
+      // per window cancels against its WHAM normalizer. Kept as its logarithm: the
+      // estimator works in logarithms, and a bias of a few hundred is an ordinary one.
       const double shift = (double(a) - 0.5 * (double(lo[0]) + double(hi[0]))) * logRatio[0] +
                            (double(b) - 0.5 * (double(lo[1]) + double(hi[1]))) * logRatio[1];
-      weight[k] = std::exp(bias + shift);
-      if (!isFiniteValue(weight[k]) || !(weight[k] > 0.0)) throw std::runtime_error("Invalid joint bias");
+      logWeight[k] = bias + shift;
+      if (!isFiniteValue(logWeight[k])) throw std::runtime_error("Invalid joint bias");
       visits += counts[k];
     }
     if (!visits || (in >> line)) throw std::runtime_error("Unexpected joint production matrix length");
@@ -98,71 +99,48 @@ void gridReport(const std::filesystem::path& root, const nlohmann::json& report)
 // Discrete WHAM for fixed, per-window bias b_i(s). The sampled density is
 // p(s)*exp(b_i(s))/Z_i inside window i and zero outside. Never equate local lnPi offsets.
 // Store only states with actual visits. Disconnected grids have no common normalization.
+// Solved in logarithms ('solveJointWham'): ln p over a subdivided grid spans more than a double holds.
 void stitchGrid(const std::filesystem::path& root, const std::vector<JointTile>& tiles,
                 const TransitionMatrixMultidimensional& matrix, nlohmann::json& report)
 {
-  struct Link
-  {
-    std::size_t tile, state;
-    double weight;
-  };
-  std::vector<Link> links;
-  std::vector<std::size_t> counts(matrix.totalNumberOfStates);
+  std::vector<JointWhamLink> links;
   const auto global = [&](const JointTile& t, std::size_t k)
   {
     return (t.lo[0] + k / t.width() - matrix.minMacrostate[0]) * matrix.numberOfStates[1] + t.lo[1] + k % t.width() -
            matrix.minMacrostate[1];
   };
-  for (const auto& t : tiles)
-    for (std::size_t k = 0; k < t.counts.size(); ++k) counts[global(t, k)] += t.counts[k];
   for (std::size_t i = 0; i < tiles.size(); ++i)
     for (std::size_t k = 0; k < tiles[i].counts.size(); ++k)
-    {
-      const auto s = global(tiles[i], k);
-      if (counts[s]) links.push_back({i, s, tiles[i].weight[k]});
-    }
-  std::vector<std::size_t> active;
-  for (std::size_t i = 0; i < counts.size(); ++i)
-    if (counts[i]) active.push_back(i);
-  std::vector<double> probability(counts.size()), z(tiles.size(), 1.0), next(tiles.size());
-  for (std::size_t step = 1; step <= 20000; ++step)
+      links.push_back({i, global(tiles[i], k), tiles[i].logWeight[k], tiles[i].counts[k]});
+  const JointWhamSolution solution = solveJointWham(links, tiles.size(), matrix.totalNumberOfStates);
+  const std::vector<std::size_t>& counts = solution.counts;
+  if (!solution.converged)
   {
-    for (auto s : active) probability[s] = 0.0;
-    for (const auto& l : links)
-      probability[l.state] += static_cast<double>(tiles[l.tile].visits) * l.weight / z[l.tile];
-    double total = 0;
-    for (auto s : active)
-    {
-      probability[s] = static_cast<double>(counts[s]) / probability[s];
-      total += probability[s];
-    }
-    if (!isFiniteValue(total) || !(total > 0.0)) throw std::runtime_error("Invalid WHAM normalization");
-    for (auto s : active) probability[s] /= total;
-    std::fill(next.begin(), next.end(), 0.0);
-    for (const auto& l : links) next[l.tile] += probability[l.state] * l.weight;
-    double change = 0.0;
-    for (std::size_t i = 0; i < tiles.size(); ++i)
-    {
-      if (!(next[i] > 0.0) || !isFiniteValue(next[i])) throw std::runtime_error("Invalid window normalization");
-      change = std::max(change, std::abs(std::log(next[i] / z[i])));
-    }
-    z.swap(next);
-    if (change > 1.e-10) continue;
-    report["wham_iterations"] = step;
-    report["wham_max_log_change"] = change;
-    report["normalizers"] = z;
-    report["status"] = "stitched_on_observed_support";
-    std::ofstream file(root / "distribution.tmp");
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-    file << "N0,N1,raw_visits,probability_on_observed_support\n";
-    for (const auto s : active)
-      std::print(file, "{},{},{},{:.17g}\n", matrix.minMacrostate[0] + s / matrix.numberOfStates[1],
-                 matrix.minMacrostate[1] + s % matrix.numberOfStates[1], counts[s], probability[s]);
-    file.close();
-    std::filesystem::rename(root / "distribution.tmp", root / "distribution.csv");
+    report["status"] = "wham_iteration_limit";
     return;
   }
-  report["status"] = "wham_iteration_limit";
+  // The normalizers and the probabilities as numbers too, for what reads them as such. Outside the range of a
+  // double they are the zero (or, a normalizer beyond it, the null) that the exponential makes of them: the
+  // logarithms next to them are what holds over the whole grid.
+  std::vector<double> normalizers(solution.logNormalizers.size());
+  for (std::size_t i = 0; i < normalizers.size(); ++i) normalizers[i] = std::exp(solution.logNormalizers[i]);
+  report["wham_iterations"] = solution.iterations;
+  report["wham_max_log_change"] = solution.maxLogChange;
+  report["normalizers"] = normalizers;
+  report["log_normalizers"] = solution.logNormalizers;
+  report["status"] = "stitched_on_observed_support";
+  std::ofstream file(root / "distribution.tmp");
+  file.exceptions(std::ios::badbit | std::ios::failbit);
+  file << "N0,N1,raw_visits,probability_on_observed_support,log_probability_on_observed_support\n";
+  for (std::size_t s = 0; s < counts.size(); ++s)
+  {
+    if (!counts[s]) continue;
+    std::print(file, "{},{},{},{:.17g},{:.17g}\n", matrix.minMacrostate[0] + s / matrix.numberOfStates[1],
+               matrix.minMacrostate[1] + s % matrix.numberOfStates[1], counts[s],
+               std::exp(solution.logProbability[s]), solution.logProbability[s]);
+  }
+  file.close();
+  std::filesystem::rename(root / "distribution.tmp", root / "distribution.csv");
 }
 
 void summarizeGrid(const std::filesystem::path& root, const std::vector<JointTile>& tiles, JointPair shape,
@@ -558,7 +536,7 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
   if (budget.rounds && !failures)
   {
     pooled = tiles;
-    for (auto& t : pooled) t.weight.clear();
+    for (auto& t : pooled) t.logWeight.clear();
     std::vector<JointEvidence> evidence(primary);
     std::size_t first = 0;
     input.erase("JointTMMCWalkers");

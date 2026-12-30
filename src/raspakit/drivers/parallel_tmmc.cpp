@@ -465,6 +465,192 @@ static bool validProductionTargets(std::optional<double> loading, std::optional<
   return (loading || area) && valid(loading) && valid(area);
 }
 
+// The iteration was carried out on the probabilities themselves: p(s) and Z_i as doubles, with the weights as
+// exp(bias + shift). That holds within one window, whose span is limited when the grid is laid out, and not over
+// the grid: with ln p spanning more than the 709 of a double (a few hundred molecules of an adsorbate) the states
+// of low probability were flushed to zero by the normalization, the windows that hold only such states got a
+// normalizer of zero, and the run that had sampled all of them ended with "Invalid window normalization" (or, a
+// normalizer near the bottom of the range under a large weight, with an infinity and "Invalid WHAM
+// normalization"). Below that limit the distribution came out, with its tail rounded off.
+JointWhamSolution solveJointWham(std::span<const JointWhamLink> links, std::size_t numberOfWindows,
+                                 std::size_t numberOfStates, std::size_t maximumIterations, double tolerance)
+{
+  // (the mark of a sum without terms: a finite number, since the build's flags do not keep an infinity)
+  constexpr double absent = std::numeric_limits<double>::lowest();
+  JointWhamSolution solution;
+  solution.logProbability.assign(numberOfStates, absent);
+  solution.logNormalizers.assign(numberOfWindows, 0.0);
+  solution.counts.assign(numberOfStates, 0uz);
+  std::vector<std::size_t>& counts = solution.counts;
+  std::vector<std::size_t> visits(numberOfWindows, 0uz);
+
+  for (const JointWhamLink& link : links)
+  {
+    if (link.window >= numberOfWindows || link.state >= numberOfStates)
+      throw std::invalid_argument("Joint WHAM: a link outside the windows or the states");
+    counts[link.state] += link.visits;
+    visits[link.window] += link.visits;
+  }
+  std::vector<JointWhamLink> kept;
+  kept.reserve(links.size());
+  for (const JointWhamLink& link : links)
+  {
+    if (!counts[link.state]) continue;
+    if (!isFiniteValue(link.logWeight)) throw std::runtime_error("Invalid joint bias");
+    kept.push_back(link);
+  }
+  std::vector<std::size_t> active;
+  std::vector<double> logCounts(numberOfStates, 0.0);
+  for (std::size_t s = 0; s < numberOfStates; ++s)
+  {
+    if (!counts[s]) continue;
+    active.push_back(s);
+    logCounts[s] = std::log(static_cast<double>(counts[s]));
+  }
+  std::vector<double> logVisits(numberOfWindows, 0.0);
+  for (std::size_t i = 0; i < numberOfWindows; ++i)
+    if (visits[i]) logVisits[i] = std::log(static_cast<double>(visits[i]));
+
+  std::vector<double>& logProbability = solution.logProbability;
+  std::vector<double>& logNormalizers = solution.logNormalizers;
+
+  // The first estimate of the normalizers. In a state that two windows visited, c_i(s) / (n_i w_i(s)) is p(s) / Z_i
+  // in both of them, so that the difference of its logarithms is ln Z_j - ln Z_i; averaged over the states the two
+  // share, with the weight c_i c_j / (c_i + c_j) of the less visited of the two. The windows are then reached
+  // one from another, the pair with the most shared visits first.
+  {
+    std::vector<std::size_t> order;
+    order.reserve(kept.size());
+    for (std::size_t j = 0; j < kept.size(); ++j)
+      if (kept[j].visits) order.push_back(j);
+    std::ranges::stable_sort(order, {}, [&](std::size_t j) { return kept[j].state; });
+    std::map<std::pair<std::size_t, std::size_t>, std::pair<double, double>> shared;
+    const auto ownEstimate = [&](const JointWhamLink& link)
+    { return std::log(static_cast<double>(link.visits)) - logVisits[link.window] - link.logWeight; };
+    for (std::size_t first = 0; first < order.size();)
+    {
+      std::size_t last = first;
+      while (last < order.size() && kept[order[last]].state == kept[order[first]].state) ++last;
+      for (std::size_t x = first; x < last; ++x)
+        for (std::size_t y = x + 1; y < last; ++y)
+        {
+          const JointWhamLink& one = kept[order[x]];
+          const JointWhamLink& other = kept[order[y]];
+          if (one.window == other.window) continue;
+          const JointWhamLink& lower = one.window < other.window ? one : other;
+          const JointWhamLink& upper = one.window < other.window ? other : one;
+          const double weight = static_cast<double>(lower.visits) * static_cast<double>(upper.visits) /
+                                (static_cast<double>(lower.visits) + static_cast<double>(upper.visits));
+          std::pair<double, double>& sums = shared[{lower.window, upper.window}];
+          sums.first += weight * (ownEstimate(lower) - ownEstimate(upper));
+          sums.second += weight;
+        }
+      first = last;
+    }
+    struct Step
+    {
+      double weight;
+      std::size_t from, to;
+      double difference;  // ln Z_to - ln Z_from
+      bool operator<(const Step& other) const
+      {
+        return weight != other.weight ? weight < other.weight : std::tie(from, to) > std::tie(other.from, other.to);
+      }
+    };
+    std::vector<std::vector<Step>> neighbours(numberOfWindows);
+    for (const auto& [pair, sums] : shared)
+    {
+      const double difference = sums.first / sums.second;
+      neighbours[pair.first].push_back({sums.second, pair.first, pair.second, difference});
+      neighbours[pair.second].push_back({sums.second, pair.second, pair.first, -difference});
+    }
+    std::vector<bool> reached(numberOfWindows, false);
+    for (std::size_t seed = 0; seed < numberOfWindows; ++seed)
+    {
+      if (reached[seed]) continue;
+      reached[seed] = true;
+      std::priority_queue<Step> queue(neighbours[seed].begin(), neighbours[seed].end());
+      while (!queue.empty())
+      {
+        const Step step = queue.top();
+        queue.pop();
+        if (reached[step.to]) continue;
+        reached[step.to] = true;
+        logNormalizers[step.to] = logNormalizers[step.from] + step.difference;
+        for (const Step& onward : neighbours[step.to])
+          if (!reached[onward.to]) queue.push(onward);
+      }
+    }
+    for (const double value : logNormalizers)
+      if (!isFiniteValue(value)) throw std::runtime_error("Invalid window normalization");
+  }
+
+  std::vector<double> exponent(kept.size());
+  std::vector<double> stateTop(numberOfStates), stateSum(numberOfStates);
+  std::vector<double> windowTop(numberOfWindows), windowSum(numberOfWindows), next(numberOfWindows);
+  for (std::size_t step = 1; step <= maximumIterations; ++step)
+  {
+    // ln sum_i n_i w_i(s) / Z_i (a window without visits has no term in it)
+    for (const std::size_t s : active) stateTop[s] = absent;
+    for (std::size_t j = 0; j < kept.size(); ++j)
+    {
+      const JointWhamLink& link = kept[j];
+      if (!visits[link.window]) continue;
+      exponent[j] = logVisits[link.window] + link.logWeight - logNormalizers[link.window];
+      stateTop[link.state] = std::max(stateTop[link.state], exponent[j]);
+    }
+    for (const std::size_t s : active) stateSum[s] = 0.0;
+    for (std::size_t j = 0; j < kept.size(); ++j)
+    {
+      const JointWhamLink& link = kept[j];
+      if (!visits[link.window]) continue;
+      stateSum[link.state] += std::exp(exponent[j] - stateTop[link.state]);
+    }
+    double highest = absent;
+    for (const std::size_t s : active)
+    {
+      if (!(stateSum[s] > 0.0) || !isFiniteValue(stateSum[s]) || !isFiniteValue(stateTop[s]))
+        throw std::runtime_error("Invalid WHAM normalization");
+      logProbability[s] = logCounts[s] - stateTop[s] - std::log(stateSum[s]);
+      highest = std::max(highest, logProbability[s]);
+    }
+    if (active.empty()) throw std::runtime_error("Invalid WHAM normalization");
+    double total = 0.0;
+    for (const std::size_t s : active) total += std::exp(logProbability[s] - highest);
+    const double logTotal = highest + std::log(total);
+    if (!(total > 0.0) || !isFiniteValue(logTotal)) throw std::runtime_error("Invalid WHAM normalization");
+    for (const std::size_t s : active) logProbability[s] -= logTotal;
+
+    // ln Z_i = ln sum_s p(s) w_i(s)
+    std::ranges::fill(windowTop, absent);
+    for (std::size_t j = 0; j < kept.size(); ++j)
+    {
+      const JointWhamLink& link = kept[j];
+      exponent[j] = logProbability[link.state] + link.logWeight;
+      windowTop[link.window] = std::max(windowTop[link.window], exponent[j]);
+    }
+    std::ranges::fill(windowSum, 0.0);
+    for (std::size_t j = 0; j < kept.size(); ++j)
+      windowSum[kept[j].window] += std::exp(exponent[j] - windowTop[kept[j].window]);
+    double change = 0.0;
+    for (std::size_t i = 0; i < numberOfWindows; ++i)
+    {
+      if (!(windowSum[i] > 0.0) || !isFiniteValue(windowSum[i]) || !isFiniteValue(windowTop[i]))
+        throw std::runtime_error("Invalid window normalization");
+      next[i] = windowTop[i] + std::log(windowSum[i]);
+      change = std::max(change, std::abs(next[i] - logNormalizers[i]));
+    }
+    logNormalizers.swap(next);
+    solution.iterations = step;
+    solution.maxLogChange = change;
+    // (the first step takes the normalizers from the chain to those of the estimate, whatever the chain was)
+    if (change > tolerance) continue;
+    solution.converged = true;
+    break;
+  }
+  return solution;
+}
+
 // Keep the optional process coordinator separate from the scalar ParallelTMMC driver.
 #include "joint_tmmc_workers.inc"
 
@@ -9362,8 +9548,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::size_t finiteLayerBlocksUsed = 0uz;
           std::size_t finiteLayerBlocksFailed = 0uz;
 
-          // Repeat the fits only for connected leave-one-out distributions.
-          if ((bet.monolayerPressureConsistent || finiteLayer.ok) && errorsAvailable)
+          // Repeat the fits only for connected leave-one-out distributions. Also for an isotherm that has valid
+          // windows and no monolayer point: the mean capacity over those windows is reported for it, and its error
+          // was worked out only where the finite-layer fit, which has nothing to do with it, happened to succeed.
+          if ((bet.monolayerPressureConsistent || bet.validWindows || finiteLayer.ok) && errorsAvailable)
           {
             std::vector<double> blockAreaValues;
             std::vector<double> blockMonolayerValues;

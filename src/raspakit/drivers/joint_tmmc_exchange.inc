@@ -106,6 +106,6 @@ void exchangeJointEndpoints(std::vector<JointTile>& tiles, JointPair shape, cons
     t.code = -1;
     t.visits = 0;
     t.counts.clear();
-    t.weight.clear();
+    t.logWeight.clear();
   }
 }

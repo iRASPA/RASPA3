@@ -273,3 +273,101 @@ TEST(TMMC_CEILING, tiny_wall_probability_alone_does_not_certify_the_next_lower_c
   slopes.back() = -24.0;
   check(261, "edgeProbability");
 }
+
+// The windows of a joint grid are put together by WHAM, which was iterated on the probabilities themselves. The
+// span of a window is limited when the grid is laid out; that of the grid is not, and here ln p falls by more
+// than 1200 from one corner to the other, as it does for an adsorbate of a few hundred molecules. The states of
+// low probability were zero after the normalization, the normalizer of a window that holds only such states with
+// them, and the run ended with "Invalid window normalization" after all of its windows had been sampled.
+TEST(TMMC_JOINT_WHAM, a_grid_whose_distribution_spans_more_than_a_double_is_put_together)
+{
+  constexpr std::size_t extent = 60;
+  constexpr std::size_t tilesPerAxis = 4, tileWidth = 18, tileStep = 14;
+  const auto logTarget = [](std::size_t n0, std::size_t n1)
+  {
+    const double x = static_cast<double>(n0), y = static_cast<double>(n1);
+    return -15.0 * x - 9.0 * y + 0.05 * x * y;
+  };
+  ASSERT_LT(logTarget(extent - 1, extent - 1), -1200.0);
+
+  // Every window samples its states almost flat (the bias takes the target out, but for a ripple and a constant
+  // of its own, as the bias of a window is known up to one), with a billion visits to each: the rounding of the
+  // counts is all that is off.
+  const auto offsetOf = [](std::size_t window) { return 37.0 * static_cast<double>(window) - 200.0; };
+  std::vector<JointWhamLink> links;
+  std::vector<std::size_t> visits(tilesPerAxis * tilesPerAxis, 0uz);
+  for (std::size_t i = 0; i < tilesPerAxis; ++i)
+    for (std::size_t j = 0; j < tilesPerAxis; ++j)
+    {
+      const std::size_t window = i * tilesPerAxis + j;
+      for (std::size_t n0 = i * tileStep; n0 < i * tileStep + tileWidth; ++n0)
+        for (std::size_t n1 = j * tileStep; n1 < j * tileStep + tileWidth; ++n1)
+        {
+          const double ripple = 0.3 * std::sin(0.7 * static_cast<double>(n0) + 1.3 * static_cast<double>(n1 + window));
+          const std::size_t sampled = static_cast<std::size_t>(std::llround(1.0e9 * std::exp(ripple)));
+          links.push_back({window, n0 * extent + n1, -logTarget(n0, n1) + ripple + offsetOf(window), sampled});
+          visits[window] += sampled;
+        }
+    }
+
+  const JointWhamSolution solution = solveJointWham(links, visits.size(), extent * extent);
+  ASSERT_TRUE(solution.converged);
+  EXPECT_LE(solution.maxLogChange, 1.0e-10);
+  ASSERT_EQ(solution.logProbability.size(), extent * extent);
+  ASSERT_EQ(solution.logNormalizers.size(), visits.size());
+  // The constants of the windows are 555 apart, and an iteration that starts from normalizers of one moves each
+  // of them by less than one per step: the normalizers are chained through the shared states first.
+  EXPECT_LT(solution.iterations, 200uz);
+
+  // ln p against the target, both from the empty state, over the whole grid; and the normalization, which the
+  // few states next to the empty one hold all of
+  double total = 0.0;
+  for (std::size_t n0 = 0; n0 < extent; ++n0)
+    for (std::size_t n1 = 0; n1 < extent; ++n1)
+    {
+      const double value = solution.logProbability[n0 * extent + n1];
+      EXPECT_NEAR(value - solution.logProbability[0], logTarget(n0, n1), 1.0e-6) << n0 << " " << n1;
+      total += std::exp(value);
+    }
+  EXPECT_NEAR(total, 1.0, 1.0e-12);
+
+  // ln Z_i = ln sum_s p(s) w_i(s), over a window the sum of exp(ripple + offset) and the normalization of p
+  for (std::size_t window = 0; window < visits.size(); ++window)
+  {
+    EXPECT_NEAR(solution.logNormalizers[window] - offsetOf(window) - solution.logProbability[0],
+                std::log(static_cast<double>(visits[window]) / 1.0e9), 1.0e-6)
+        << window;
+  }
+}
+
+TEST(TMMC_JOINT_WHAM, states_without_visits_are_left_out_and_what_can_not_be_solved_is_refused)
+{
+  // two windows over three states, the middle one shared; a fourth state that no one visited
+  const std::vector<JointWhamLink> links{{0, 0, 0.0, 300}, {0, 1, 0.0, 300}, {0, 3, 5.0, 0}, {1, 1, 0.0, 200}, {1, 2, 0.0, 200}};
+  const JointWhamSolution solution = solveJointWham(links, 2, 4);
+  ASSERT_TRUE(solution.converged);
+  EXPECT_EQ(solution.counts, (std::vector<std::size_t>{300, 500, 200, 0}));
+  // p = c / sum_i n_i / Z_i with Z_0 = p_0 + p_1 and Z_1 = p_1 + p_2: both windows saw the shared state as often
+  // as their own (300 : 300 and 200 : 200), so that p_0 : p_1 : p_2 = 1 : 1 : 1
+  for (const std::size_t state : {0uz, 1uz, 2uz})
+    EXPECT_NEAR(solution.logProbability[state], -std::log(3.0), 1.0e-9) << state;
+
+  // a state that one window visited and the other, which holds it too, did not: the other still counts for it
+  const std::vector<JointWhamLink> oneSided{{0, 0, 0.0, 400}, {0, 1, 0.0, 200}, {1, 0, 0.0, 0}, {1, 1, 0.0, 600}};
+  const JointWhamSolution skewed = solveJointWham(oneSided, 2, 2);
+  ASSERT_TRUE(skewed.converged);
+  // both windows sample p itself here (weights of one over both states), so p is the pooled histogram
+  EXPECT_NEAR(skewed.logProbability[0], std::log(400.0 / 1200.0), 1.0e-9);
+  EXPECT_NEAR(skewed.logProbability[1], std::log(800.0 / 1200.0), 1.0e-9);
+
+  std::vector<JointWhamLink> outside = links;
+  outside.push_back({2, 0, 0.0, 1});
+  EXPECT_THROW(solveJointWham(outside, 2, 4), std::invalid_argument);
+  // a window that visited nothing has no normalizer
+  EXPECT_THROW(solveJointWham(std::vector<JointWhamLink>{{0, 0, 0.0, 300}, {0, 1, 0.0, 500}}, 2, 2),
+               std::runtime_error);
+  // a weight that is not a number (made from its bits: the tests are compiled with -ffast-math as the kits are)
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  EXPECT_THROW(solveJointWham(std::vector<JointWhamLink>{{0, 0, infinite, 300}, {0, 1, 0.0, 500}}, 1, 2),
+               std::runtime_error);
+}

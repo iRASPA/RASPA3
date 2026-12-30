@@ -3555,8 +3555,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         std::size_t finiteLayerBlocksFailed = 0uz;
 
         // Jackknife errors: the classical BET fit (its monolayer point, or its window) and the finite-layer fit
-        // (frozen n and window) repeated with one block left out.
-        if (bet.monolayerPressureConsistent || finiteLayer.ok)
+        // (frozen n and window) repeated with one block left out. Also for an isotherm that has valid windows and
+        // no monolayer point: the mean capacity over those windows is reported for it, and its error was worked
+        // out only where the finite-layer fit, which has nothing to do with it, happened to succeed.
+        if (bet.monolayerPressureConsistent || bet.validWindows || finiteLayer.ok)
         {
           const double targetBeta = 1.0 / (Units::KB * isotherm.temperature);
           std::vector<double> blockAreaValues;

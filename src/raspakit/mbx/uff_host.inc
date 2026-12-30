@@ -275,7 +275,8 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     const double prev=evaluateUFF(u,p,i,u.gpu);
     double save[3];for(int k=0;k<3;k++){save[k]=p[3*i+k];p[3*i+k]+=u.amplitude*(2*rng.uniform()-1);}
     const double du=evaluateUFF(u,p,i,u.gpu)-prev;
-    if(std::log(rng.uniform()) < -beta*du/conv){inner+=du;innerAbs+=std::abs(du);++accepted;}
+    // (not as ln u < -beta dU: u can be zero, and its logarithm is an infinity the build's flags say never occurs)
+    if(rng.uniform() < MC_Moves::boundedExp(-beta*du/conv)){inner+=du;innerAbs+=std::abs(du);++accepted;}
     else for(int k=0;k<3;k++)p[3*i+k]=save[k];
   }
   auto setPositions=[&](const std::vector<double>& coords)
@@ -322,7 +323,7 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     if(!overlap){
       correction=(trial.potentialEnergy()-was.potentialEnergy())*conv + (hmc?md.dK:-inner);
       if(!isFiniteDouble(correction)) throw std::runtime_error("Nonfinite UFF correction");
-      keep=std::log(rng.uniform()) < -beta*correction/conv;
+      keep=rng.uniform() < MC_Moves::boundedExp(-beta*correction/conv);
     }
     if(keep){runningEnergies=trial;changed=true;}
     else{

@@ -6852,3 +6852,45 @@ TEST(spatial_decomposition, barostat_window_uses_the_selected_pressure_units)
     EXPECT_TRUE(md.writeBarostatPressureWindow(0).empty());
   }
 }
+
+// The plans of a mesh are made under a lock, FFTW's planner being one table for the whole process, and were
+// destroyed without it: a replica that resets its mesh while another one plans. Several threads make and discard
+// meshes here, each solving on its own in between, and every one of them has to give the energy of a mesh that
+// was made alone.
+TEST(spatial_decomposition, meshes_made_and_discarded_by_several_threads_at_once)
+{
+  const SimulationBox box(16.0, 16.0, 16.0);
+  const std::array<std::uint32_t, 1> indices{0};
+  const double coordinate = 8.0, unit = 1.0;
+  const auto energyOf = [&](PPPM& mesh)
+  {
+    mesh.spread(0, indices, &coordinate, &coordinate, &coordinate, &unit, &unit);
+    return mesh.solve(true);
+  };
+  PPPM alone;
+  alone.initializeMesh(box, 0.36, int3(12, 12, 12), 3, 1, 1.0, false);
+  const double reference = energyOf(alone);
+
+  constexpr std::size_t numberOfThreads = 8;
+  constexpr std::size_t numberOfRounds = 40;
+  std::vector<double> largestDifference(numberOfThreads, 0.0);
+  {
+    std::vector<std::jthread> threads;
+    for (std::size_t t = 0; t < numberOfThreads; ++t)
+    {
+      threads.emplace_back([&, t]
+      {
+        for (std::size_t round = 0; round < numberOfRounds; ++round)
+        {
+          PPPM mesh;
+          mesh.initializeMesh(box, 0.36, int3(12, 12, 12), 3, 1, 1.0, false);
+          largestDifference[t] = std::max(largestDifference[t], std::abs(energyOf(mesh) - reference));
+          // (made again over the plans it holds, and moved from: both release them)
+          mesh.initializeMesh(box, 0.36, int3(10, 10, 10), 3, 1, 1.0, false);
+          PPPM taken = std::move(mesh);
+        }
+      });
+    }
+  }
+  for (const double difference : largestDifference) EXPECT_LT(difference, 1.0e-12);
+}

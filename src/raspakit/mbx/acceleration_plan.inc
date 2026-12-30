@@ -501,6 +501,6 @@ struct MBXPlan
     const auto tolerance = mbx.find("dipole_tolerance");
     if (tolerance == mbx.end() || !tolerance->is_number()) return false;
     const double limit = tolerance->get<double>();
-    return std::isfinite(limit) && limit > 0.0 && limit <= maxResidualSquared;
+    return isFiniteValue(limit) && limit > 0.0 && limit <= maxResidualSquared;
   }
 };

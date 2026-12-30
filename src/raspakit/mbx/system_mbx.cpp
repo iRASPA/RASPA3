@@ -1349,7 +1349,8 @@ std::optional<double> System::waterIsotropicMBXVirial(double logVolumeStep, std:
     throw std::invalid_argument(
         "An isotropic GPU molecular virial requires fully polarizable bulk MB-pol water. Rigid water requires ESP, "
         "MBXGPURigidWaterPressureVirial or MBXGPUFlexibleWaterPressureVirial with CUDA electrostatics.");
-  if (!(logVolumeStep > 0.0) || !std::isfinite(logVolumeStep))
+  // (off the bits, as everywhere in this file: the build's flags make std::isfinite true for everything)
+  if (!isFiniteDouble(logVolumeStep) || !(logVolumeStep > 0.0))
     throw std::invalid_argument("The logarithmic volume step must be positive and finite.");
   backend = "gpu_isotropic";
   if (moleculeData.empty())

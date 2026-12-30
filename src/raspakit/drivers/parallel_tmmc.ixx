@@ -295,6 +295,49 @@ export std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& coll
                                                 std::size_t numberOfMacrostates, std::size_t nLambda,
                                                 double logZero, double logZeroThreshold);
 
+/// One state of one window of a joint grid: the window, the state in the whole grid, the logarithm of the weight
+/// the window sampled that state with (its bias there, and the shift of its reservoir against the parent one), and
+/// how often the window visited it.
+export struct JointWhamLink
+{
+  std::size_t window{};
+  std::size_t state{};
+  double logWeight{};
+  std::size_t visits{};
+};
+
+/// The distribution of a joint grid on the states that were visited, and the normalizer of every window.
+export struct JointWhamSolution
+{
+  std::vector<double> logProbability{};  ///< per state, normalized over the visited ones; unset where there are no visits
+  std::vector<double> logNormalizers{};  ///< per window
+  std::vector<std::size_t> counts{};     ///< the visits of every state, over all windows
+  std::size_t iterations{};
+  double maxLogChange{};
+  bool converged{false};
+};
+
+/**
+ * \brief Discrete WHAM over windows with a fixed bias each, in logarithms.
+ *
+ * Window i samples p(s) w_i(s) / Z_i on its own states, and the estimate of p is the fixed point of
+ * p(s) = c(s) / sum_i n_i w_i(s) / Z_i, Z_i = sum_s p(s) w_i(s), with c the visits of a state over all windows
+ * and n_i the visits of a window. The limit on the span of the weights is one per window; over a grid of them
+ * ln p spans what the windows span together, which is beyond the range of a double from a few hundred molecules
+ * on. Every sum is therefore a sum of exponentials taken off its largest term, and what comes back are the
+ * logarithms.
+ *
+ * The iteration starts from normalizers that are chained through the states two windows share: there
+ * ln Z_j - ln Z_i is the difference of ln(c_i(s) / (n_i w_i(s))) between the two, and the windows are reached one
+ * from another along the pairs with the most shared visits. From normalizers of one it moves each of them by
+ * less than one per step, and needs as many steps as the distribution spans.
+ *
+ * A state that no window visited is not part of the estimate, and neither are the links to it.
+ */
+export JointWhamSolution solveJointWham(std::span<const JointWhamLink> links, std::size_t numberOfWindows,
+                                        std::size_t numberOfStates, std::size_t maximumIterations = 20000uz,
+                                        double tolerance = 1.0e-10);
+
 /// One point of a TMMC-reweighted isotherm, after the analysis has run.
 export struct TMMCIsothermPoint
 {

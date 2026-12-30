@@ -640,9 +640,19 @@ Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, d
              (4.0 * roundingUnit + (std::fabs(logPrefactor) + std::fabs(unit) + term.largestLogGamma) *
                                        std::numeric_limits<double>::epsilon());
   }
+  // Scaled back. The unit is the larger of the two terms, and where they cancel the sum is far below it: a unit
+  // beyond the range of a double with a sum inside it. The exponential of the unit was taken on its own and was an
+  // infinity then, which was refused, and with it the one representation that had the value:
+  // 2F1(-50.5, -50.5 + 1e-5; 10.5; -1.8e6) = -3.8e305, two terms of 1e309 that leave 5e-5 of themselves, was not
+  // a number. The value and the error go into the exponent with the unit there, as in 'timesPower'.
   const double scale = std::exp(unit);
-  const double scaledValue = value * scale;
-  const double scaledError = error * scale;
+  double scaledValue = value * scale;
+  double scaledError = error * scale;
+  if (!isFiniteValue(scale) || scale < std::numeric_limits<double>::min())
+  {
+    scaledValue = value == 0.0 ? 0.0 : std::copysign(std::exp(unit + std::log(std::fabs(value))), value);
+    scaledError = error > 0.0 ? std::exp(unit + std::log(error)) : 0.0;
+  }
   if (!isFiniteValue(scaledValue) || !isFiniteValue(scaledError)) return {};
   // Below the range of a double: a value that the terms hold is the zero it has come to; one that is what is left
   // of two terms that cancel is not known, and is no zero without an error.
@@ -718,52 +728,68 @@ bool shiftIsExact(double x, double k)
 }
 
 // ('logPrefactor' as in the connection formula)
-Estimate logarithmicFormula(double a, double b, double c, double w, double integerM, double logPrefactor = 0.0)
+//
+// The two sums are multiplied by a ratio of gamma functions each, and a sum whose ratio is zero is left out: at a
+// pole of a gamma function in its denominator the term is truly not there. A ratio that is zero, or among the
+// smallest numbers where it has lost its digits, because it is below the range of a double is another matter, as
+// it is in the connection formula: its sum may be as large as the ratio is small. It was left out like the first
+// kind, and what came out was the other sum alone with the error of that sum:
+// 2F1(-100.5, 100000.5; 100000; 0.9991) = -9.5e-308 is a finite sum of -5.7e-307, whose ratio is 1e-347, and a
+// logarithmic sum of 4.8e-307, and came out as the second of them. With such a ratio, or one beyond the range the
+// other way, the logarithm of the larger of the two is taken out of both ('rescaled' for the pass that does so) and
+// the result is scaled back in the exponent. A ratio that is below the range even then is summed on its own and
+// put together with its sum in the exponent: nought next to the other one, unless its sum is that large.
+Estimate logarithmicFormula(double a, double b, double c, double w, double integerM, double logPrefactor = 0.0,
+                            bool rescaled = false)
 {
-  // (the gamma functions through 'gammaRatio', with the 1 / k! of the logarithmic sum among them: taken one by
-  // one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the others zero)
-  double value{};
-  double error{};
   // (c - a - b was converted to an int whatever its size, which is not defined beyond the range of one, and the
   // finite sum has that many terms: for more than a million of them this form is not taken, and the others are)
   if (!(std::fabs(integerM) <= 1.0e6)) return {};
   const double logW = std::log(w);
   const double k = std::fabs(integerM);
   const double signOfPower = std::fmod(k, 2.0) == 0.0 ? 1.0 : -1.0;  // (-1)^k
+
+  // Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)) exp(logScale) times 'sign', with the sign and the
+  // logarithm of its magnitude next to it. (The gamma functions through 'gammaRatio', with the 1 / k! of the
+  // logarithmic sum among them: taken one by one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the
+  // others zero.) Without a ratio, at a pole of its denominator, there is nothing to sum: up to a million terms of
+  // zero were.
+  struct Ratio
+  {
+    double value{};
+    double sign{1.0};
+    double logMagnitude{};
+    bool pole{true};
+  };
+  const auto ratioOf = [](double n1, double n2, double d1, double d2, double d3, double logScale, double sign = 1.0)
+  {
+    Ratio ratio;
+    ratio.pole = isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3);
+    if (ratio.pole) return ratio;
+    ratio.value = sign * gammaRatio(n1, n2, d1, d2, d3, logScale);
+    ratio.sign = sign * signOfGamma(n1) * signOfGamma(n2) * signOfGamma(d1) * signOfGamma(d2) * signOfGamma(d3);
+    ratio.logMagnitude =
+        std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3) + logScale;
+    return ratio;
+  };
+
+  // the ratio of the finite sum and that of the logarithmic sum, and the parameters the two sums are taken at
+  Ratio finiteRatio{};
+  Ratio logarithmicRatio{};
+  double finiteShift = 0.0;
+  double logarithmicShift = 0.0;
   if (integerM >= 0.0)
   {
-    if (k > 0.0)
-    {
-      // (without the factor, at a pole of its denominator, there is nothing to sum: up to a million terms of
-      // zero were)
-      const double factor = gammaRatio(k, c, a + k, b + k, 1.0, logPrefactor);
-      if (factor != 0.0)
-      {
-        const SeriesSum finite = finiteSum(a, b, k, w, factor);
-        value += finite.value;
-        error += finite.magnitude;
-      }
-    }
+    if (k > 0.0) finiteRatio = ratioOf(k, c, a + k, b + k, 1.0, logPrefactor);
     // (-w)^k is taken into the prefactor, as w^m is in the connection formula: for 2F1(250, 250; 1000; 0.99999)
     // the prefactor alone is beyond the range of a double and w^500 below it
-    const double prefactor = gammaRatio(c, 1.0, a, b, k + 1.0, k * logW + logPrefactor);
-    if (prefactor != 0.0)
-    {
-      const SeriesSum logarithmic = logarithmicSum(a + k, b + k, k, w, prefactor);
-      if (!logarithmic.converged) return {};
-      value -= signOfPower * logarithmic.value;
-      error += logarithmic.magnitude;
-    }
+    logarithmicRatio = ratioOf(c, 1.0, a, b, k + 1.0, k * logW + logPrefactor);
+    logarithmicShift = k;
   }
   else
   {
-    const double factor = gammaRatio(k, c, a, b, 1.0, -k * logW + logPrefactor);
-    if (factor != 0.0)
-    {
-      const SeriesSum finite = finiteSum(a - k, b - k, k, w, factor);
-      value += finite.value;
-      error += finite.magnitude;
-    }
+    finiteRatio = ratioOf(k, c, a, b, 1.0, -k * logW + logPrefactor);
+    finiteShift = -k;
     // Gamma(c) / (Gamma(a - k) Gamma(b - k) k!). Where a - k or b - k is not the number the subtraction gives (the
     // low bits of a parameter next to a non-positive integer, a = -5 + 2^-50, are lost at -25) the gamma function
     // is taken at the parameter itself, 1 / Gamma(x - k) = (x - 1) (x - 2) ... (x - k) / Gamma(x): the distance to
@@ -771,10 +797,9 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
     // whole logarithmic series left out (2F1(-5 + 2^-50, 28; 3 + 2^-50; 0.7) = -186.11 came out as -6.9e-12 with
     // an error estimate of a few rounding units). The product as a sum of logarithms: (k!)^2 leaves the range of a
     // double from k = 86 on.
-    double prefactor{};
     if (shiftIsExact(a, k) && shiftIsExact(b, k))
     {
-      prefactor = gammaRatio(c, 1.0, a - k, b - k, k + 1.0, logPrefactor);
+      logarithmicRatio = ratioOf(c, 1.0, a - k, b - k, k + 1.0, logPrefactor);
     }
     else
     {
@@ -795,16 +820,57 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
           logProduct += std::log(std::fabs(factor));
         }
       }
-      prefactor = pole ? 0.0 : signOfProduct * gammaRatio(c, 1.0, a, b, k + 1.0, logProduct + logPrefactor);
-    }
-    if (prefactor != 0.0)
-    {
-      const SeriesSum logarithmic = logarithmicSum(a, b, k, w, prefactor);
-      if (!logarithmic.converged) return {};
-      value -= signOfPower * logarithmic.value;
-      error += logarithmic.magnitude;
+      if (!pole) logarithmicRatio = ratioOf(c, 1.0, a, b, k + 1.0, logProduct + logPrefactor, signOfProduct);
     }
   }
+
+  const auto outOfRange = [](const Ratio& ratio)
+  {
+    return !ratio.pole &&
+           (!isFiniteValue(ratio.value) || std::fabs(ratio.value) < std::numeric_limits<double>::min());
+  };
+  if (!rescaled && (outOfRange(finiteRatio) || outOfRange(logarithmicRatio)))
+  {
+    double unit = std::numeric_limits<double>::lowest();
+    if (!finiteRatio.pole) unit = std::max(unit, finiteRatio.logMagnitude);
+    if (!logarithmicRatio.pole) unit = std::max(unit, logarithmicRatio.logMagnitude);
+    // (a pole of a gamma function in the numerator: no estimate, as before)
+    if (!isFiniteValue(unit)) return {};
+    const Estimate scaled = logarithmicFormula(a, b, c, w, integerM, logPrefactor - unit, true);
+    if (!scaled.valid) return {};
+    // (the pass has the rounding of its own exponent in its error; that of the unit is added by 'timesPower')
+    return timesPower(1.0, 0.0, scaled.value, scaled.error, unit);
+  }
+
+  double value{};
+  double error{};
+  // 'sign' times the ratio times its sum, which 'sumWith' gives with the ratio taken into its terms
+  const auto add = [&](const Ratio& ratio, double sign, const auto& sumWith)
+  {
+    if (ratio.pole) return true;
+    if (!isFiniteValue(ratio.value)) return false;
+    if (std::fabs(ratio.value) >= std::numeric_limits<double>::min())
+    {
+      const SeriesSum sum = sumWith(ratio.value);
+      if (!sum.converged) return false;
+      value += sign * sum.value;
+      error += sum.magnitude;
+      return true;
+    }
+    // (only in the rescaled pass: the sum with the sign alone, and the ratio in the exponent with it)
+    const SeriesSum sum = sumWith(ratio.sign);
+    if (!sum.converged || !isFiniteValue(sum.value) || !isFiniteValue(sum.magnitude)) return false;
+    if (sum.value != 0.0)
+      value += sign * std::copysign(std::exp(ratio.logMagnitude + std::log(std::fabs(sum.value))), sum.value);
+    if (sum.magnitude > 0.0) error += std::exp(ratio.logMagnitude + std::log(sum.magnitude));
+    return true;
+  };
+  if (!add(finiteRatio, 1.0,
+           [&](double scale) { return finiteSum(a + finiteShift, b + finiteShift, k, w, scale); }))
+    return {};
+  if (!add(logarithmicRatio, -signOfPower, [&](double scale)
+           { return logarithmicSum(a + logarithmicShift, b + logarithmicShift, k, w, scale); }))
+    return {};
   if (!isFiniteValue(value) || !isFiniteValue(error)) return {};
   return {value, (4.0 * roundingUnit + std::fabs(logPrefactor) * std::numeric_limits<double>::epsilon()) * error};
 }

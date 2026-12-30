@@ -435,4 +435,73 @@ TEST(phast, trial_moves_reject_coincident_sites_and_system_guards_hold)
                     {0}, 5);
   EXPECT_THROW(badMoveSys.validatePHASTConfiguration(true), std::runtime_error);
 }
+// The damped dipole tensor at short separations. Its two damping functions were formed as differences from one,
+// which hold none of the digits of what is left when the sites are close: with a damping of 2.1304 per Angstrom the
+// diagonal a was 10 % off at 1e-5 Angstrom, 0 at 1e-6 and 1e8 at 1e-8, and b had the wrong sign from 1e-5 on. The
+// references are the same expressions with fifty digits; the last three separations are on both sides of the
+// point where the sums give way to the closed forms, and in the range where nothing was wrong.
+TEST(phast, damped_dipole_tensor_of_two_close_sites)
+{
+  struct Case
+  {
+    double r, a, b, db;
+  };
+  const double damping = 2.1304;
+  for (const Case& test : {Case{1.0e-4, 1.6112495857548314, -25744.27164541945, 257486592.61965805},
+                           Case{1.0e-5, 1.6114813019704337, -257482.20815800869, 25748659647.566247},
+                           Case{1.0e-6, 1.6115044755468957, -2574861.5767544969, 2574865965142.2678},
+                           Case{1.0e-8, 1.6115070246620072, -257486592.1262208, 25748659651461628.0},
+                           Case{0.3, 1.0057775642144855, -5.1764669640994118, 25.878777195222921},
+                           Case{0.9, 0.41285097551589278, -0.6517343586737852, 1.7516542102061128},
+                           Case{0.94, 0.39011205466377282, -0.58594175453598931, 1.5432677726140883}})
+  {
+    const PhastDetail::Tensor tensor(test.r, damping);
+    EXPECT_NEAR(tensor.a / test.a, 1.0, 1.0e-13) << test.r;
+    EXPECT_NEAR(tensor.b / test.b, 1.0, 1.0e-13) << test.r;
+    EXPECT_NEAR(tensor.da / (test.b * test.r), 1.0, 1.0e-13) << test.r;
+    EXPECT_NEAR(tensor.db / test.db, 1.0, 1.0e-13) << test.r;
+  }
+}
+
+// A trial position that is not a number is a move that is refused, in a skewed cell as in a rectangular one: the
+// tests that hold it were written with std::isfinite, which the flags of the build make true of everything.
+TEST(phast, a_trial_site_that_is_not_a_number_is_refused_in_a_skewed_cell)
+{
+  ForceField ff = pairField();
+  ff.pseudoAtoms.push_back({"Cu", true, 63.5463, 0.6, 0.29252, 29, true});
+  ff.pseudoAtoms.push_back({"O", true, 15.999, -0.6, 1.68064, 8, true});
+  ff = ForceField(ff.pseudoAtoms,
+                  {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
+                   VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
+                  ForceField::MixingRule::Lorentz_Berthelot, 11.0, 11.0, 11.0, false, false, false);
+  ff.phastMutualPolarization = true;
+  ff.phastMBD = true;
+
+  const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  const double angle = 60.0 * Units::DegreesToRadians;
+  for (const SimulationBox& box :
+       {SimulationBox(32.0, 32.0, 32.0), SimulationBox(32.0, 32.0, 32.0, angle, angle, angle, SimulationBox::Type::Triclinic)})
+  {
+    const std::vector<Atom> host{Atom(box.cell * double3(0.02, 0.03, 0.01), 0.6, 1.0, 0, 2, 0, 0, 0),
+                                 Atom(box.cell * double3(0.51, 0.48, 0.01), -0.6, 1.0, 0, 3, 0, 0, 0)};
+    const std::vector<Atom> gas{noble(box.cell * double3(0.18, 0.21, 0.14), 1),
+                                noble(box.cell * double3(0.67, 0.65, 0.14), 0)};
+    const double induction = Interactions::phastInduction(ff, box, host, gas);
+    const double dispersion = Interactions::phastDispersion(ff, box, host, gas);
+    const Atom lost = noble(double3(notANumber, 1.0, 2.0), 1);
+    EXPECT_FALSE(Interactions::phastInductionDifference(ff, box, host, gas, {&lost, 1}, {}, induction));
+    EXPECT_FALSE(Interactions::phastDispersionDifference(ff, box, host, gas, {&lost, 1}, {}, dispersion));
+
+    // and the trial after it is taken as any other
+    const Atom valid = noble(box.cell * double3(0.33, 0.71, 0.52), 1);
+    auto all = gas;
+    all.push_back(valid);
+    const auto difference = Interactions::phastInductionDifference(ff, box, host, gas, {&valid, 1}, {}, induction);
+    ASSERT_TRUE(difference.has_value());
+    EXPECT_NEAR(induction + *difference, Interactions::phastInduction(ff, box, host, all), 1.0e-10);
+  }
+}
+
 }  // namespace

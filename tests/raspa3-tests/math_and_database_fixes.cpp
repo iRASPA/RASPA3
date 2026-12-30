@@ -442,3 +442,34 @@ TEST(MATH_AND_DATABASE_FIXES, polarization_strain_hessian_of_a_rotation_of_atoms
     }
   }
 }
+
+TEST(MATH_AND_DATABASE_FIXES, hypergeometric2F1_logarithmic_form_with_a_gamma_ratio_below_the_range)
+{
+  // c - a - b = 100 exactly, so the logarithmic form of the connection formula is the one that is taken. The ratio
+  // of gamma functions of its finite sum is 1e-347 here, below the range of a double, and the sum it multiplies
+  // large: their product is the larger of the two parts of the result. A ratio of nought was taken for that of a
+  // pole and the sum left out, and what came out was the logarithmic sum alone, 4.8e-307 for a value of -9.5e-308
+  // (and 2.0e-302 for 5.5e-303). The references are the series to four hundred digits.
+  struct Case
+  {
+    double z, reference;
+  };
+  for (const Case& test : {Case{0.9991, -9.5342066038535791234e-308}, Case{0.999, 5.4694409610054951946e-303},
+                           Case{0.99, 9.4896382439109891661e-202}})
+  {
+    const double value = hypergeometric2F1(-100.5, 100000.5, 100000.0, test.z);
+    ASSERT_TRUE(isFiniteValue(value)) << test.z;
+    EXPECT_NEAR(value / test.reference, 1.0, 1.0e-8) << test.z;
+  }
+}
+
+TEST(MATH_AND_DATABASE_FIXES, hypergeometric2F1_of_two_cancelling_terms_beyond_the_range)
+{
+  // Through Pfaff's transformation this is a power of 1 - z of 1e316 times two terms of the connection formula that
+  // cancel to 5e-5 of themselves: each is beyond the range of a double and their sum, -3.8e305, is inside it. The
+  // sum was worked out in units of the larger term and multiplied by the exponential of that unit, an infinity,
+  // which was refused; no other representation converges here and the result was not a number.
+  const double value = hypergeometric2F1(-50.5, -50.5 + 1.0e-5, 10.5, -1.8e6);
+  ASSERT_TRUE(isFiniteValue(value));
+  EXPECT_NEAR(value / -3.8038065740306441522e+305, 1.0, 1.0e-6);
+}

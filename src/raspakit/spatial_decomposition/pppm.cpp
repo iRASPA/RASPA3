@@ -29,14 +29,17 @@ inline bool sameMatrix(const double3x3& a, const double3x3& b)
 
 void PPPM::FftwState::release()
 {
-  if (forwardPlan)
+  // Destroying a plan changes the planner's tables as making one does, and FFTW lets only the execution of a
+  // plan run next to anything else. The plans were made under the lock and destroyed without it: with a mesh
+  // per replica (parallel tempering, the parallel transition-matrix runs) the reset of one replica's mesh ran
+  // into the planning of another's. Taken only where there is a plan, so that the many states that hold none
+  // (moved from, or never initialized) do not wait for one that is being measured.
+  if (forwardPlan || backwardPlan)
   {
-    fftw_destroy_plan(static_cast<fftw_plan>(forwardPlan));
+    std::scoped_lock lock(fftwPlannerMutex);
+    if (forwardPlan) fftw_destroy_plan(static_cast<fftw_plan>(forwardPlan));
+    if (backwardPlan) fftw_destroy_plan(static_cast<fftw_plan>(backwardPlan));
     forwardPlan = nullptr;
-  }
-  if (backwardPlan)
-  {
-    fftw_destroy_plan(static_cast<fftw_plan>(backwardPlan));
     backwardPlan = nullptr;
   }
   if (chargeMesh)

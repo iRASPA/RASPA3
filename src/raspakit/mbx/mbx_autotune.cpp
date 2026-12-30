@@ -4,6 +4,10 @@ module mbx_autotune;
 
 import std;
 
+// (finite checks off the bits: the library is built with -ffast-math, which makes std::isfinite true for everything,
+// and the checks below are what keeps a result that is not a number out of the comparison of two backends)
+import finite_value;
+
 import json;
 import randomnumbers;
 import system;
@@ -56,7 +60,7 @@ bool warmStartToleranceAllowed(const System& system)
   const auto tolerance = mbx.find("dipole_tolerance");
   if (tolerance == mbx.end() || !tolerance->is_number()) return false;
   const double limit = tolerance->get<double>();
-  return std::isfinite(limit) && limit > 0.0 && limit <= maxResidualSquared;
+  return isFiniteValue(limit) && limit > 0.0 && limit <= maxResidualSquared;
 }
 
 RouteContext routeContext(const System& system)
@@ -561,7 +565,7 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
                    move == Move::Types::SwapMultiTrialCBMC || move == Move::Types::ReinsertionMultiTrialCBMC))
                 ++result.cbmc;
               const double energy = s.runningEnergies.potentialEnergy() * Units::EnergyToKCalPerMol;
-              if (!std::isfinite(energy)) throw std::runtime_error("nonfinite retained energy");
+              if (!isFiniteValue(energy)) throw std::runtime_error("nonfinite retained energy");
               result.trajectory.push_back(
                   {move, k, s.numberOfIntegerMolecules(), rng.count,
                    acceptedCount(s.mc_moves_statistics, move) +
@@ -589,7 +593,7 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
           s.mbx.reuseStateEnergy = false;
           s.mbx.engine.clear();
           (void)s.mbxEnergy(0, {}, {}, &result.terms);
-          if (!std::ranges::all_of(result.terms, [](double v) { return std::isfinite(v); }))
+          if (!std::ranges::all_of(result.terms, [](double v) { return isFiniteValue(v); }))
             throw std::runtime_error("nonfinite MBX component");
         }
         catch (const std::exception& e)
@@ -694,7 +698,7 @@ void compare(const Replay& ref, const Replay& trial, Candidate& c)
       return failValidation("step acceptance or particle count mismatch",
                             formatMismatch(i, ref.warmSteps, x, y, "step acceptance or molecule count diverged"));
     if (x.delta.has_value() != y.delta.has_value() ||
-        (x.delta && (!std::isfinite(*x.delta) || !std::isfinite(*y.delta))))
+        (x.delta && (!isFiniteValue(*x.delta) || !isFiniteValue(*y.delta))))
       return failValidation("missing or nonfinite delayed-acceptance energy",
                             formatMismatch(i, ref.warmSteps, x, y, "missing or nonfinite DA delta U"));
     if (x.delta)
@@ -1060,8 +1064,8 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
     const auto& cpu = cpuOff.terms[i];
     const auto& gpu = gpuOn.terms[i];
     const double totalErr = std::abs(MBXEngine::retainedEnergy(cpu) - MBXEngine::retainedEnergy(gpu));
-    if (!std::isfinite(totalErr) || !std::ranges::all_of(cpu, [](double v) { return std::isfinite(v); }) ||
-        !std::ranges::all_of(gpu, [](double v) { return std::isfinite(v); }))
+    if (!isFiniteValue(totalErr) || !std::ranges::all_of(cpu, [](double v) { return isFiniteValue(v); }) ||
+        !std::ranges::all_of(gpu, [](double v) { return isFiniteValue(v); }))
     {
       probe["status"] = "validation_failed";
       probe["passed_accuracy_gate"] = false;
@@ -1080,7 +1084,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
   const bool countersValid = cpuOff.fullRebuilds >= 2 * repeats && cpuOff.gpuBases == 0 &&
                              gpuOn.fullRebuilds == cpuOff.fullRebuilds && gpuOn.gpuBases == gpuOn.fullRebuilds &&
                              gpuOn.baseFallbacks == 0;
-  const bool accuracyOk = std::isfinite(dispErr) && std::isfinite(maxTotalErr) && dispErr <= 1.0e-11 &&
+  const bool accuracyOk = isFiniteValue(dispErr) && isFiniteValue(maxTotalErr) && dispErr <= 1.0e-11 &&
                           maxTotalErr <= 1.0e-8 && maxComponentErr <= 1.0e-8;
   probe["status"] = (countersValid && accuracyOk) ? "measured" : "validation_failed";
   probe["full_rebuilds_per_mode"] = gpuOn.fullRebuilds;
@@ -1263,7 +1267,7 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
             res.totalBar = 1.0e-5 * res.totalPa;
             res.isoVirialKcalMol = excessInternal * s.simulationBox.volume * Units::EnergyToKCalPerMol;
             res.virialTraceKcalMol = 3.0 * res.isoVirialKcalMol;
-            res.ok = std::isfinite(res.excessPa) && std::isfinite(res.totalPa) && std::isfinite(res.isoVirialKcalMol);
+            res.ok = isFiniteValue(res.excessPa) && isFiniteValue(res.totalPa) && isFiniteValue(res.isoVirialKcalMol);
             if (!res.ok) res.error = "nonfinite pressure or virial";
           }
           catch (const std::exception& e)
