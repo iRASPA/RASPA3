@@ -628,7 +628,17 @@ bool CellList::refreshPositionsAndCheck(std::size_t domainIndex, std::span<const
     const double dx = p.x - reference.x;
     const double dy = p.y - reference.y;
     const double dz = p.z - reference.z;
-    maximumSquared = std::max(maximumSquared, dx * dx + dy * dy + dz * dz);
+    const double displacementSquared = dx * dx + dy * dy + dz * dz;
+    // A displacement that is not finite asks for the rebuild, whose binning names the atom and stops the run. It
+    // was lost in the maximum (no comparison with it holds, and in this build none is known to fail either): the
+    // lists were kept, the pair loops skipped the atom (its distances are below no cutoff) and the run went on with
+    // a position that is no number.
+    if (!isFiniteValue(displacementSquared))
+    {
+      domain.maximumDisplacementSquared = std::numeric_limits<double>::max();
+      return true;
+    }
+    maximumSquared = std::max(maximumSquared, displacementSquared);
   }
   domain.maximumDisplacementSquared = maximumSquared;
   return maximumSquared > 0.25 * budget * budget;

@@ -739,6 +739,54 @@ class IntraMolecularEnergies(unittest.TestCase):
             system, chain_energy(positions, self.mixed(5), scaling_14=1.0, pair_potential_14=given_14)
         )
 
+    def test_a_given_pair_is_the_1_4_pair_where_the_mixing_gave_none(self):
+        # With 1-4 parameters for the methyl group and a methylene group of no interaction, the mixed 1-4 pair of
+        # the two is none: the pair that is given is then the 1-4 pair as well, as in a force-field file. (It was
+        # kept as none, because one of the two has 1-4 parameters of its own.)
+        def force_field(**keywords) -> raspalib.ForceField:
+            return raspalib.ForceField(
+                pseudo_atoms=[
+                    raspalib.PseudoAtom(name="CH3", framework_type=False, mass=15.04246, charge=0.0, atomic_number=6),
+                    raspalib.PseudoAtom(name="CH2", framework_type=False, mass=14.04246, charge=0.0, atomic_number=6),
+                ],
+                parameters=[raspalib.VDWParameters(108.0, 3.76), raspalib.VDWParameters(0.0, 3.96)],
+                shifted=False,
+                tail_corrections=False,
+                use_charge=False,
+                parameters_14=[raspalib.VDWParameters(30.0, 3.4), None],
+                **keywords,
+            )
+
+        none = raspalib.VDWParameters.Type.NONE
+        lennard_jones_type = raspalib.VDWParameters.Type.LENNARD_JONES
+        self.assertEqual(force_field().vdw_parameters_14[1].type, none)
+        given = force_field(binary_interactions=[("CH3", "CH2", raspalib.VDWParameters(50.0, 3.2))])
+        for pair in (1, 2):
+            self.assertEqual(given.vdw_parameters[pair].type, lennard_jones_type)
+            self.assertEqual(given.vdw_parameters_14[pair].type, lennard_jones_type)
+        # the 1-4 pair of the methyl groups is the one of their own parameters
+        self.assertEqual(given.vdw_parameters_14[0].type, lennard_jones_type)
+
+        # where the mixing gave the pair an interaction, the mixed 1-4 pair is kept: in pentane the two 1-4 pairs
+        # are the methyl-methylene pairs, of the 1-4 parameters of the methyl group mixed with the methylene group
+        mixed = unshifted_alkane_force_field(
+            parameters_14=[raspalib.VDWParameters(30.0, 3.4), None],
+            binary_interactions=[("CH3", "CH2", raspalib.VDWParameters(50.0, 3.2))],
+        )
+        system = single_molecule(mixed, alkane(mixed, 5, intra_14_van_der_waals_scaling=1.0))
+        positions = self.positions(system)
+
+        def regular(i: int, j: int, distance: float) -> float:
+            kinds = sorted(0 if atom in (0, 4) else 1 for atom in (i, j))
+            if kinds == [0, 1]:
+                return lennard_jones(50.0, 3.2, distance)
+            return self.mixed(5)(i, j, distance)
+
+        self.assert_energy(
+            system,
+            chain_energy(positions, regular, scaling_14=1.0, pair_potential_14=self.mixed(5, methyl=(30.0, 3.4))),
+        )
+
     def test_a_cmap_term(self):
         # a map of one value adds that value, whatever the two dihedral angles are
         force_field = unshifted_alkane_force_field()

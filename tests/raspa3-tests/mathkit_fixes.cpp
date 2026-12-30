@@ -764,6 +764,66 @@ TEST(MATHKIT_FIXES, symmetric_eigensystem_is_ascending_and_a_rotation)
   }
 }
 
+// A matrix with an entry that is not finite has no eigen system: neither the entries nor the status of LAPACK were
+// looked at, and what LAPACK left in the arrays was returned.
+TEST(MATHKIT_FIXES, the_symmetric_eigen_system_refuses_a_matrix_that_is_not_finite)
+{
+  // (from their bits: this file is compiled like the kits, with a compiler that holds every value to be finite)
+  const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  for (const double broken : {notANumber, infinite, -infinite})
+  {
+    for (std::size_t entry = 0; entry < 9; ++entry)
+    {
+      double3x3 matrix(double3(4.0, 1.0, 0.5), double3(1.0, 3.0, 0.2), double3(0.5, 0.2, 1.0));
+      matrix[entry / 3][entry % 3] = broken;
+      double3 eigenvalues{};
+      double3x3 eigenvectors{};
+      EXPECT_THROW(matrix.EigenSystemSymmetric(eigenvalues, eigenvectors), std::runtime_error) << "entry " << entry;
+    }
+  }
+}
+
+// Of a matrix that is symmetric up to rounding (the two entries of a pair differ), the eigen system is that of its
+// symmetric part: LAPACK read the upper triangle alone, so that the result followed one of the two entries.
+TEST(MATHKIT_FIXES, the_symmetric_eigen_system_is_that_of_the_symmetric_part)
+{
+  double3x3 symmetric(double3(4.0, 1.0, 0.5), double3(1.0, 3.0, 0.2), double3(0.5, 0.2, 1.0));
+  double3x3 skewed = symmetric;
+  const double difference = 1.0e-3;
+  skewed.ay += difference;
+  skewed.bx -= difference;
+  skewed.az -= 2.0 * difference;
+  skewed.cx += 2.0 * difference;
+  skewed.bz += 3.0 * difference;
+  skewed.cy -= 3.0 * difference;
+
+  double3 expected{}, eigenvalues{};
+  double3x3 expectedVectors{}, eigenvectors{};
+  symmetric.EigenSystemSymmetric(expected, expectedVectors);
+  skewed.EigenSystemSymmetric(eigenvalues, eigenvectors);
+  EXPECT_NEAR(eigenvalues.x, expected.x, 1.0e-12);
+  EXPECT_NEAR(eigenvalues.y, expected.y, 1.0e-12);
+  EXPECT_NEAR(eigenvalues.z, expected.z, 1.0e-12);
+}
+
+// The mean of an off-diagonal pair is formed of the halves: the sum of two finite entries near the largest number is
+// an infinity, which was then passed to LAPACK past the test of the entries.
+TEST(MATHKIT_FIXES, the_symmetric_eigen_system_of_entries_near_the_largest_number_stays_finite)
+{
+  const double large = 1.2e308;
+  double3x3 matrix(double3(1.0, large, 0.0), double3(large, 2.0, 0.0), double3(0.0, 0.0, 3.0));
+  double3 eigenvalues{};
+  double3x3 eigenvectors{};
+  matrix.EigenSystemSymmetric(eigenvalues, eigenvectors);
+  // the eigenvalues of the block of the pair are 1.5 -+ large, and the third is 3
+  EXPECT_TRUE(isFiniteValue(eigenvalues.x) && isFiniteValue(eigenvalues.y) && isFiniteValue(eigenvalues.z))
+      << std::to_string(eigenvalues.x) << " " << std::to_string(eigenvalues.y) << " " << std::to_string(eigenvalues.z);
+  EXPECT_NEAR(eigenvalues.x / large, -1.0, 1.0e-12);
+  EXPECT_NEAR(eigenvalues.y, 3.0, 1.0e-9);
+  EXPECT_NEAR(eigenvalues.z / large, 1.0, 1.0e-12);
+}
+
 // The zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 in every entry.
 TEST(MATHKIT_FIXES, the_zero_quaternion_is_the_identity_rotation)
 {

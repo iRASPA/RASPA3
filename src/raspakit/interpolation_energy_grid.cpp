@@ -774,6 +774,15 @@ void InterpolationEnergyGrid::makeFrameworkInterpolationGrid(std::ostream& strea
   std::print(stream, "(Using {} {} {} periodic cells to create grid)\n", number_of_unit_cells.x, number_of_unit_cells.y,
              number_of_unit_cells.z);
 
+  // The overlap mark (twice the criterion, the first derivatives held within it, the higher ones zero) is that of
+  // the van der Waals grids: a vertex inside a framework atom, whose energy the readers test against the criterion.
+  // The grid of the real-space Ewald term holds the potential of a unit charge, which has a sign, which no reader
+  // tests and which every reader multiplies by the charge of the atom; it is finite at every vertex (the distance
+  // is held off zero where it is computed). Marked like the others, the vertices next to a cation of a high charge
+  // jumped to twice the criterion while those next to an anion were left as computed, and a negative site of the
+  // adsorbate found a well of twice the criterion times its charge there.
+  const bool marksOverlap = interpolationGridType != ForceFieldSettings::InterpolationGridType::EwaldReal;
+
   double counter{};
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
   for (std::size_t k = 0; k < static_cast<std::size_t>(numberOfGridPoints.z); ++k)
@@ -793,8 +802,9 @@ void InterpolationEnergyGrid::makeFrameworkInterpolationGrid(std::ostream& strea
           {
             double value = Interactions::calculateEnergyAtPosition(interpolationGridType, forceField, super_cell_box,
                                                                    pos, pseudo_atom_index, framework_atoms);
-            data_cell[0, i, j, k] =
-                (value > forceField.energyOverlapCriteria) ? 2.0 * forceField.energyOverlapCriteria : value;
+            data_cell[0, i, j, k] = (marksOverlap && value > forceField.energyOverlapCriteria)
+                                        ? 2.0 * forceField.energyOverlapCriteria
+                                        : value;
           }
           break;
           case ForceFieldSettings::InterpolationScheme::Tricubic:
@@ -812,7 +822,7 @@ void InterpolationEnergyGrid::makeFrameworkInterpolationGrid(std::ostream& strea
             values[7] /= static_cast<double>(numberOfCells.x) * static_cast<double>(numberOfCells.y) *
                          static_cast<double>(numberOfCells.z);
 
-            if (values[0] > forceField.energyOverlapCriteria)
+            if (marksOverlap && values[0] > forceField.energyOverlapCriteria)
             {
               // if overlap then make values finite
               data_cell[0, i, j, k] = 2.0 * forceField.energyOverlapCriteria;
@@ -894,7 +904,7 @@ void InterpolationEnergyGrid::makeFrameworkInterpolationGrid(std::ostream& strea
                           static_cast<double>(numberOfCells[1]) * static_cast<double>(numberOfCells[1]) *
                           static_cast<double>(numberOfCells[2]) * static_cast<double>(numberOfCells[2]);
 
-            if (values[0] > forceField.energyOverlapCriteria)
+            if (marksOverlap && values[0] > forceField.energyOverlapCriteria)
             {
               // if overlap then make values finite
               data_cell[0, i, j, k] = 2.0 * forceField.energyOverlapCriteria;

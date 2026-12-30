@@ -3,9 +3,15 @@
 import std;
 
 import uint3;
+import int3;
 import double3;
+import atom;
+import pseudo_atom;
+import vdwparameters;
 import forcefield;
+import framework;
 import simulationbox;
+import interactions_framework_molecule_grid;
 import interpolation_energy_grid;
 import forcefield_settings;
 import archive;
@@ -137,4 +143,63 @@ TEST(interpolation_energy_grid, derivative_factors_are_archived)
   EXPECT_EQ(quinticRead.fourthDerivativeFactor, 5.5);
   EXPECT_EQ(quinticRead.fifthDerivativeFactor, -6.5);
   EXPECT_EQ(quinticRead.sixthDerivativeFactor, 7.5);
+}
+
+// The grid of the real-space Ewald term holds the potential of a unit charge: it has a sign, and no reader tests it
+// against the overlap criterion. The overlap mark of the van der Waals grids (twice the criterion, the higher
+// derivatives zero) was put on it as well, wherever the potential exceeded the criterion: next to a cation of a high
+// charge, and never next to an anion. Two ions of opposite charge half a cell apart: the potential at a vertex next
+// to the cation is minus that at the same vertex next to the anion, in every slot, and it is the potential as
+// computed.
+TEST(interpolation_energy_grid, the_ewald_grid_keeps_the_potential_next_to_a_cation_of_a_high_charge)
+{
+  ForceField forceField(
+      {PseudoAtom("Zr", true, 91.224, 4.0, 0.0, 40, false), PseudoAtom("X", true, 15.9994, -4.0, 0.0, 8, false)},
+      {VDWParameters(30.0, 3.0), VDWParameters(30.0, 3.0)}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0,
+      12.0, true, false, true);
+  forceField.EwaldAlpha = 0.25;
+
+  const SimulationBox box(8.0, 8.0, 8.0);
+  const std::vector<Atom> ions{Atom(double3(0.0, 0.0, 0.0), 4.0, 1.0, 0, 0, 0, false, false),
+                               Atom(double3(0.5, 0.5, 0.5), -4.0, 1.0, 0, 1, 0, false, false)};
+  const Framework framework(forceField, "ions", box, 1, ions, int3(1, 1, 1));
+
+  const int3 numberOfUnitCells = box.smallestNumberOfUnitCellsForMinimumImagesConvention(forceField.cutOffCoulomb);
+  const std::vector<Atom> superCellAtoms = framework.makeSuperCell(numberOfUnitCells);
+  const SimulationBox superCellBox = box.scaled(numberOfUnitCells);
+
+  const std::size_t cells = 32;
+  const std::size_t points = cells + 1;
+  for (const ForceFieldSettings::InterpolationScheme scheme :
+       {ForceFieldSettings::InterpolationScheme::Polynomial, ForceFieldSettings::InterpolationScheme::Tricubic,
+        ForceFieldSettings::InterpolationScheme::Triquintic})
+  {
+    InterpolationEnergyGrid grid(box, double3(0.0, 0.0, 0.0), uint3(points, points, points), scheme);
+    std::ostringstream stream;
+    grid.makeFrameworkInterpolationGrid(stream, ForceFieldSettings::InterpolationGridType::EwaldReal, forceField,
+                                        framework, forceField.cutOffCoulomb, 0);
+
+    const std::size_t slots = std::to_underlying(scheme);
+    const auto at = [&](std::size_t i, std::size_t j, std::size_t k, std::size_t slot)
+    { return grid.data[slot + slots * (i + points * (j + points * k))]; };
+
+    // the vertex one step along the diagonal from the cation, and the same one from the anion
+    const double3 position = box.cell * double3(1.0 / cells, 1.0 / cells, 1.0 / cells);
+    const double computed = Interactions::calculateEnergyAtPosition(
+        ForceFieldSettings::InterpolationGridType::EwaldReal, forceField, superCellBox, position, 0, superCellAtoms);
+    ASSERT_GT(computed, forceField.energyOverlapCriteria) << "the vertex must be one that was marked";
+
+    EXPECT_NEAR(at(1, 1, 1, 0), computed, 1.0e-9 * computed) << "scheme of " << slots << " slots";
+    double largestHigher = 0.0;
+    for (std::size_t slot = 0; slot < slots; ++slot)
+    {
+      EXPECT_NEAR(at(1, 1, 1, slot), -at(cells / 2 + 1, cells / 2 + 1, cells / 2 + 1, slot), 1.0e-9 * computed)
+          << "scheme of " << slots << " slots, slot " << slot;
+      if (slot >= 4) largestHigher = std::max(largestHigher, std::abs(at(1, 1, 1, slot)));
+    }
+    if (slots > 4)
+    {
+      EXPECT_GT(largestHigher, 1.0) << "scheme of " << slots << " slots: the higher derivatives were zeroed";
+    }
+  }
 }

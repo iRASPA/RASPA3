@@ -106,6 +106,16 @@ std::vector<FrameworkPotentialDefinition<N>> readPotentialDefinitions(
       definition.atomTypes[i] = *type;
     }
     definition.potentialType = item[1].template get<std::string>();
+    // (asked of every element before the conversion: a parameter that is no number threw the type error of the JSON
+    // library out of here, which is no runtime error and which the callers that report those do not expect)
+    for (const auto& parameter : item[2])
+    {
+      if (!parameter.is_number())
+      {
+        throw std::runtime_error(std::format(
+            "[Framework reader]: the parameters of item {} in '{}' must be numbers\n", item.dump(), section));
+      }
+    }
     definition.parameters = item[2].template get<std::vector<double>>();
     definitions.push_back(std::move(definition));
   }
@@ -594,6 +604,17 @@ void Framework::readGroups(const nlohmann::basic_json<nlohmann::raspa_map> &pars
       throw std::runtime_error("[Framework reader]: each group must contain an 'Atoms' array\n");
     }
 
+    // (asked of every element before the conversion: an index that is no number threw the type error of the JSON
+    // library, and a negative or a broken one was converted to some other index. A whole number that a program
+    // put into the description is a signed one, also when it is not negative.)
+    for (const auto& index : item["Atoms"])
+    {
+      if (!index.is_number_integer() || (!index.is_number_unsigned() && index.template get<std::int64_t>() < 0))
+      {
+        throw std::runtime_error(std::format(
+            "[Framework reader]: the 'Atoms' of a group must be non-negative whole numbers, got {}\n", index.dump()));
+      }
+    }
     std::vector<std::size_t> groupAtoms = item["Atoms"].get<std::vector<std::size_t>>();
     if (groupAtoms.empty())
     {

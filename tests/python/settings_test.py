@@ -350,6 +350,20 @@ class ForceFieldSettings(unittest.TestCase):
             force_field.modified_shifted_force_beta = -1.0
         with self.assertRaises(ValueError):
             force_field.set_ewald_parameters(alpha=0.0, number_of_wave_vectors=(6, 6, 6))
+        # a value that is not finite is refused as well: an infinity is positive (an infinite cutoff gave the number
+        # of cells of a framework as the conversion of an infinity to an integer)
+        for name in (
+            "ewald_precision",
+            "modified_shifted_force_beta",
+            "cutoff_framework_vdw",
+            "cutoff_molecule_vdw",
+            "cutoff_coulomb",
+        ):
+            before = getattr(force_field, name)
+            for value in (float("inf"), float("nan")):
+                with self.assertRaises(ValueError, msg=f"{name} = {value}"):
+                    setattr(force_field, name, value)
+            self.assertEqual(getattr(force_field, name), before)
 
 
 class MolecularDynamicsEnsembles(unittest.TestCase):

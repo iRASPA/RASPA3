@@ -1964,6 +1964,12 @@ EXPAND_MODULE(MODULE_NAME)
 
             // The separate parameters of the 1-4 pairs, as 'parameters14' of a force-field file: the 1-4 table starts
             // as the regular one, takes the parameters that are given, and is mixed like the regular one.
+            // The 1-4 pairs that the mixing gave an interaction, as the reader of a force-field file keeps them
+            // ('mixedVDW14' there): only for these is the mixed 1-4 pair the one that was meant. With 1-4 parameters
+            // for A and a B of no interaction (or of a zero epsilon, or of a form that is not mixed), the mixed 1-4
+            // pair is none; a binary interaction A-B was kept from it all the same, and the 1-4 pairs of A and B had
+            // no van der Waals interaction although the same force field read from a file has the given one.
+            std::vector<bool> mixedVDW14(numberOfPseudoAtoms * numberOfPseudoAtoms, false);
             if (hasParameters14)
             {
               for (std::size_t i = 0; i < parameters_14.size(); ++i)
@@ -1971,11 +1977,13 @@ EXPAND_MODULE(MODULE_NAME)
                 if (parameters_14[i].has_value()) forceField->setPair14SelfInteraction(i, *parameters_14[i]);
               }
               forceField->mixTable(forceField->data14);
+              for (std::size_t k = 0; k < std::min(mixedVDW14.size(), forceField->data14.size()); ++k)
+                mixedVDW14[k] = forceField->data14[k].type != VDWParameters::Type::None;
             }
 
             // A pair that is given replaces what the mixing rule made of it, as 'BinaryInteractions' of a force-field
             // file does. It is the 1-4 pair as well, unless that pair is given or one of its pseudo-atoms has 1-4
-            // parameters of its own (then the mixed 1-4 pair was meant).
+            // parameters of its own and the mixing gave the pair an interaction (then the mixed 1-4 pair was meant).
             for (const auto& [nameA, nameB, givenPair] : binary_interactions)
             {
               const VDWParameters pair = normalized(givenPair);
@@ -1987,7 +1995,8 @@ EXPAND_MODULE(MODULE_NAME)
                                                          const auto [a, b] = pairOf(std::get<0>(other), std::get<1>(other));
                                                          return (a == indexA && b == indexB) || (a == indexB && b == indexA);
                                                        });
-              const bool explicit14 = hasParameters14 && (parameters_14[indexA].has_value() || parameters_14[indexB].has_value());
+              const bool explicit14 = hasParameters14 && mixedVDW14[indexA * numberOfPseudoAtoms + indexB] &&
+                                      (parameters_14[indexA].has_value() || parameters_14[indexB].has_value());
               if (!forceField->data14.empty() && !given14 && !explicit14)
               {
                 forceField->data14[indexA * numberOfPseudoAtoms + indexB] = pair;
@@ -2033,7 +2042,12 @@ EXPAND_MODULE(MODULE_NAME)
           "ewald_precision", [](const ForceField& f) { return f.EwaldPrecision; },
           [](ForceField& f, double precision)
           {
-            if (!(precision > 0.0)) throw std::invalid_argument("ewald_precision must be positive");
+            // (finite as well, here and in the setters below, as the constructor and 'set_ewald_parameters' ask:
+            // an infinity is positive, and no number is not known to fail the comparison in this build. An infinite
+            // cutoff gave the number of cells of the framework as the conversion of an infinity to an integer, and
+            // an infinite beta of the modified shifted force 0 * infinity in its derivatives.)
+            if (!isFiniteValue(precision) || !(precision > 0.0))
+              throw std::invalid_argument("ewald_precision must be positive and finite");
             f.EwaldPrecision = precision;
             f.automaticEwald = true;
           },
@@ -2072,7 +2086,8 @@ EXPAND_MODULE(MODULE_NAME)
           "modified_shifted_force_beta", [](const ForceField& f) { return f.modifiedShiftedForceBeta; },
           [](ForceField& f, double beta)
           {
-            if (!(beta > 0.0)) throw std::invalid_argument("modified_shifted_force_beta must be positive");
+            if (!isFiniteValue(beta) || !(beta > 0.0))
+              throw std::invalid_argument("modified_shifted_force_beta must be positive and finite");
             f.modifiedShiftedForceBeta = beta;
           },
           "The switching parameter beta of the modified shifted-force charge method [1/Angstrom].")
@@ -2090,7 +2105,8 @@ EXPAND_MODULE(MODULE_NAME)
           "cutoff_framework_vdw", [](const ForceField& f) { return f.cutOffFrameworkVDW; },
           [](ForceField& f, double cutoff)
           {
-            if (!(cutoff > 0.0)) throw std::invalid_argument("cutoff_framework_vdw must be positive");
+            if (!isFiniteValue(cutoff) || !(cutoff > 0.0))
+              throw std::invalid_argument("cutoff_framework_vdw must be positive and finite");
             f.cutOffFrameworkVDW = cutoff;
             f.cutOffFrameworkVDWAutomatic = false;
             f.preComputeCutOffDependentParameters();
@@ -2100,7 +2116,8 @@ EXPAND_MODULE(MODULE_NAME)
           "cutoff_molecule_vdw", [](const ForceField& f) { return f.cutOffMoleculeVDW; },
           [](ForceField& f, double cutoff)
           {
-            if (!(cutoff > 0.0)) throw std::invalid_argument("cutoff_molecule_vdw must be positive");
+            if (!isFiniteValue(cutoff) || !(cutoff > 0.0))
+              throw std::invalid_argument("cutoff_molecule_vdw must be positive and finite");
             f.cutOffMoleculeVDW = cutoff;
             f.cutOffMoleculeVDWAutomatic = false;
             f.preComputeCutOffDependentParameters();
@@ -2110,7 +2127,8 @@ EXPAND_MODULE(MODULE_NAME)
           "cutoff_coulomb", [](const ForceField& f) { return f.cutOffCoulomb; },
           [](ForceField& f, double cutoff)
           {
-            if (!(cutoff > 0.0)) throw std::invalid_argument("cutoff_coulomb must be positive");
+            if (!isFiniteValue(cutoff) || !(cutoff > 0.0))
+              throw std::invalid_argument("cutoff_coulomb must be positive and finite");
             f.cutOffCoulomb = cutoff;
             f.cutOffCoulombAutomatic = false;
             f.preComputeCutOffDependentParameters();
@@ -2159,8 +2177,10 @@ EXPAND_MODULE(MODULE_NAME)
               return list;
             };
 
-            new (definition) FrameworkDefinition();
-            Description& data = definition->data;
+            // (built aside and moved into the Python object at the end: a type without a name throws out of the
+            // lists below, and a definition already constructed in place would never be destroyed)
+            FrameworkDefinition built{};
+            Description& data = built.data;
             data = Description::object();
             data["Type"] = flexible ? "Flexible" : "Rigid";
             if (!bonds.empty()) data["Bonds"] = potentials(bonds, bondTypeNames);
@@ -2187,6 +2207,7 @@ EXPAND_MODULE(MODULE_NAME)
             data["ExcludeIntraBendInteractions"] = exclude_intra_bend_interactions;
             data["Intra14VanDerWaalsScalingValue"] = intra_14_van_der_waals_scaling;
             data["Intra14ChargeChargeScalingValue"] = intra_14_charge_charge_scaling;
+            new (definition) FrameworkDefinition(std::move(built));
           },
           nanobind::arg("flexible") = true, nanobind::arg("bonds") = std::vector<BondDefinition>{},
           nanobind::arg("bends") = std::vector<BendDefinition>{},
@@ -2258,18 +2279,22 @@ EXPAND_MODULE(MODULE_NAME)
             {
               throw std::invalid_argument("Framework: the simulation_box must have a positive, finite volume");
             }
-            new (framework) Framework(force_field, component_name, simulation_box, space_group_hall_number,
-                                      defined_atoms, number_of_unit_cells);
+            // Built aside and moved into the Python object at the end, as the force field is: the definition was
+            // applied to a framework already constructed in place, which was destroyed again for a runtime error
+            // alone. Any other exception (a JSON type error of a definition file, no memory) left the object
+            // constructed and never destroyed, with its supercell and its topology.
+            Framework built(force_field, component_name, simulation_box, space_group_hall_number, defined_atoms,
+                            number_of_unit_cells);
             try
             {
-              if (definition.has_value()) framework->applyFrameworkDefinition(force_field, definition->data);
-              if (definition_file.has_value()) framework->readFrameworkDefinition(force_field, *definition_file);
+              if (definition.has_value()) built.applyFrameworkDefinition(force_field, definition->data);
+              if (definition_file.has_value()) built.readFrameworkDefinition(force_field, *definition_file);
             }
             catch (const std::runtime_error& error)
             {
-              framework->~Framework();
               throw std::invalid_argument(std::format("Framework: {}", error.what()));
             }
+            new (framework) Framework(std::move(built));
           },
           nanobind::arg("force_field"), nanobind::arg("component_name"), nanobind::arg("simulation_box"),
           nanobind::arg("space_group_hall_number"), nanobind::arg("defined_atoms"),
@@ -2724,7 +2749,8 @@ EXPAND_MODULE(MODULE_NAME)
         {
           throw std::invalid_argument(std::format("no thermochemical data for species '{}' in the database", species));
         }
-        if (!(temperature > 0.0)) throw std::invalid_argument("ln_partition_function: the temperature must be positive");
+        if (!isFiniteValue(temperature) || !(temperature > 0.0))
+          throw std::invalid_argument("ln_partition_function: the temperature must be positive and finite");
         return PartitionFunction::logPartitionFunction(species, temperature, database);
       },
       nanobind::arg("species"), nanobind::arg("temperature"),
@@ -2744,10 +2770,15 @@ EXPAND_MODULE(MODULE_NAME)
                std::size_t number_of_bins, double bond_range, std::optional<double> end_to_end_range,
                double end_to_end_bin_width)
             {
-              if (sample_every == 0 || number_of_bins == 0 || !(bond_range > 0.0) || !(end_to_end_bin_width > 0.0))
+              // (a range or a bin width that is not finite has no bins: the index of a sample is a division by it;
+              // a range that is given is positive, which the property asks as well, when a system is made with it)
+              if (sample_every == 0 || number_of_bins == 0 || !isFiniteValue(bond_range) || !(bond_range > 0.0) ||
+                  !isFiniteValue(end_to_end_bin_width) || !(end_to_end_bin_width > 0.0) ||
+                  (end_to_end_range.has_value() && (!isFiniteValue(*end_to_end_range) || !(*end_to_end_range > 0.0))))
               {
-                throw std::invalid_argument("MoleculePropertiesSettings: sample_every, number_of_bins, bond_range and "
-                                            "end_to_end_bin_width must be positive");
+                throw std::invalid_argument("MoleculePropertiesSettings: sample_every, number_of_bins, bond_range, "
+                                            "end_to_end_bin_width and an end_to_end_range that is given must be "
+                                            "positive and finite");
               }
               new (settings) MoleculePropertiesSettings();
               settings->sampleEvery = sample_every;
@@ -2777,10 +2808,14 @@ EXPAND_MODULE(MODULE_NAME)
                std::size_t number_of_bins, bool mass_weighted, std::optional<double> radius_of_gyration_range,
                double radius_of_gyration_bin_width)
             {
-              if (sample_every == 0 || number_of_bins == 0 || !(radius_of_gyration_bin_width > 0.0))
+              if (sample_every == 0 || number_of_bins == 0 || !isFiniteValue(radius_of_gyration_bin_width) ||
+                  !(radius_of_gyration_bin_width > 0.0) ||
+                  (radius_of_gyration_range.has_value() &&
+                   (!isFiniteValue(*radius_of_gyration_range) || !(*radius_of_gyration_range > 0.0))))
               {
-                throw std::invalid_argument("MoleculeShapeSettings: sample_every, number_of_bins and "
-                                            "radius_of_gyration_bin_width must be positive");
+                throw std::invalid_argument("MoleculeShapeSettings: sample_every, number_of_bins, "
+                                            "radius_of_gyration_bin_width and a radius_of_gyration_range that is "
+                                            "given must be positive and finite");
               }
               new (settings) MoleculeShapeSettings();
               settings->sampleEvery = sample_every;
@@ -2814,10 +2849,11 @@ EXPAND_MODULE(MODULE_NAME)
                 throw std::invalid_argument("MoleculeBackboneSettings: sample_every and number_of_wave_vectors must "
                                             "be positive");
               }
-              if (!(wave_vector_lower_limit > 0.0) || !(wave_vector_upper_limit > wave_vector_lower_limit))
+              if (!isFiniteValue(wave_vector_lower_limit) || !isFiniteValue(wave_vector_upper_limit) ||
+                  !(wave_vector_lower_limit > 0.0) || !(wave_vector_upper_limit > wave_vector_lower_limit))
               {
                 throw std::invalid_argument("MoleculeBackboneSettings: wave_vector_lower_limit must be positive and "
-                                            "below wave_vector_upper_limit");
+                                            "below wave_vector_upper_limit, and both finite");
               }
               new (settings) MoleculeBackboneSettings();
               settings->sampleEvery = sample_every;
@@ -3162,9 +3198,9 @@ EXPAND_MODULE(MODULE_NAME)
             [](const Component& c) { return c.idealGasRosenbluthWeightTolerance; },
             [](Component& c, std::optional<double> tolerance)
             {
-              if (tolerance.has_value() && !(*tolerance > 0.0))
+              if (tolerance.has_value() && (!isFiniteValue(*tolerance) || !(*tolerance > 0.0)))
               {
-                throw std::invalid_argument("ideal_gas_rosenbluth_weight_tolerance must be positive");
+                throw std::invalid_argument("ideal_gas_rosenbluth_weight_tolerance must be positive and finite");
               }
               c.idealGasRosenbluthWeightTolerance = tolerance;
             },
@@ -3174,7 +3210,8 @@ EXPAND_MODULE(MODULE_NAME)
             "constraint_tolerance", [](const Component& c) { return c.constraintTolerance; },
             [](Component& c, double tolerance)
             {
-              if (!(tolerance > 0.0)) throw std::invalid_argument("constraint_tolerance must be positive");
+              if (!isFiniteValue(tolerance) || !(tolerance > 0.0))
+                throw std::invalid_argument("constraint_tolerance must be positive and finite");
               c.constraintTolerance = tolerance;
             },
             "The relative error to which molecular dynamics restores a FIXED bond length (SHAKE/RATTLE) [-].")
@@ -3579,9 +3616,9 @@ EXPAND_MODULE(MODULE_NAME)
             {
               throw std::invalid_argument("Thermobarostat: the chain length and the numbers of steps must be positive");
             }
-            if (!(time_scale_parameter > 0.0))
+            if (!isFiniteValue(time_scale_parameter) || !(time_scale_parameter > 0.0))
             {
-              throw std::invalid_argument("Thermobarostat: time_scale_parameter must be positive");
+              throw std::invalid_argument("Thermobarostat: time_scale_parameter must be positive and finite");
             }
             // an isotropic barostat scales the volume; a flexible one changes the cell, fully unless a type is given
             CellMinimizationType cellType = CellMinimizationType::Isotropic;
@@ -4460,7 +4497,8 @@ EXPAND_MODULE(MODULE_NAME)
           "langevin_friction", [](const Thermostat& t) { return t.langevinFriction; },
           [](Thermostat& t, double friction)
           {
-            if (!(friction > 0.0)) throw std::invalid_argument("langevin_friction must be positive");
+            if (!isFiniteValue(friction) || !(friction > 0.0))
+              throw std::invalid_argument("langevin_friction must be positive and finite");
             t.langevinFriction = friction;
           },
           "The friction coefficient of the Langevin thermostat [1/ps].");

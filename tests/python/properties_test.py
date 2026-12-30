@@ -286,6 +286,15 @@ class AnalysesAndDrivers(unittest.TestCase):
         backbone = raspalib.MoleculeBackboneSettings(wave_vector_lower_limit=0.1, wave_vector_upper_limit=2.0)
         self.assertEqual((backbone.wave_vector_lower_limit, backbone.wave_vector_upper_limit), (0.1, 2.0))
         self.assertEqual(raspalib.EndToEndACFSettings(number_of_block_elements=10).number_of_block_elements, 10)
+        # a range that is given is positive and finite, and is refused where it is given (a range of zero or
+        # below was refused only when a system was made with the settings)
+        for value in (0.0, -5.0, float("inf"), float("nan")):
+            with self.assertRaises(ValueError, msg=f"end_to_end_range = {value}"):
+                raspalib.MoleculePropertiesSettings(end_to_end_range=value)
+            with self.assertRaises(ValueError, msg=f"radius_of_gyration_range = {value}"):
+                raspalib.MoleculeShapeSettings(radius_of_gyration_range=value)
+            with self.assertRaises(ValueError, msg=f"bond_range = {value}"):
+                raspalib.MoleculePropertiesSettings(bond_range=value)
 
         component = hexane(molecule_shape_settings=shape)
         self.assertTrue(component.molecule_shape_settings.mass_weighted)

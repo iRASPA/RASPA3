@@ -23,6 +23,7 @@ module double3x3;
 
 import std;
 
+import finite_value;
 import int3x3;
 import simd_quatd;
 import double3;
@@ -228,9 +229,38 @@ double angle(double x, double y)
 
 void double3x3::EigenSystemSymmetric(double3& eigenvalues, double3x3& eigenvectors)
 {
+  // An entry that is not finite has no eigen system, and the status of LAPACK is read, as the other decompositions
+  // of this file read it: neither was looked at, and what LAPACK left in the arrays was returned as the eigenvalues
+  // and as a frame that is no rotation (the body frame of a rigid molecule is made of it).
+  for (const double entry : {ax, ay, az, bx, by, bz, cx, cy, cz})
+  {
+    if (!isFiniteValue(entry))
+    {
+      throw std::runtime_error("The eigen system of a symmetric 3 x 3 matrix: the matrix has an entry that is not "
+                               "finite\n");
+    }
+  }
+
   char decompositionJobV = 'V';
   char upload = 'U';
-  std::array<double, 9> matrix{ax, ay, az, bx, by, bz, cx, cy, cz};
+  // LAPACK reads the upper triangle alone: the mean of the two entries of every off-diagonal pair is passed, so
+  // that a matrix that is symmetric up to rounding gives the eigen system of its symmetric part, and not that of
+  // one of its two triangles. Each entry is halved before the sum: the sum of two finite entries near the largest
+  // number is an infinity, made after the entries were found finite. The halves are read back from volatile
+  // copies, as 'isFiniteValue' reads its bits: this file is compiled with -ffast-math, under which the sum of two
+  // halves is written as half the sum again.
+  const auto meanOf = [](double first, double second)
+  {
+    volatile double halfOfFirst = 0.5 * first;
+    volatile double halfOfSecond = 0.5 * second;
+    const double a = halfOfFirst;
+    const double b = halfOfSecond;
+    return a + b;
+  };
+  const double xy = meanOf(bx, ay);
+  const double xz = meanOf(cx, az);
+  const double yz = meanOf(cy, bz);
+  std::array<double, 9> matrix{ax, xy, xz, xy, by, yz, xz, yz, cz};
   std::array<double, 9 * 3> work{};
   blas_int lwork = 9 * 3;
   std::array<double, 3> e{};
@@ -239,6 +269,10 @@ void double3x3::EigenSystemSymmetric(double3& eigenvalues, double3x3& eigenvecto
   blas_int M = 3;
 
   dsyev_(&decompositionJobV, &upload, &M, matrix.data(), &N, e.data(), work.data(), &lwork, &error);
+  if (error != 0)
+  {
+    throw std::runtime_error("The eigen system of a symmetric 3 x 3 matrix did not converge\n");
+  }
 
   // the eigenvalues in ascending order, each with the eigenvector in the same column; reversing the last eigenvector
   // turns an improper orthogonal matrix into a rotation and keeps the order (swapping two columns, as it was done,

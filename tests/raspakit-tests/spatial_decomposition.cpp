@@ -47,6 +47,7 @@ import spatial_decomposition_settings;
 import spatial_decomposition_cell_list;
 import spatial_decomposition_pppm;
 import spatial_decomposition_pair_kernel;
+import spatial_decomposition_cluster_kernel;
 import spatial_decomposition_worker_team;
 import spatial_decomposition_force_engine;
 import molecular_dynamics_spatial_decomposition;
@@ -660,6 +661,56 @@ TEST(spatial_decomposition, cell_list_displacement_check_still_sees_thermal_moti
   EXPECT_FALSE(cellList.refreshPositionsAndCheck(0, atoms, box));
 }
 
+// A position that is no number has no displacement to compare: it was lost in the maximum of the check, which
+// then kept the lists, and the pair loops skipped the atom without a word. The check asks for the rebuild, whose
+// binning names the atom and stops the run.
+TEST(spatial_decomposition, cell_list_displacement_check_sees_a_position_that_is_not_finite)
+{
+  const SimulationBox box(20.0, 20.0, 20.0);
+  // (from their bits: this file is compiled like the kits, with a compiler that holds every value to be finite)
+  const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  for (const double broken : {notANumber, infinite})
+  {
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      std::vector<Atom> atoms{Atom(double3(1.0, 1.0, 1.0), 0.0, 1.0, 0, 0, 0, false, false),
+                              Atom(double3(4.0, 1.0, 1.0), 0.0, 1.0, 1, 0, 0, false, false)};
+      CellList cellList;
+      cellList.setup(box, 8.0, 2.0, 1, std::nullopt);
+      cellList.bin(box, atoms);
+      EXPECT_FALSE(cellList.refreshPositionsAndCheck(0, atoms, box));
+      atoms[1].position[axis] = broken;
+      EXPECT_TRUE(cellList.refreshPositionsAndCheck(0, atoms, box)) << "axis " << axis;
+      EXPECT_THROW(cellList.bin(box, atoms), std::runtime_error) << "axis " << axis;
+    }
+  }
+}
+
+// The same in the prune of the cluster kernel, for a kernel that is used without the check of the cell list.
+TEST(spatial_decomposition, cluster_kernel_prune_refuses_a_position_that_is_not_finite)
+{
+  const SimulationBox box(20.0, 20.0, 20.0);
+  std::vector<Atom> atoms{Atom(double3(1.0, 1.0, 1.0), 0.0, 1.0, 0, 0, 0, false, false),
+                          Atom(double3(4.0, 1.0, 1.0), 0.0, 1.0, 1, 0, 0, false, false)};
+  CellList cellList;
+  cellList.setup(box, 8.0, 2.0, 1, std::nullopt);
+  cellList.bin(box, atoms);
+  cellList.buildLists(0, box);
+
+  const std::vector<LennardJonesPair> pairs{LennardJonesPair{4.0, 1.0 / 9.0, 0.0}};
+  ClusterPairKernel<double> kernel;
+  kernel.resize(1);
+  kernel.setParameters(pairs, 1, false, 8.0, 8.0, 1.0, nullptr, 0.0, 2.0, 1.0);
+  ASSERT_TRUE(kernel.pruning());
+  kernel.buildLists(0, cellList.domains[0]);
+  EXPECT_TRUE(kernel.pruneIfNeeded(0, cellList.domains[0]));   // the first prune
+  EXPECT_FALSE(kernel.pruneIfNeeded(0, cellList.domains[0]));  // nothing has moved
+
+  cellList.domains[0].positions[1].y = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  EXPECT_THROW(kernel.pruneIfNeeded(0, cellList.domains[0]), std::runtime_error);
+}
+
 TEST(spatial_decomposition, cell_list_matches_brute_force_pairs_small_box)
 {
   // cutoff + skin exactly half the box: 6 cells per axis with a 7-wide stencil, so neighbour cells are reached
@@ -1269,6 +1320,50 @@ TEST(spatial_decomposition, engine_fast_kernels_skip_coincident_sites_of_no_stre
     const std::string gradient = std::to_string(rmsNorm(gradientsOf(system)));
     EXPECT_EQ(gradient.find("nan"), std::string::npos) << gradient;
     EXPECT_EQ(gradient.find("inf"), std::string::npos) << gradient;
+  }
+}
+
+// Two interacting atoms on one point: the scalar fast kernel divided by the separation as it is (the general forms
+// and the cluster kernels hold it off zero), which gave an energy of infinity - infinity and a force of infinity * 0.
+// With and without charges: the tabulated Ewald term below its first node is 1 / r as well.
+TEST(spatial_decomposition, engine_fast_kernels_keep_two_interacting_atoms_on_one_point_finite)
+{
+  for (const bool useCharge : {false, true})
+  {
+    ForceField forceField = makeWaterForceField();
+    forceField.useCharge = useCharge;
+    Component water = makeWater(forceField);
+    System system =
+        System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {water}, {}, {343}, 5);
+    RandomNumber random(29);
+    randomizeConfiguration(system, random);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    const std::size_t size = water.atoms.size();
+    atoms[size].position = atoms[0].position;  // the oxygen of molecule 1 on the oxygen of molecule 0
+
+    SpatialDecompositionSettings scalar = settingsFor(1);
+    SpatialDecompositionSettings cluster = settingsFor(1);
+    cluster.clusterKernelForDouble = true;
+    for (const SpatialDecompositionSettings& settings : {scalar, cluster})
+    {
+      const std::string label = std::string(settings.clusterKernelForDouble ? "cluster kernel" : "scalar kernel") +
+                                (useCharge ? ", charges" : "");
+      SpatialDecompositionForceEngine engine(settings);
+      engine.initialize(system);
+      ASSERT_TRUE(engine.usesFastKernel());
+      const RunningEnergy energy = engine.computeGradients(system, true);
+      const std::string vdw = std::to_string(energy.moleculeMoleculeVDW);
+      EXPECT_EQ(vdw.find("nan"), std::string::npos) << vdw << " " << label;
+      EXPECT_EQ(vdw.find("inf"), std::string::npos) << vdw << " " << label;
+      const std::string charge = std::to_string(energy.moleculeMoleculeCharge);
+      EXPECT_EQ(charge.find("nan"), std::string::npos) << charge << " " << label;
+      EXPECT_EQ(charge.find("inf"), std::string::npos) << charge << " " << label;
+      // the overlap is seen: an energy far above every other
+      EXPECT_GT(energy.moleculeMoleculeVDW, 1.0e20) << label;
+      const std::string gradient = std::to_string(rmsNorm(gradientsOf(system)));
+      EXPECT_EQ(gradient.find("nan"), std::string::npos) << gradient << " " << label;
+      EXPECT_EQ(gradient.find("inf"), std::string::npos) << gradient << " " << label;
+    }
   }
 }
 

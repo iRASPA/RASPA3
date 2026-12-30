@@ -523,6 +523,21 @@ class FlexibleFrameworks(unittest.TestCase):
         beyond = raspalib.FrameworkDefinition(groups=[(raspalib.FrameworkGroupType.FIXED, [7])])
         with self.assertRaises(ValueError):
             self.framework(definition=beyond)
+        # a definition file with a parameter that is no number, or an atom of a group that is no index: the type
+        # error of the JSON library came out of the reader, past the handler that destroys the framework again
+        with tempfile.TemporaryDirectory() as directory:
+            broken = {
+                "parameters.json": '{"Type": "Flexible", "Bonds": [[["C1", "C2"], "HARMONIC", ["stiff", 1.5]]]}',
+                "atoms.json": '{"Type": "Flexible", "Groups": [{"Type": "Fixed", "Atoms": ["first"]}]}',
+                "negative.json": '{"Type": "Flexible", "Groups": [{"Type": "Fixed", "Atoms": [-1]}]}',
+            }
+            for name, content in broken.items():
+                path = pathlib.Path(directory) / name
+                path.write_text(content)
+                with self.assertRaises(ValueError, msg=name):
+                    self.framework(definition_file=str(path))
+                with self.assertRaises(ValueError, msg=name):
+                    plain(definition_file=str(path))
 
 
 class Refusals(unittest.TestCase):

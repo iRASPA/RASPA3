@@ -2580,6 +2580,11 @@ void SpatialDecompositionForceEngine::pairLoop(std::size_t thread, const System&
       const double dy = yi - atomJ.y;
       const double dz = zi - atomJ.z;
       const double rr = dx * dx + dy * dy + dz * dz;
+      // The separation the fast forms below divide by, held off zero as the general forms hold it (potentialVDW,
+      // and potentialCoulomb, which holds r at 1e-10): two interacting atoms on one point gave 1 / 0 here, an
+      // energy of infinity - infinity and a force of infinity * 0, neither of which is a number. Held, the energy
+      // is large and finite and the force, which has no direction at zero separation, is zero.
+      const double rrHeld = std::max(rr, 1.0e-20);
 
       // pair energy and gradient factor (dU/dr / r)
       double factor = 0.0;
@@ -2594,12 +2599,12 @@ void SpatialDecompositionForceEngine::pairLoop(std::size_t thread, const System&
           // 0 * (inf - inf)
           if (p.epsilon4 != 0.0)
           {
-            const double s2 = rr * p.inverseSigma2;
+            const double s2 = rrHeld * p.inverseSigma2;
             const double s6 = s2 * s2 * s2;
             const double rri3 = 1.0 / s6;
             const double rri6 = rri3 * rri3;
             double u = p.epsilon4 * (rri6 - rri3);
-            double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rr;
+            double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rrHeld;
             if (switching.mode != 0 && rr > switching.distanceSquared) [[unlikely]]
             {
               applyLennardJonesSwitch(switching, p.epsilon4, rr * rr * rr / s6, rr, u, f);
@@ -2629,7 +2634,7 @@ void SpatialDecompositionForceEngine::pairLoop(std::size_t thread, const System&
           if constexpr (Fast)
           {
             double u, dudrr;
-            table.evaluate(rr, u, dudrr);
+            table.evaluate(rrHeld, u, dudrr);
             const double prefactor = coulombFactor * chargeProduct;
             energyCharge += prefactor * u;
             factor += 2.0 * prefactor * dudrr;

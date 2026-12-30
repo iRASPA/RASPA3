@@ -4,6 +4,7 @@ export module spatial_decomposition_cluster_kernel;
 
 import std;
 
+import finite_value;
 import double3;
 import double3x3;
 import spatial_decomposition_cell_list;
@@ -334,7 +335,16 @@ class ClusterPairKernel
         const double dx = positions[l].x - px[l];
         const double dy = positions[l].y - py[l];
         const double dz = positions[l].z - pz[l];
-        maximum = std::max(maximum, dx * dx + dy * dy + dz * dz);
+        const double displacementSquared = dx * dx + dy * dy + dz * dz;
+        // (a displacement that is not finite was lost in the maximum, as in the check of the cell list, which is
+        // the one that sees it first in the force engine; here for a kernel that is used without it)
+        if (!isFiniteValue(displacementSquared))
+        {
+          throw std::runtime_error(
+              "[Spatial decomposition]: the position of an atom is not finite; the dynamics diverged (check the "
+              "time step, overlapping atoms and the force field)\n");
+        }
+        maximum = std::max(maximum, displacementSquared);
       }
       if (maximum <= pruneDisplacementSquared) return false;
     }
@@ -558,8 +568,11 @@ class ClusterPairKernel
                 for (std::size_t n = 0; n < clusterJ; ++n)
                 {
                   if (below.v[n] == Real(0)) continue;
+                  // (at the separation that is held off zero, as the Lennard-Jones term and the closed form of
+                  // the single-precision kernel are: with the separation as it is, two charges on one point gave
+                  // 1 / 0 here, an infinite energy and a force of infinity * 0)
                   double exactU, exactD;
-                  exactEwald(static_cast<double>(rr.v[n]), exactU, exactD);
+                  exactEwald(static_cast<double>(rrSafe.v[n]), exactU, exactD);
                   u.v[n] = static_cast<Real>(exactU);
                   dudrr.v[n] = static_cast<Real>(exactD);
                 }
