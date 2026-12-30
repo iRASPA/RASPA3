@@ -10991,9 +10991,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     for (auto& links : ptmmc.retainedLinks)
     {
       archive >> count;
-      // (a contracted ceiling leaves the records above it)
-      if (count > (std::max(ptmmc.maxMacrostate, ptmmc.ceilingLimit) - ptmmc.minMacrostate) *
-                      ptmmc.systems.front().tmmc.lambdaBinCount())
+      // A contracted ceiling leaves the records above it, and so does a final one, whose limit is the range itself.
+      // With that limit as the bound a state that was saved between such a cut and the end of the equilibration
+      // could not be read: for CBMC of argon in FAU those of all four runs that were tried, after their ranges had
+      // gone from 133-144 to 132 atoms. The widest range that a run can have had is the one that the pore volume
+      // allows.
+      const auto widest =
+          std::max({ptmmc.maxMacrostate, ptmmc.ceilingLimit,
+                    ptmmc.nitrogenBETFillingCeiling ? ptmmc.nitrogenBETFillingCeiling->gurvichCap : 0uz});
+      if (count > (widest - ptmmc.minMacrostate) * ptmmc.systems.front().tmmc.lambdaBinCount())
         throw std::runtime_error("ParallelTMMC: invalid retained link count");
       links.assign(count, {});
       for (auto& [counts, supportPerTrial] : links)

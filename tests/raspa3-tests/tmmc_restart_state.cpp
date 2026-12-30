@@ -1526,9 +1526,12 @@ TEST(TMMC_SHARED_BIAS, steps_below_the_needed_end_that_no_walker_visits_any_more
     scout.meanOccupancy = 5.0;
     scout.peakOccupancy = 6;
     scout.saturationPressure = d.referencePressure;
+    scout.gurvichCap = 25;
     d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
     d.ceilingFloor = 9;
     d.ceilingLimit = 25;
+    // (what the refinements of this range keep: a record for each of its 10 steps)
+    d.retainedLinks.assign(1, std::vector<RetainedLink>(10));
     // (the window at the top has not had a test, and is not refining)
     d.windowTravelTests.resize(1);
     d.walkerJsons.resize(1);
@@ -1586,6 +1589,24 @@ TEST(TMMC_SHARED_BIAS, steps_below_the_needed_end_that_no_walker_visits_any_more
       EXPECT_LT(cut.at("stalledBelow").get<double>(), 4.0);
       EXPECT_GT(cut.at("stalledBelow").get<double>(), 2.0);
     }
+    // The records of the two steps above the end stay with the run, and a state that it saves from here on is read
+    // back with them. Their number was held against the limit of the range, which for a final range is the range
+    // itself: no run could be continued from a state that it had saved between such a cut and the end of its
+    // equilibration ("invalid retained link count"). The range that the pore volume allows is the bound.
+    ASSERT_EQ(d.retainedLinks.front().size(), 10uz);
+    d.retainedLinks.front()[9].counts.up = 2.5;
+    d.retainedLinks.front()[9].counts.forwardTotal = 600.0;
+    auto empty = makeSystem(Move::Types::SwapCBMC);
+    empty.tmmc.maxMacrostate = 10;
+    ParallelTMMC restored(std::move(empty), {300.0}, p);
+    roundTrip(d, restored, "tmmc_final_range");
+    EXPECT_EQ(restored.maxMacrostate, 8uz);
+    EXPECT_EQ(restored.ceilingLimit, 8uz);
+    EXPECT_EQ(restored.retainedLinks, d.retainedLinks);
+    // More records than the pore volume has loadings for are still refused.
+    d.retainedLinks.front().resize(26);
+    ParallelTMMC refused(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    EXPECT_THROW(roundTrip(d, refused, "tmmc_final_range_refused"), std::runtime_error);
   }
 }
 
