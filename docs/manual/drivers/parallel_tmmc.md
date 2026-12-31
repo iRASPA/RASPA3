@@ -827,16 +827,17 @@ With HybridTM and `TMMCAdaptiveWalkers`, a qualified walker can lend its
 idle thread to a final window that is still exploring or refining.
 If no final window at that temperature can use a new helper, unsplit
 parent windows can receive one. Each helper samples a private copy
-with an independent random stream. After a failed crossing test, every
+with an independent random stream. In a window that has yet to find counts
+on all of its links, and after a failed crossing test, every
 other new helper starts from an adjacent window when its current
 \f$(N,\lambda)\f$ fits the target chain. At the upper wall only the
 decoupled state fits. The driver alternates sides when both neighbours
 qualify and otherwise uses the available neighbour or the target itself.
 All helpers of a failed window start at the same barrier, at which a neighbour
 is often elsewhere in its own window. The driver therefore keeps the last state
-of each adjacent window that fitted the target chain, from the start of the
-first crossing test until the target passes, and uses it when the current state
-does not fit. These states are part of the binary restart file.
+of each adjacent window that fitted the target chain, while the target explores
+and from the start of its first crossing test until it passes, and uses it when
+the current state does not fit. These states are part of the binary restart file.
 A refinement whose batch has waited longer than 40,000 cycles for new counts
 on some link has all of its walkers in one packing. Each of its helpers that
 has run for 40,000 cycles then starts again, in the same way as after a failed
@@ -1386,8 +1387,12 @@ The driver estimates the difficulty of each increment from the least
 mobile hop in its chain, using both directions of the pooled transition
 matrix. Its cost is the inverse square root of twice the geometric mean
 of the forward and reverse probabilities, bounded between 1 and 100.
-A hop with fewer than 32 samples on either side has unit cost. The
-preferred cut divides cumulative cost in proportion to the group counts.
+A hop with fewer than 32 samples on either side is left out. An
+increment without any measured hop gets the average cost of the measured
+increments of its window, or unit cost if there are none: the walkers of
+a wide window have often not reached it yet, which does not make it an
+easy one. The preferred cut divides cumulative cost in proportion to the
+group counts.
 The driver sorts the configurations by molecule count and λ bin, moving
 the cut as needed to keep every configuration inside its new window.
 The children share two increments. If either child would need the full

@@ -2501,14 +2501,30 @@ std::vector<double> windowCosts(std::span<const System> walkers, std::size_t lo,
     }
   }
 
-  std::vector<double> cost(hi - lo, 1.0);
+  std::vector<double> cost(hi - lo, 0.0);
   for (std::size_t i = 0; i < links.size(); ++i)
   {
     const auto& link = links[i];
     if (std::min(link.forward, link.reverse) < 32.0) continue;
     const double overlap = 2.0 * std::sqrt((link.up / link.forward) * (link.down / link.reverse));
-    cost[i / bins] = std::max(cost[i / bins], 1.0 / std::sqrt(std::max(overlap, 1.e-4)));
+    cost[i / bins] = std::max({cost[i / bins], 1.0, 1.0 / std::sqrt(std::max(overlap, 1.e-4))});
   }
+  // An increment that was not sampled costs as much as the measured ones on average. It had the cost of a free one,
+  // the lowest there is, although it is often unsampled because the walkers have yet to get there. The measured part
+  // then took every cut, and the rest stayed a single window. For CBMC of argon in MWF at 87 K a measured increment
+  // costs about 36, and four splits of 0 to 311 atoms left the part from 25 on a single window. After 385,000 cycles
+  // it had no counts above 192 atoms, while 17 of the 18 other windows had passed.
+  double sum = 0.0;
+  std::size_t measured = 0uz;
+  for (const auto x : cost)
+    if (x > 0.0)
+    {
+      sum += x;
+      ++measured;
+    }
+  const double typical = measured ? sum / static_cast<double>(measured) : 1.0;
+  for (auto& x : cost)
+    if (!(x > 0.0)) x = typical;
   std::partial_sum(cost.begin(), cost.end(), cost.begin());
   return cost;
 }
@@ -6450,6 +6466,12 @@ std::size_t refinementWait(const WindowTravelTest& test, std::size_t cycle)
   return cycle - std::min(cycle, std::max(test.batchCycle, test.refinementStart));
 }
 
+// Whether a window has yet to find counts on all of its links. Its own walker extends them from one place. Copies of it
+// start there too, and a wide window filled from one end only: for CBMC of argon in MWF at 87 K all thirteen helpers
+// that a window of 25 to 311 atoms was given started from its walker, which came from the lower end, while the walker
+// of the window above also sampled 309 to 311 atoms.
+bool explores(const WindowTravelTest& test) { return !test.passed && !test.biasHeld && !test.refining; }
+
 struct HelperSource
 {
   std::size_t id{};
@@ -6457,15 +6479,16 @@ struct HelperSource
   bool recorded{};        ///< The state is from an earlier barrier.
 };
 
-// Seed alternate helpers from the overlap during or after a test, and in a
-// refinement that waits for counts. Prefer the upper neighbour first, then
-// alternate sides when both states fit. Use the last state of a neighbour in
-// the overlap if it is elsewhere at this barrier.
+// Seed alternate helpers from the overlap during or after a test, in a window
+// that is still exploring, and in a refinement that waits for counts. Prefer
+// the upper neighbour first, then alternate sides when both states fit. Use
+// the last state of a neighbour in the overlap if it is elsewhere at this
+// barrier.
 HelperSource helperSource(const ParallelTMMC& driver, std::size_t target, std::size_t load, std::size_t cycle)
 {
   const auto& test = driver.windowTravelTests[target];
   const bool waits = refinementWait(test, cycle) > maximumRefinementBatchCycles;
-  if (!(test.failedTests || test.biasHeld || waits) || load % 2uz) return {target};
+  if (!(test.failedTests || test.biasHeld || waits || explores(test)) || load % 2uz) return {target};
   const auto& m = driver.systems[target].tmmc;
   for (bool upper : {load % 4uz == 0uz, load % 4uz != 0uz})
   {
@@ -6479,12 +6502,13 @@ HelperSource helperSource(const ParallelTMMC& driver, std::size_t target, std::s
   return {target};
 }
 
-// The windows whose neighbours are followed: those that can take helpers from another packing, during a test and after
-// a failed one, or soon because their refinement waits for counts.
+// The windows whose neighbours are followed: those that can take helpers from another packing, while they explore,
+// during a test and after a failed one, or soon because their refinement waits for counts.
 bool needsOverlapStates(const WindowTravelTest& test, std::size_t cycle)
 {
   return !test.passed &&
-         (test.biasHeld || test.failedTests || refinementWait(test, cycle) > maximumRefinementBatchCycles / 2uz);
+         (test.biasHeld || test.failedTests || explores(test) ||
+          refinementWait(test, cycle) > maximumRefinementBatchCycles / 2uz);
 }
 }  // namespace
 

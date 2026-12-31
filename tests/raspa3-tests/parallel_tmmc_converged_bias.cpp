@@ -2228,6 +2228,53 @@ TEST(TMMC_HYBRID, uneven_split_targets_the_fraction_of_groups_on_each_side)
   EXPECT_EQ(driver.systems.back().tmmc.minMacrostate, 9uz);
 }
 
+// The walkers of a wide window have sampled only the increments near them when it is split. An increment without
+// samples had the cost of a free one, so that the measured part took every cut, and the rest of the range stayed one
+// window that no walker could fill.
+TEST(TMMC_HYBRID, a_split_does_not_take_unsampled_increments_for_free_ones)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_unsampled_split"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = 2;
+  p.numberOfEquilibrationCycles = 1000000;
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 40;
+  // The same rows for all increments, for the lowest five, and for none.
+  for (const std::size_t sampled : {40uz, 5uz, 0uz})
+  {
+    SCOPED_TRACE(sampled);
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    for (auto& walker : driver.systems)
+    {
+      ASSERT_EQ(walker.tmmc.minMacrostate, 0uz);
+      ASSERT_EQ(walker.tmmc.maxMacrostate, 40uz);
+      // (a mobility of 0.002: a cost of 22 for a measured increment)
+      for (std::size_t n = 0; sampled && n <= sampled; ++n) walker.tmmc.cmatrix[n] = double3(1, 998, 1);
+    }
+    driver.refineWindows(20000);
+    const auto& splits = driver.outputJson["output"]["tmmc"]["windowSplits"];
+    ASSERT_EQ(splits.size(), 1uz);
+    // Nothing tells the increments apart: the cut is in the middle in all three cases.
+    EXPECT_EQ(splits[0]["preferredCut"], 20uz) << splits.dump();
+    EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 21uz);
+    EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 19uz);
+  }
+  // Increments that are measured as harder than the others still draw the cut.
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  for (auto& walker : driver.systems)
+    for (std::size_t n = 0; n <= 40uz; ++n)
+      walker.tmmc.cmatrix[n] = n <= 10uz ? double3(1, 998, 1) : double3(400, 200, 400);
+  driver.refineWindows(20000);
+  EXPECT_LT(driver.outputJson["output"]["tmmc"]["windowSplits"][0]["preferredCut"].get<std::size_t>(), 10uz);
+}
+
 TEST(TMMC_HYBRID, balanced_split_requires_room_for_both_children_and_overlap)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_tight_split"));
@@ -2995,6 +3042,63 @@ TEST(TMMC_HYBRID, helpers_start_from_the_last_state_of_a_neighbour_in_the_overla
     d->scheduleEquilibrationHelpers(250);
     for (const auto& states : d->overlapStates) EXPECT_FALSE(states[0] || states[1]);
   }
+}
+
+// The helpers of a window that still explores its links were copies of its own walker, all at one place. Every other
+// one starts from a neighbouring window, whose states lie at the ends of this one, so that it fills from both sides.
+TEST(TMMC_HYBRID, helpers_of_an_exploring_window_start_from_its_neighbours_too)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_exploring_sources"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 5;
+  auto methane = makeSwappingSystem();
+  methane.tmmc.maxMacrostate = 24;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(5);
+  for (auto& test : driver.windowTravelTests) test.passed = test.biasHeld = true;
+  const std::array<std::pair<std::size_t, std::size_t>, 5> bounds{{{0, 5}, {3, 8}, {6, 18}, {16, 21}, {19, 24}}};
+  auto place = [&](std::size_t id, std::size_t population)
+  {
+    auto matrix = std::move(driver.systems[id].tmmc);
+    driver.systems[id] = makeSwappingSystem(population);
+    auto& m = driver.systems[id].tmmc = std::move(matrix);
+    std::tie(m.minMacrostate, m.maxMacrostate) = bounds[id];
+    m.initialize();
+  };
+  for (auto [id, population] : {std::pair{0uz, 2uz}, {1uz, 7uz}, {2uz, 9uz}, {3uz, 17uz}, {4uz, 22uz}})
+    place(id, population);
+  // The walker of [6, 18] is at 9 molecules and has not found counts on all links. Its neighbours are at 7 and 17.
+  auto& test = driver.windowTravelTests[2];
+  test = {};
+  driver.scheduleEquilibrationHelpers(100);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 4uz);
+  std::multiset<std::size_t> populations;
+  for (const auto& helper : driver.equilibrationHelpers)
+  {
+    EXPECT_EQ(helper.target, 2uz);
+    EXPECT_FALSE(helper.tested);
+    EXPECT_EQ(helper.system.tmmc.minMacrostate, 6uz);
+    EXPECT_EQ(helper.system.tmmc.maxMacrostate, 18uz);
+    EXPECT_EQ(helper.system.tmmc.bias, driver.systems[2].tmmc.bias);
+    populations.insert(helper.system.numberOfIntegerMoleculesPerComponent[0]);
+  }
+  EXPECT_EQ(populations, (std::multiset<std::size_t>{7, 9, 9, 17}));
+  // Neither the window's own walker nor those of its neighbours have changed.
+  EXPECT_EQ(driver.systems[1].numberOfIntegerMoleculesPerComponent[0], 7uz);
+  EXPECT_EQ(driver.systems[2].numberOfIntegerMoleculesPerComponent[0], 9uz);
+  EXPECT_EQ(driver.systems[3].numberOfIntegerMoleculesPerComponent[0], 17uz);
+
+  // A refinement that does not wait for counts keeps the copies of its own walker, as before.
+  driver.equilibrationHelpers.clear();
+  test.refining = true;
+  test.refinementStart = test.batchCycle = 200;
+  driver.scheduleEquilibrationHelpers(200);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 4uz);
+  for (const auto& helper : driver.equilibrationHelpers)
+    EXPECT_EQ(helper.system.numberOfIntegerMoleculesPerComponent[0], 9uz);
 }
 
 // A refinement that waits for counts on some link has all of its walkers in one packing, because its helpers were copies
