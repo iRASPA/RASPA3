@@ -208,8 +208,19 @@ export struct ReweightedHistogram
   std::vector<std::size_t> lastPairAttempts{}, lastPairAccepted{};
   std::vector<WHAMLambdaMatrix> lambdaMatrices{};
   void refinePressureLadder(std::size_t cycle = 0uz);
+  /// Gives the interior replicas new pressures, and discards the statistics that belong to the old ones.
+  void movePressureLadder(std::vector<double> next, nlohmann::json report, std::size_t cycle);
+  /// As soon as the biases are ready: moves the rungs that the overlap does not need to where they lower the error of
+  /// the BET area. Once more when the equilibration has converged, if the ladder turns out to be in the wrong place.
+  /// True when the ladder moved, and the equilibration has to go on.
+  bool placeLadderForBETArea(std::size_t cycle);
+  /// Moves a rung from where the ladder placed for the BET area is densest to each gap ('weak' pair) in it.
+  bool repairBETPlacement(const nlohmann::json& overlaps, std::size_t cycle);
   void checkLoadingStationarity();
   bool checkProductionPrecision(std::size_t cycles);
+  /// For tests: replaces every Monte Carlo move by one swap attempt of a model with a known isotherm. Not part of a
+  /// restart file.
+  std::function<void(System&, RandomNumber&)> swapModel;
 
   std::size_t printEvery{5000};               ///< Frequency of printing status reports.
   std::size_t optimizeMCMovesEvery{5000};     ///< Frequency of optimizing MC moves.
@@ -344,7 +355,9 @@ export struct ReweightedHistogram
    */
   void run();
 
-  /// Whether the bias has converged in every replica: the end of an automatic equilibration.
+  /// Whether the bias in lambda has converged in every replica.
+  bool lambdaBiasesAreReady() const;
+  /// Whether the loadings are stationary as well: the end of an automatic equilibration.
   bool equilibrationHasConverged() const;
   /// Reports how an automatic equilibration ended.
   void writeAutomaticEquilibration();

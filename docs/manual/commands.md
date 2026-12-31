@@ -1786,8 +1786,23 @@ reported separately at the end of the simulation.
     Other runs use the second half of initialization for the first adjustment.
     Weak overlap can trigger further adjustments during automatic equilibration.
     Each adjustment requires at least 32 swap attempts per pair.
+    With `"ComputeBET"`, the ladder is placed once more during automatic
+    equilibration, for the precision of the BET area, as soon as the λ biases
+    are ready, neighboring pressures overlap and the top replica has filled. A ladder
+    of equal overlap has few pressures where the loading hardly changes, which
+    is where the monolayer point of a microporous material lies. Half of the
+    pressures keep equal overlap. Each of the others goes to where it adds most to
+    the precision of the loading at the monolayer point, calculated from the
+    loadings of the equilibration with the asymptotic covariance of WHAM.
+    Equilibration then continues until the loadings are stationary. The
+    placement is checked at the end and repeated only if it proves to be wrong.
+    The ladder stays as it is when the isotherm has no monolayer point below
+    the highest pressure, or when the overlap needs all pressures.
     WHAM makes at most eight adjustments, recorded in
-    `initialization.ladderRefinements`. Endpoints, explicit grids and production
+    `initialization.ladderRefinements`. The one for the BET area has an entry
+    `betPlacement` with the monolayer pressure, the number of pressures kept for the overlap, and
+    the factor by which the variance of the area per cycle is predicted to
+    decrease. Endpoints, explicit grids and production
     pressures stay fixed. Disabling adjustment keeps the overlap checks active.
 
 -   `"WHAMLambdaBiasMethod" : "TransitionMatrix"` or `"WangLandau"`\
@@ -1817,8 +1832,9 @@ reported separately at the end of the simulation.
     Each is a fraction strictly between zero and one. Omitting both selects
     1% loading precision. Supplying only the BET target disables loading-based
     stopping. Supplying both requires both. Every enabled target must pass
-    twice in succession. The BET area must also change by at most its
-    target fraction between checks. BET stopping requires `ComputeBET`,
+    twice in succession. The error of the BET area is taken from all checks
+    so far, not from the last one alone. The area must also change by at most
+    its target fraction between checks. BET stopping requires `ComputeBET`,
     a framework and reweighting at the first sampled temperature.
     Multiple temperatures require a loading target.
 

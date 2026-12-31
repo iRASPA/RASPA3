@@ -548,6 +548,199 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, langmuir_equal_occupancy_falls_back_without_henr
   EXPECT_NEAR(placed[2], 1.0, 1.0e-12);
 }
 
+namespace
+{
+// ln Pi(N; P0) of a small microporous cell: 40 strong sites that are full far below P0, and 60 weak ones that fill
+// slowly around the monolayer point (n is flat there, as in the zeolite SAF).
+std::vector<double> microporousLogProbability()
+{
+  constexpr std::size_t strong = 40, weak = 60;
+  auto logBinomial = [](std::size_t n, std::size_t k)
+  { return std::lgamma(n + 1.0) - std::lgamma(k + 1.0) - std::lgamma(n - k + 1.0); };
+  std::vector<double> result(strong + weak + 1uz);
+  for (std::size_t n = 0; n < result.size(); ++n)
+  {
+    double sum = 0.0;
+    for (std::size_t k = n > weak ? n - weak : 0uz; k <= std::min(n, strong); ++k)
+      sum += std::exp(logBinomial(strong, k) + static_cast<double>(k) * std::log(2.0e4) +
+                      logBinomial(weak, n - k) + static_cast<double>(n - k) * std::log(3.0) - 400.0);
+    result[n] = std::log(sum);
+  }
+  return result;
+}
+
+std::vector<double> loadingProbability(std::span<const double> logProbability, double relativePressure)
+{
+  std::vector<double> p(logProbability.size());
+  for (std::size_t n = 0; n < p.size(); ++n)
+    p[n] = logProbability[n] + static_cast<double>(n) * std::log(relativePressure);
+  const double maximum = std::ranges::max(p);
+  double sum = 0.0;
+  for (double& value : p) sum += value = std::exp(value - maximum);
+  for (double& value : p) value /= sum;
+  return p;
+}
+
+std::vector<std::vector<std::size_t>> loadingHistograms(std::span<const double> logProbability,
+                                                        std::span<const double> pressures, double saturationPressure,
+                                                        std::size_t samples)
+{
+  std::vector<std::vector<std::size_t>> histograms;
+  for (const double pressure : pressures)
+  {
+    auto& histogram = histograms.emplace_back();
+    for (const double p : loadingProbability(logProbability, pressure / saturationPressure))
+      histogram.push_back(static_cast<std::size_t>(std::llround(p * static_cast<double>(samples))));
+  }
+  return histograms;
+}
+
+std::vector<double> logSpaced(double lowest, double highest, std::size_t count)
+{
+  std::vector<double> pressures(count);
+  for (std::size_t i = 0; i < count; ++i)
+    pressures[i] = lowest * std::pow(highest / lowest, static_cast<double>(i) / static_cast<double>(count - 1uz));
+  pressures.back() = highest;
+  return pressures;
+}
+}  // namespace
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, half_of_the_rungs_go_to_where_they_determine_the_bet_area)
+{
+  constexpr double p0 = 101325.0;
+  const auto logProbability = microporousLogProbability();
+  const auto pressures = logSpaced(1.0, p0, 24);
+  const auto placement =
+      placePressuresForBETArea(pressures, loadingHistograms(logProbability, pressures, p0, 1000000uz), p0, 0.02);
+  ASSERT_TRUE(placement);
+  ASSERT_EQ(placement->pressures.size(), pressures.size());
+  EXPECT_EQ(placement->pressures.front(), pressures.front());
+  EXPECT_EQ(placement->pressures.back(), pressures.back());
+  EXPECT_TRUE(std::ranges::adjacent_find(placement->pressures, std::ranges::greater_equal{}) ==
+              placement->pressures.end());
+  EXPECT_EQ(placement->overlapRungs, 12uz);
+
+  // the monolayer point from the exact isotherm
+  auto monolayer = [&](std::span<const double> logPi)
+  {
+    double largest = 0.0, loading = 0.0, position = 0.0;
+    for (double y = std::log(1.0e-3); y < std::log(0.5); y += 0.004)
+    {
+      const auto p = loadingProbability(logPi, std::exp(y));
+      double mean = 0.0;
+      for (std::size_t n = 0; n < p.size(); ++n) mean += p[n] * static_cast<double>(n);
+      const double free = 1.0 - std::exp(y);
+      if (mean * free * free > largest) std::tie(largest, loading, position) = std::tuple(mean * free * free, mean, y);
+    }
+    return std::pair{loading, p0 * std::exp(position)};
+  };
+  const auto [exactLoading, exactPressure] = monolayer(logProbability);
+  EXPECT_NEAR(std::log(placement->monolayerPressure / exactPressure), 0.0, 0.03);
+
+  // The overlap stays that of a connected ladder.
+  for (std::size_t i = 1; i < pressures.size(); ++i)
+  {
+    const auto a = loadingProbability(logProbability, placement->pressures[i - 1uz] / p0);
+    const auto b = loadingProbability(logProbability, placement->pressures[i] / p0);
+    double overlap = 0.0;
+    for (std::size_t n = 0; n < a.size(); ++n) overlap += std::min(a[n], b[n]);
+    EXPECT_GE(overlap, 0.02);
+  }
+
+  // The predicted gain is the real one: the scatter of the loading at the monolayer point over repeated samplings of
+  // both ladders. (Pi from the counts of every pair of neighboring loadings, by the same conditional likelihood.)
+  std::mt19937_64 generator(20261231);
+  auto scatter = [&](std::span<const double> ladder)
+  {
+    constexpr std::size_t samples = 20000, repeats = 60;
+    std::vector<std::vector<double>> cumulative;
+    for (const double pressure : ladder)
+    {
+      auto p = loadingProbability(logProbability, pressure / p0);
+      std::partial_sum(p.begin(), p.end(), p.begin());
+      cumulative.push_back(std::move(p));
+    }
+    double sum = 0.0;
+    for (std::size_t repeat = 0; repeat < repeats; ++repeat)
+    {
+      std::vector<std::vector<double>> counts(ladder.size(), std::vector<double>(logProbability.size()));
+      for (std::size_t i = 0; i < ladder.size(); ++i)
+        for (std::size_t k = 0; k < samples; ++k)
+        {
+          const double drawn = std::uniform_real_distribution<double>(0.0, cumulative[i].back())(generator);
+          const auto n = std::ranges::upper_bound(cumulative[i], drawn) - cumulative[i].begin();
+          ++counts[i][std::min(static_cast<std::size_t>(n), logProbability.size() - 1uz)];
+        }
+      std::vector<double> logPi(logProbability);  // exact where the ladder has no counts, far from the point
+      for (std::size_t n = 0; n + 1uz < logPi.size(); ++n)
+      {
+        double below = 0.0, above = 0.0;
+        for (const auto& row : counts)
+        {
+          below += row[n];
+          above += row[n + 1uz];
+        }
+        double low = logProbability[n + 1uz] - logProbability[n] - 5.0, high = low + 10.0;
+        for (int step = 0; below > 0.0 && above > 0.0 && step < 40; ++step)
+        {
+          const double middle = 0.5 * (low + high);
+          double excess = 0.0;
+          for (std::size_t i = 0; i < ladder.size(); ++i)
+            excess += counts[i][n + 1uz] -
+                      (counts[i][n] + counts[i][n + 1uz]) / (1.0 + std::exp(-middle - std::log(ladder[i] / p0)));
+          (excess > 0.0 ? low : high) = middle;
+        }
+        logPi[n + 1uz] = logPi[n] + 0.5 * (low + high);
+      }
+      const double deviation = monolayer(logPi).first - exactLoading;
+      sum += deviation * deviation / static_cast<double>(repeats);
+    }
+    return sum;
+  };
+  const double measured = scatter(pressures) / scatter(placement->pressures);
+  EXPECT_GT(placement->varianceRatio, 2.0);
+  // (a ratio of two variances from 60 samples each: a standard error of 26 %)
+  EXPECT_NEAR(std::log(measured / placement->varianceRatio), 0.0, 0.8);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_bridges_loadings_that_were_not_visited)
+{
+  constexpr double p0 = 101325.0;
+  const auto logProbability = microporousLogProbability();
+  const auto pressures = logSpaced(1.0, p0, 24);
+  auto histograms = loadingHistograms(logProbability, pressures, p0, 1000000uz);
+  const auto complete = placePressuresForBETArea(pressures, histograms, p0, 0.02);
+  for (auto& histogram : histograms) histogram[15] = histogram[16] = histogram[23] = 0;
+  const auto bridged = placePressuresForBETArea(pressures, histograms, p0, 0.02);
+  ASSERT_TRUE(complete && bridged);
+  EXPECT_NEAR(bridged->monolayerPressure, complete->monolayerPressure, 1.0e-3 * complete->monolayerPressure);
+  EXPECT_NEAR(bridged->varianceRatio, complete->varianceRatio, 0.1 * complete->varianceRatio);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_keeps_a_ladder_that_it_can_not_improve)
+{
+  constexpr double p0 = 101325.0;
+  const auto logProbability = microporousLogProbability();
+  auto place = [&](const std::vector<double>& pressures, double overlap)
+  {
+    return placePressuresForBETArea(pressures, loadingHistograms(logProbability, pressures, p0, 1000000uz), p0,
+                                    overlap);
+  };
+  // no monolayer point inside the ladder: n(1 - x)^2 still rises at its top
+  EXPECT_FALSE(place(logSpaced(1.0, 500.0, 16), 0.02));
+  // the overlap needs all rungs
+  EXPECT_FALSE(place(logSpaced(1.0, p0, 24), 0.9));
+  // nothing measured
+  const auto pressures = logSpaced(1.0, p0, 24);
+  EXPECT_FALSE(placePressuresForBETArea(pressures, std::vector<std::vector<std::size_t>>(24), p0, 0.02));
+  EXPECT_FALSE(placePressuresForBETArea(pressures, {}, p0, 0.02));
+  // a second placement has next to nothing to gain
+  const auto placed = place(pressures, 0.02);
+  ASSERT_TRUE(placed);
+  const auto again = place(placed->pressures, 0.02);
+  if (again) EXPECT_LT(again->varianceRatio, 1.1);
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, preisotherm_keeps_langmuir_when_probes_match)
 {
   const double nSat = 23.0;
@@ -1064,6 +1257,188 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, warmup_exchange_rates_refine_only_automatic_ladd
     EXPECT_EQ(simulation.systems[i].components[0].fugacityCoefficient, 1.0);
     EXPECT_EQ(simulation.swapAttemptsPerPressurePair[i - 1], 0uz);
   }
+}
+
+// Once equilibration has converged, the ladder is placed for the BET area, once, from the loadings since the last
+// drift; the equilibration then starts its checks again. The loadings are part of the checkpoint.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_ladder_is_placed_for_the_bet_area_without_waiting_for_stationary_loadings)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  constexpr double p0 = 101325.0;
+  const auto logProbability = microporousLogProbability();
+  const auto initial = logSpaced(1.0, p0, 24);
+  auto make = [&]
+  {
+    auto system = makeIdealParticleSystem();
+    system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+    system.components[0].swappable = true;
+    system.components[0].fugacityCoefficientGiven = true;
+    system.components[0].saturationPressure = p0;
+    system.tmmc.maxMacrostate = logProbability.size() - 1uz;
+    ReweightedHistogramParameters parameters;
+    parameters.numberOfEquilibrationCycles = 100000;
+    parameters.automaticEquilibration = true;
+    parameters.rescaleWangLandauEvery = 5000;
+    return ReweightedHistogram(std::move(system), {300.0}, initial, parameters);
+  };
+  ReweightedHistogram simulation = make();
+  simulation.setup();
+  simulation.autoExternalPressures = true;
+  simulation.computeBET = true;
+  auto observe = [&](ReweightedHistogram& run, std::size_t cycle, std::size_t stationary)
+  {
+    run.ladderHistograms = loadingHistograms(logProbability, run.pressures, p0, 100000uz);
+    run.stationaryChecks = stationary;
+    run.refinePressureLadder(cycle);
+  };
+  auto stored = [](const ReweightedHistogram& run)
+  {
+    std::size_t sum = 0;
+    for (const auto& row : run.outputJson.at("output").at("equilibration").at("loadingHistograms"))
+      for (const auto& count : row) sum += count.get<std::size_t>();
+    return static_cast<double>(sum) / static_cast<double>(run.numberOfPressures);
+  };
+  observe(simulation, 5000uz, 1uz);
+  observe(simulation, 10000uz, 0uz);  // a drift: what was measured before it does not count
+  EXPECT_NEAR(stored(simulation), 1.0e5, 100.0);
+  observe(simulation, 15000uz, 1uz);
+  observe(simulation, 20000uz, 0uz);
+  EXPECT_NEAR(stored(simulation), 1.0e5, 100.0);
+  EXPECT_FALSE(simulation.equilibrationHasConverged());
+  EXPECT_EQ(simulation.pressures, initial);
+
+  // not with biases that are not ready, a gap in the ladder, or a top replica that is filling
+  auto& last = simulation.outputJson["output"]["equilibration"]["lastOverlap"];
+  simulation.lambdaMatrices.emplace_back(simulation.systems[0].components[0].lambdaGC.numberOfSamplePoints);
+  ASSERT_FALSE(simulation.lambdaMatrices[0].ready());
+  EXPECT_FALSE(simulation.placeLadderForBETArea(20000uz));
+  simulation.lambdaMatrices.clear();
+  for (const auto& [key, bad] : {std::pair{"connected", false}, std::pair{"filling", true}})
+  {
+    last[key] = bad;
+    EXPECT_FALSE(simulation.placeLadderForBETArea(20000uz)) << key;
+    last[key] = !bad;
+  }
+
+  EXPECT_FALSE(simulation.placeLadderForBETArea(90000uz));  // no room for the checks that have to follow
+  simulation.wham.adaptiveLadder = false;
+  EXPECT_FALSE(simulation.placeLadderForBETArea(20000uz));
+  simulation.wham.adaptiveLadder = true;
+  EXPECT_EQ(simulation.pressures, initial);
+
+  ReweightedHistogram restored = make();
+  {
+    std::ofstream stream("state.bin", std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << simulation;
+  }
+  {
+    std::ifstream stream("state.bin", std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+
+  simulation.previousLoadingMeans.assign(24, 10.0);
+  ASSERT_TRUE(simulation.placeLadderForBETArea(20000uz));
+  EXPECT_EQ(simulation.pressures.front(), initial.front());
+  EXPECT_EQ(simulation.pressures.back(), initial.back());
+  EXPECT_NE(simulation.pressures, initial);
+  for (std::size_t i = 0; i < initial.size(); ++i)
+    EXPECT_EQ(simulation.systems[i].input_pressure, simulation.pressures[i]);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  EXPECT_TRUE(simulation.previousLoadingMeans.empty());
+  EXPECT_FALSE(simulation.equilibrationHasConverged());
+  EXPECT_FALSE(simulation.outputJson.at("output").at("equilibration").contains("loadingHistograms"));
+  const auto& history = simulation.outputJson.at("initialization").at("ladderRefinements");
+  ASSERT_EQ(history.size(), 1uz);
+  EXPECT_GT(history.back().at("betPlacement").at("varianceRatio").get<double>(), 2.0);
+  EXPECT_EQ(history.back().at("newPressures"), simulation.pressures);
+
+  // the placed ladder stays, before the loadings are stationary and after it
+  const auto placed = simulation.pressures;
+  for (const std::size_t stationary : {0uz, 2uz})
+  {
+    observe(simulation, 25000uz + 5000uz * stationary, stationary);
+    EXPECT_FALSE(simulation.placeLadderForBETArea(25000uz + 5000uz * stationary));
+    EXPECT_EQ(simulation.pressures, placed);
+  }
+
+  // a ladder that was placed in the wrong spot, with more to gain than it had promised, moves when it has converged
+  simulation.outputJson["initialization"]["ladderRefinements"].back()["betPlacement"]["varianceRatio"] = 1.5;
+  simulation.pressures = initial;
+  observe(simulation, 40000uz, 0uz);
+  EXPECT_FALSE(simulation.placeLadderForBETArea(40000uz));
+  observe(simulation, 45000uz, 2uz);
+  EXPECT_TRUE(simulation.placeLadderForBETArea(45000uz));
+  EXPECT_EQ(simulation.pressures, placed);
+
+  ASSERT_TRUE(restored.placeLadderForBETArea(20000uz));
+  EXPECT_EQ(restored.pressures, placed);
+}
+
+// The top replica goes on to a higher loading after the ladder was placed for the BET area, and the pair below it
+// loses its overlap. One rung goes from the dense part of the ladder to the gap and the others stay; equal overlap for
+// all of them would undo the placement.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_gap_in_the_ladder_placed_for_the_bet_area_does_not_undo_the_placement)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  constexpr double p0 = 101325.0;
+  const auto logProbability = microporousLogProbability();
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  system.components[0].saturationPressure = p0;
+  system.tmmc.maxMacrostate = logProbability.size() + 20uz;
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfEquilibrationCycles = 100000;
+  parameters.automaticEquilibration = true;
+  parameters.rescaleWangLandauEvery = 5000;
+  ReweightedHistogram simulation(std::move(system), {300.0}, logSpaced(1.0, p0, 24), parameters);
+  simulation.setup();
+  simulation.autoExternalPressures = true;
+  simulation.computeBET = true;
+
+  simulation.ladderHistograms = loadingHistograms(logProbability, simulation.pressures, p0, 100000uz);
+  simulation.refinePressureLadder(5000uz);
+  ASSERT_TRUE(simulation.placeLadderForBETArea(5000uz));
+  const auto& history = simulation.outputJson.at("initialization").at("ladderRefinements");
+  const auto first = history.back().at("betPlacement");
+  const double monolayer = first.at("monolayerPressure").get<double>();
+  auto nearMonolayer = [&]
+  {
+    return std::ranges::count_if(simulation.pressures,
+                                 [&](double p) { return p > monolayer / 2.0 && p < 2.0 * monolayer; });
+  };
+  const auto rungs = nearMonolayer();
+  ASSERT_GE(rungs, 6);
+
+  auto histograms = loadingHistograms(logProbability, simulation.pressures, p0, 100000uz);
+  histograms.back().insert(histograms.back().begin(), 12uz, 0uz);
+  for (const std::size_t cycle : {20000uz, 25000uz})
+  {
+    // (the first interval after the jump counts as filling)
+    ASSERT_EQ(history.size(), 1uz);
+    simulation.ladderHistograms = histograms;
+    for (auto& attempts : simulation.swapAttemptsPerPressurePair) attempts += 250uz;
+    simulation.refinePressureLadder(cycle);
+  }
+
+  ASSERT_EQ(history.size(), 2uz);
+  ASSERT_TRUE(history.back().contains("betPlacement")) << history.back().dump();
+  const auto second = history.back().at("betPlacement");
+  EXPECT_EQ(second.at("overlapRungs").get<std::size_t>(), first.at("overlapRungs").get<std::size_t>() + 1uz);
+  EXPECT_EQ(second.at("monolayerPressure"), first.at("monolayerPressure"));
+  EXPECT_GE(nearMonolayer(), rungs - 1);
+  const auto before = history.back().at("pressures").get<std::vector<double>>();
+  EXPECT_NEAR(simulation.pressures[22], std::sqrt(before[22] * p0), 1.0e-9 * p0);
+  EXPECT_TRUE(std::ranges::is_sorted(simulation.pressures));
+  std::size_t kept = 0;
+  for (const double p : before) kept += static_cast<std::size_t>(std::ranges::contains(simulation.pressures, p));
+  EXPECT_EQ(kept, 23uz);
+  EXPECT_FALSE(simulation.placeLadderForBETArea(30000uz));
 }
 
 // A ladder has one direction, visited at every sweep: the two sets of disjoint pairs take turns from sweep to sweep.

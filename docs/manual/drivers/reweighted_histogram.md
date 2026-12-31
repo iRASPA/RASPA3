@@ -166,6 +166,58 @@ discard transition counts and stability checks from the old pressure.
 With Wang–Landau they clear their histogram and resume adaptation with a
 step of at least eight times the convergence threshold.
 
+### Placement for the BET area
+
+A ladder of equal overlap spends its pressures where the loading changes.
+The BET area depends on the loading at the monolayer point, the maximum of
+\f$n(1-x)^2\f$ with \f$x=P/P_0\f$. In a microporous material the
+micropores are full there and the loading hardly changes, so that such a
+ladder has only a few pressures near this point. With `"ComputeBET"`, WHAM therefore places
+the ladder once more during automatic equilibration, as soon as the \f$\lambda\f$ biases are
+ready, neighboring pressures overlap and the replica at the highest pressure has filled. It does not
+wait for stationary loadings, because those of the old ladder can take longer than everything after
+the placement.
+
+The loadings measured since the last drift give \f$\ln\Pi(N)\f$. For every
+pair of neighboring loadings, the counts of all replicas together determine
+the ratio of their probabilities by conditional maximum likelihood.
+Per independent sample of every replica \f$i\f$, WHAM measures
+\f$\ln\Pi\f$ with the information
+\f[
+\mathbf{I}=\sum_i\left[\mathrm{diag}(\mathbf{p}_i)-\mathbf{p}_i\mathbf{p}_i^T\right],
+\f]
+where \f$\mathbf{p}_i\f$ is the loading distribution of replica \f$i\f$.
+The loading \f$n_m\f$ at the monolayer point has the variance
+\f$\mathbf{c}^T\mathbf{I}^{-1}\mathbf{c}\f$, with
+\f$\mathbf{c}=\partial n_m/\partial\ln\Pi\f$. This gradient includes the
+shift of the monolayer point itself, which dominates when the maximum is flat.
+
+Half of the pressures keep equal overlap from the lowest to the highest
+pressure. The others are added one at a time, each where the variance of
+\f$z=\mathbf{I}^{-1}\mathbf{c}\f$ over the loading distribution is largest,
+which is where another replica lowers the variance of \f$n_m\f$ most.
+Either half has at most about twice the variance it would have with all
+pressures, whatever the material. WHAM uses more pressures for the overlap
+if neighbors would otherwise share less than 2%. It leaves the ladder
+unchanged if there is no monolayer point below the highest pressure or if
+the prediction shows no gain. The moved replicas then have to
+pass the equilibration checks.
+
+Replicas that were still filling can put an early placement in the wrong place.
+WHAM therefore repeats the calculation with the loadings of the converged
+ladder. It places the ladder again only if the predicted gain is larger than
+the gain that was predicted for the first placement.
+If two neighbors of a placed ladder lose their overlap later on, because a
+slow replica went on to another loading, one pressure moves from where the
+ladder is densest to the middle of the gap. The others stay.
+
+The entry `betPlacement` in `initialization.ladderRefinements` gives the
+monolayer pressure, the number of pressures kept for the overlap, and the
+predicted factor by which the variance decreases. The prediction counts
+independent samples and leaves out the differences in correlation time.
+
+### Records
+
 Explicit grids and all production pressures stay fixed.
 `initialization.ladderRefinements` records each adjustment.
 `wham/isotherm_ladder.reweighted_histogram.txt` describes the initial fit.
@@ -283,6 +335,10 @@ Both targets must be finite fractions strictly between zero and one.
   reads the area of the pooled isotherm at its monolayer point (see below)
   and finds that point again in all leave-one-block-out isotherms. All of
   them must give positive areas.
+  The error that is compared with the target comes from all checks so far: every check estimates the
+  variance of the area times the length of the production, and the mean of these, weighted with the length
+  at each check, gives the error at the present length. A single check has five blocks, and its error is
+  often low by chance.
   A plateau reading cannot satisfy this target. The framework and probe
   properties are required. The first sampled temperature defines the
   saturation pressure and must be included in the reweighting grid.
@@ -293,8 +349,9 @@ the absolute change in area divided by the previous area must also meet the
 BET target. A precise fit after a larger shift starts a new pair of checks.
 The monolayer point and the reported window may move between checks. `output.productionChecks` records
 `maxRelativeLoadingError`, `betArea` and `betAreaError` (m²/g),
-`betRelativeAreaError`, `betRelativeChange`, `betWindow` and the pass counts
-when available. If any requested temperature fails the sampling checks,
+`betRelativeAreaError` (of this check alone), `betPooledRelativeAreaError` (of all checks, the one that is
+compared with the target), `betErrorEstimates` (the number of checks in it), `betRelativeChange`, `betWindow`
+and the pass counts when available. If any requested temperature fails the sampling checks,
 `complete` is false and the entry omits loading and BET estimates.
 If automatic equilibration failed, a complete check can still report
 estimates, but each enabled target reports convergence as false.

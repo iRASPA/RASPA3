@@ -807,6 +807,10 @@ void recordLoading(std::vector<std::size_t>& histogram, const System& system)
   ++histogram[n];
 }
 
+constexpr std::size_t maximumLadderMoves = 8;
+// Below this overlap of the loadings of two neighbors, the distance between their means counts as well.
+constexpr double separationWeightingThreshold = 0.02;
+
 // Before Wang-Landau sampling starts, intermediate CFCMC replicas can still
 // be filling even if the top replica has reached the scout loading.
 bool deferInitialLadderAdjustment(const ReweightedHistogram& simulation)
@@ -883,7 +887,6 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
 
   constexpr std::size_t minimumAttempts = 32;
   constexpr double minimumOverlap = 0.005;
-  constexpr double separationWeightingThreshold = 0.02;
   std::vector<LadderLoading> loading;
   loading.reserve(ladderHistograms.size());
   nlohmann::json report = {{"cycle", cycle}, {"pressures", pressures}, {"attempts", attempts}, {"accepted", accepted}};
@@ -953,6 +956,22 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   }
   report["connected"] = connected;
   report["filling"] = filling;
+  if (cycle && adaptive && computeBET)
+  {
+    // The loadings since the last sign of a drift, for 'placeLadderForBETArea' (kept with the checkpoint).
+    auto& stored = equilibration["loadingHistograms"];
+    auto pooled = ladderHistograms;
+    if (stationaryChecks && !stored.is_null())
+    {
+      const auto previous = stored.get<std::vector<std::vector<std::size_t>>>();
+      for (std::size_t i = 0; i < std::min(pooled.size(), previous.size()); ++i)
+      {
+        pooled[i].resize(std::max(pooled[i].size(), previous[i].size()));
+        for (std::size_t n = 0; n < previous[i].size(); ++n) pooled[i][n] += previous[i][n];
+      }
+    }
+    stored = pooled;
+  }
   for (auto& histogram : ladderHistograms) histogram.clear();
   if (cycle)
   {
@@ -964,7 +983,7 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
     }
     if (!adaptive || !sampled || connected) return;
     const auto interval = loadingInterval(rescaleWangLandauEvery);
-    if (history.size() >= 8uz || cycle + 3 * interval > numberOfEquilibrationCycles ||
+    if (history.size() >= maximumLadderMoves || cycle + 3 * interval > numberOfEquilibrationCycles ||
         (!history.empty() && cycle < history.back().at("cycle").get<std::size_t>() + 2 * interval))
       return;
   }
@@ -983,9 +1002,9 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
     std::print(stream, "Pressure ladder refinement deferred at cycle {} while the top replica fills.\n", cycle);
     return;
   }
+  if (repairBETPlacement(report, cycle)) return;
   auto next = placePressureLadder(pressures, distance);
   if (next == pressures) return;
-  report["newPressures"] = next;
   if (!cycle)
   {
     auto sweeps = swapSweeps;
@@ -993,7 +1012,15 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
       sweeps -= initialization.at("ladderWarmup").at("sweeps").get<std::size_t>();
     report["sweeps"] = sweeps;
   }
-  history.push_back(report);
+  movePressureLadder(std::move(next), std::move(report), cycle);
+}
+
+void ReweightedHistogram::movePressureLadder(std::vector<double> next, nlohmann::json report, std::size_t cycle)
+{
+  auto& initialization = outputJson["initialization"];
+  auto& equilibration = outputJson["output"]["equilibration"];
+  report["newPressures"] = next;
+  initialization["ladderRefinements"].push_back(report);
   if (!initialization.contains("ladderRefinement"))
   {
     initialization["ladderRefinement"] = report;
@@ -1028,6 +1055,7 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   previousLoadingVariances.clear();
   for (auto& sums : loadingBatchSums) std::ranges::fill(sums, 0.0);
   equilibration["loadingBatchCycles"] = loadingInterval(rescaleWangLandauEvery);
+  equilibration.erase("loadingHistograms");
   stationaryChecks = 0;
   equilibration["stationaryChecks"] = 0;
   lastPairAttempts.clear();
@@ -1035,6 +1063,120 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   swapSweeps = swapAttempts = swapAccepted = 0;
   std::ranges::fill(swapAttemptsPerPressurePair, 0uz);
   std::ranges::fill(swapAcceptedPerPressurePair, 0uz);
+}
+
+bool ReweightedHistogram::placeLadderForBETArea(std::size_t cycle)
+{
+  if (!computeBET || !wham.adaptiveLadder || !autoExternalPressures || numberOfTemperatures != 1uz) return false;
+  auto& equilibration = outputJson["output"]["equilibration"];
+  const auto& history = outputJson["initialization"]["ladderRefinements"];
+  if (!equilibration.contains("loadingHistograms") || history.size() >= maximumLadderMoves) return false;
+
+  // The placement does not wait for stationary loadings: a run of SAF still waited for those of the ladder that was to
+  // be replaced after 115,000 cycles, where one interval of 5,000 is enough for the placement. The biases have to be
+  // ready, the ladder connected and the top replica filled.
+  if (!lambdaBiasesAreReady()) return false;
+  const auto& last = equilibration.at("lastOverlap");
+  if (!last.at("connected").get<bool>() || last.at("filling").get<bool>()) return false;
+
+  // An early placement can be a wrong one, where replicas in between were still filling. The loadings of the converged
+  // ladder tell: it is placed again if there is more to gain than it was to have gained itself.
+  const bool converged = equilibrationHasConverged();
+  const bool placed = !history.empty() && history.back().contains("betPlacement");
+  if (placed && !converged) return false;
+  const double promised = placed ? history.back().at("betPlacement").at("varianceRatio").get<double>() : 1.0;
+  // The moved replicas need a first loading batch and two that agree with it.
+  if (cycle + 3uz * loadingInterval(rescaleWangLandauEvery) > numberOfEquilibrationCycles) return false;
+
+  const auto saturationPressure = systems.front().components[systems.front().tmmcComponent()].saturationPressure;
+  if (!saturationPressure) return false;
+  const auto histograms = equilibration.at("loadingHistograms").get<std::vector<std::vector<std::size_t>>>();
+  const auto placement =
+      placePressuresForBETArea(pressures, histograms, *saturationPressure, separationWeightingThreshold);
+  if (!placement || placement->varianceRatio <= promised)
+  {
+    if (converged)
+      std::print(stream, "Equilibration cycle {}: the pressure ladder stays, no better placement for the BET area.\n",
+                 cycle);
+    return false;
+  }
+  std::print(stream,
+             "Equilibration cycle {}: {} of {} pressures keep the overlap, the others go to where they lower the\n"
+             "    error of the BET area (monolayer point {:.6g} Pa): its variance per cycle becomes {:.2g} times smaller.\n",
+             cycle, placement->overlapRungs, numberOfPressures, placement->monolayerPressure, placement->varianceRatio);
+  nlohmann::json report = {{"cycle", cycle}, {"pressures", pressures}};
+  report["betPlacement"] = {{"monolayerPressure", placement->monolayerPressure},
+                            {"overlapRungs", placement->overlapRungs},
+                            {"varianceRatio", placement->varianceRatio}};
+  movePressureLadder(placement->pressures, std::move(report), cycle);
+  return true;
+}
+
+// A ladder that was placed for the BET area can get a gap afterwards, where a replica went on to another loading: the
+// highest pressure of MRT stayed at 160 molecules for 35,000 cycles and then went to 166. Equal overlap for all rungs
+// would undo the placement, and the next placement open the gap again. A new placement with more rungs for the overlap
+// closes it, but moves all of them, after which every replica has to equilibrate again. One rung is enough: the one
+// that is missed least, where its two neighbors share most of their loadings, goes to the middle of the gap.
+bool ReweightedHistogram::repairBETPlacement(const nlohmann::json& overlaps, std::size_t cycle)
+{
+  const auto& equilibration = outputJson["output"]["equilibration"];
+  const auto& history = outputJson["initialization"]["ladderRefinements"];
+  if (!cycle || history.empty() || !history.back().contains("betPlacement") ||
+      !equilibration.contains("loadingHistograms") || !overlaps.contains("pairs"))
+    return false;
+  const auto histograms = equilibration.at("loadingHistograms").get<std::vector<std::vector<std::size_t>>>();
+  if (histograms.size() != numberOfPressures) return false;
+
+  std::vector<double> next = pressures;
+  std::vector<bool> movable(numberOfPressures, true);
+  movable.front() = movable.back() = false;
+  std::vector<std::size_t> gaps;
+  for (const auto& pair : overlaps.at("pairs"))
+    if (pair.at("weak").get<bool>())
+    {
+      const auto i = pair.at("pair").get<std::size_t>();
+      gaps.push_back(i);
+      movable[i] = movable[i + 1uz] = false;
+    }
+  auto shared = [&](std::size_t a, std::size_t b)
+  {
+    const double first = std::accumulate(histograms[a].begin(), histograms[a].end(), 0.0);
+    const double second = std::accumulate(histograms[b].begin(), histograms[b].end(), 0.0);
+    double sum = 0.0;
+    for (std::size_t n = 0; n < std::min(histograms[a].size(), histograms[b].size()); ++n)
+      sum += std::min(static_cast<double>(histograms[a][n]) / first, static_cast<double>(histograms[b][n]) / second);
+    return sum;
+  };
+  std::size_t moved = 0;
+  for (const std::size_t gap : gaps)
+  {
+    std::optional<std::size_t> spare;
+    double most = separationWeightingThreshold;
+    for (std::size_t i = 1; i + 1uz < numberOfPressures; ++i)
+    {
+      if (!movable[i]) continue;
+      if (const double overlap = shared(i - 1uz, i + 1uz); overlap > most)
+      {
+        most = overlap;
+        spare = i;
+      }
+    }
+    if (!spare) break;
+    next[*spare] = std::sqrt(pressures[gap] * pressures[gap + 1uz]);
+    // (its neighbors are next to one another now: they stay)
+    movable[*spare] = movable[*spare - 1uz] = movable[*spare + 1uz] = false;
+    ++moved;
+  }
+  if (!moved) return false;
+  std::ranges::sort(next);
+  std::print(stream,
+             "Equilibration cycle {}: {} of the pressures placed for the BET area moved to a gap in the ladder.\n", cycle,
+             moved);
+  nlohmann::json report = {{"cycle", cycle}, {"pressures", pressures}};
+  report["betPlacement"] = history.back().at("betPlacement");
+  report["betPlacement"]["overlapRungs"] = report["betPlacement"].at("overlapRungs").get<std::size_t>() + moved;
+  movePressureLadder(std::move(next), std::move(report), cycle);
+  return true;
 }
 
 // Compare successive disjoint loading batches. Subblock means account for
@@ -1097,7 +1239,11 @@ void ReweightedHistogram::checkLoadingStationarity()
 
 bool ReweightedHistogram::equilibrationHasConverged() const
 {
-  if (automaticEquilibration && stationaryChecks < 2uz) return false;
+  return (!automaticEquilibration || stationaryChecks >= 2uz) && lambdaBiasesAreReady();
+}
+
+bool ReweightedHistogram::lambdaBiasesAreReady() const
+{
   if (!std::ranges::all_of(lambdaMatrices, &WHAMLambdaMatrix::ready)) return false;
   return std::ranges::all_of(systems, [](const System& system)
                              { return system.largestLambdaWangLandauFactor().value_or(0.0) <= lambdaWangLandauTarget; });
@@ -1113,6 +1259,7 @@ void ReweightedHistogram::writeAutomaticEquilibration()
     largest = std::max(largest, factor);
     if (factor > lambdaWangLandauTarget) ++unconverged;
   }
+  outputJson["output"]["equilibration"].erase("loadingHistograms");
   outputJson["output"]["equilibration"]["converged"] = equilibrationHasConverged();
   outputJson["output"]["equilibration"]["cycles"] = numberOfEquilibrationCycles;
   if (!lambdaMatrices.empty())
@@ -1463,6 +1610,12 @@ void ReweightedHistogram::performReplicaCycle(std::size_t replicaId, SimulationS
   // must do as many moves as a full one so cycle-based sampling and swaps compare equal work
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; ++j)
   {
+    if (swapModel)
+    {
+      swapModel(system, rng);
+      if (stage == SimulationStage::Production) ++stepsPerReplica[replicaId];
+      continue;
+    }
     std::size_t selectedComponent = system.randomComponent(rng);
     MC_Moves::LambdaTrial trial;
     const bool train = selectedComponent == tracked;
@@ -1814,7 +1967,9 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                      lambdaMatrices.size(), stationaryChecks);
         // The last lambda matrix can qualify between loading batches.
         // The overlap check above invalidates the streak on a gap or ladder move.
-        if (equilibrationHasConverged())
+        if (placeLadderForBETArea(completedCycles))
+          batchCycles = interval;
+        else if (equilibrationHasConverged())
         {
           numberOfEquilibrationCycles = completedCycles;
           stageEnded = true;
@@ -2339,7 +2494,30 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
       output["terminationReason"] = "NoValidBETWindow";
     }
     check["betValid"] = valid;
-    const bool areaPass = eligible && valid && check.at("betRelativeAreaError").get<double>() <= *betTarget;
+    // The error of a single check comes from five blocks and scatters by a third itself, and a run that stops where it
+    // is low stops at the checks that underestimate it. The variance of the area goes down as one over the length of
+    // the production, so that every check so far measures the same product of the two: its mean over the checks gives
+    // the error at the present length. Each check counts by its length: the monolayer point jumps between the blocks
+    // of a short run, and the first check, with several times the error that is left later on, would keep the mean up.
+    double errorEstimate = 0.0;
+    if (valid)
+    {
+      double varianceTimesCycles = 0.0, weights = 0.0;
+      std::size_t estimates = 0;
+      for (const auto& entry : history)
+      {
+        if (!entry.contains("betRelativeAreaError") || entry.value("betStatus", "") != "Valid") continue;
+        const double relative = entry.at("betRelativeAreaError").get<double>();
+        const double length = entry.at("cycles").get<double>();
+        varianceTimesCycles += length * relative * relative * length;
+        weights += length;
+        ++estimates;
+      }
+      errorEstimate = std::sqrt(varianceTimesCycles / weights / static_cast<double>(cycles));
+      check["betPooledRelativeAreaError"] = errorEstimate;
+      check["betErrorEstimates"] = estimates;
+    }
+    const bool areaPass = eligible && valid && errorEstimate <= *betTarget;
     precise &= areaPass;
     confirms = confirms && valid && prior->value("betValid", false) && prior->value("betStatus", "") == "Valid";
     if (confirms)
@@ -2362,6 +2540,13 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   if (check.contains("betStatus"))
     std::print(stream, "    BET status  {} ({} consecutive stable checks without a valid window)\n",
                check.at("betStatus").get<std::string>(), check.at("invalidBETChecks").get<std::size_t>());
+  if (check.contains("betPooledRelativeAreaError"))
+    std::print(stream,
+               "    BET area    {:.2f} m²/g, error {:.2f} % by this check and {:.2f} % by all {} checks, "
+               "target {:.2f} %\n",
+               check.at("betArea").get<double>(), 100.0 * check.at("betRelativeAreaError").get<double>(),
+               100.0 * check.at("betPooledRelativeAreaError").get<double>(),
+               check.at("betErrorEstimates").get<std::size_t>(), 100.0 * *betTarget);
   if (check.contains("disconnectedPairs"))
     for (const auto& pair : check.at("disconnectedPairs"))
     {

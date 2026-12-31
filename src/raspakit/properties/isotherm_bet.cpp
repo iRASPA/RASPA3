@@ -1810,6 +1810,296 @@ std::vector<double> placePressuresByPreIsothermFisher(double lowestPressure, dou
   return placed;
 }
 
+namespace
+{
+// The probability distribution of the loading as a function of the pressure, ln Pi(N; P) = ln Pi(N; P0) + N ln(P / P0).
+struct LoadingDistribution
+{
+  std::vector<double> loadings;        // the loadings that were visited, in increasing order
+  std::vector<double> logProbability;  // ln Pi(N; P0)
+
+  std::vector<double> at(double logPressure) const
+  {
+    std::vector<double> p(loadings.size());
+    for (std::size_t k = 0; k < p.size(); ++k) p[k] = logProbability[k] + loadings[k] * logPressure;
+    const double maximum = std::ranges::max(p);
+    double sum = 0.0;
+    for (double& value : p) sum += value = std::exp(value - maximum);
+    for (double& value : p) value /= sum;
+    return p;
+  }
+
+  std::pair<double, double> meanAndVariance(std::span<const double> p, std::span<const double> values) const
+  {
+    double mean = 0.0, variance = 0.0;
+    for (std::size_t k = 0; k < p.size(); ++k) mean += p[k] * values[k];
+    for (std::size_t k = 0; k < p.size(); ++k) variance += p[k] * (values[k] - mean) * (values[k] - mean);
+    return {mean, variance};
+  }
+};
+
+// The ratio of the probabilities of two loadings a < b follows from the counts of all state points together: given
+// that state point i is at one of the two, it is at b with the probability R x_i / (1 + R x_i), x_i = (P_i / P0)^(b-a).
+// The root of the likelihood in ln R is bracketed and unique. Loadings that were never visited are left out; the
+// ratio across them is that of the visited loadings on both sides.
+LoadingDistribution measuredLoadingDistribution(std::span<const double> logPressures,
+                                                std::span<const std::vector<std::size_t>> histograms)
+{
+  std::size_t size = 0;
+  for (const auto& histogram : histograms) size = std::max(size, histogram.size());
+  auto count = [&](std::size_t i, std::size_t n)
+  { return n < histograms[i].size() ? static_cast<double>(histograms[i][n]) : 0.0; };
+
+  LoadingDistribution distribution;
+  std::size_t previous = 0;
+  for (std::size_t n = 0; n < size; ++n)
+  {
+    double total = 0.0;
+    for (std::size_t i = 0; i < histograms.size(); ++i) total += count(i, n);
+    if (!(total > 0.0)) continue;
+    double logRatio = 0.0;
+    if (!distribution.loadings.empty())
+    {
+      const double step = static_cast<double>(n - previous);
+      const auto [lowest, highest] = std::ranges::minmax(logPressures);
+      // (at the ends every state point is at one side with a probability of 1 - e^-60)
+      double low = -step * highest - 60.0, high = -step * lowest + 60.0;
+      while (high - low > 1.0e-6)
+      {
+        const double middle = 0.5 * (low + high);
+        double excess = 0.0;
+        for (std::size_t i = 0; i < histograms.size(); ++i)
+        {
+          // (bounded, as an overflow has no defined result with finite-math optimizations)
+          const double exponent = std::min(-middle - step * logPressures[i], 700.0);
+          excess += count(i, n) - (count(i, previous) + count(i, n)) / (1.0 + std::exp(exponent));
+        }
+        (excess > 0.0 ? low : high) = middle;
+      }
+      logRatio = distribution.logProbability.back() + 0.5 * (low + high);
+    }
+    distribution.loadings.push_back(static_cast<double>(n));
+    distribution.logProbability.push_back(logRatio);
+    previous = n;
+  }
+  return distribution;
+}
+
+// Gaussian elimination with partial pivoting; the matrix is stored by rows and overwritten.
+std::vector<double> solveLinearSystem(std::vector<double> matrix, std::vector<double> rhs)
+{
+  const std::size_t n = rhs.size();
+  for (std::size_t column = 0; column < n; ++column)
+  {
+    std::size_t pivot = column;
+    for (std::size_t row = column + 1; row < n; ++row)
+      if (std::abs(matrix[row * n + column]) > std::abs(matrix[pivot * n + column])) pivot = row;
+    if (pivot != column)
+    {
+      std::swap_ranges(matrix.begin() + static_cast<std::ptrdiff_t>(pivot * n),
+                       matrix.begin() + static_cast<std::ptrdiff_t>((pivot + 1) * n),
+                       matrix.begin() + static_cast<std::ptrdiff_t>(column * n));
+      std::swap(rhs[pivot], rhs[column]);
+    }
+    for (std::size_t row = column + 1; row < n; ++row)
+    {
+      const double factor = matrix[row * n + column] / matrix[column * n + column];
+      for (std::size_t k = column; k < n; ++k) matrix[row * n + k] -= factor * matrix[column * n + k];
+      rhs[row] -= factor * rhs[column];
+    }
+  }
+  for (std::size_t row = n; row-- > 0;)
+  {
+    for (std::size_t k = row + 1; k < n; ++k) rhs[row] -= matrix[row * n + k] * rhs[k];
+    rhs[row] /= matrix[row * n + row];
+  }
+  return rhs;
+}
+
+// WHAM measures ln Pi with the information I = sum_i (diag(p_i) - p_i p_i^T) per sample of every state point. For a
+// property with the gradient c, z = I^-1 c gives its variance c.z, and an extra state point j lowers it in
+// proportion to the variance of z(N) under p_j. (I has rank loadings - 1: a constant in ln Pi is free, as the elements
+// of c add up to zero.) The Woodbury identity reduces the solution to one equation per state point.
+std::vector<double> informationSolve(const std::vector<std::vector<double>>& states, std::span<const double> gradient)
+{
+  const std::size_t m = states.size();
+  const std::size_t size = gradient.size();
+  std::vector<double> diagonal(size);
+  for (const auto& p : states)
+    for (std::size_t k = 0; k < size; ++k) diagonal[k] += p[k];
+  // (loadings that no state point visits: the probabilities underflow)
+  auto divided = [&](double value, std::size_t k) { return diagonal[k] > 0.0 ? value / diagonal[k] : 0.0; };
+
+  std::vector<double> overlap(m * m), rhs(m);
+  for (std::size_t i = 0; i < m; ++i)
+  {
+    for (std::size_t j = 0; j <= i; ++j)
+    {
+      double sum = 0.0;
+      for (std::size_t k = 0; k < size; ++k) sum += states[i][k] * divided(states[j][k], k);
+      overlap[i * m + j] = overlap[j * m + i] = sum;
+    }
+    for (std::size_t k = 0; k < size; ++k) rhs[i] += states[i][k] * divided(gradient[k], k);
+  }
+  // project out the mean over the state points: the direction of the free constant
+  auto subtractMean = [m](auto&& element)
+  {
+    double mean = 0.0;
+    for (std::size_t i = 0; i < m; ++i) mean += element(i) / static_cast<double>(m);
+    for (std::size_t i = 0; i < m; ++i) element(i) -= mean;
+  };
+  for (std::size_t j = 0; j < m; ++j) subtractMean([&](std::size_t i) -> double& { return overlap[i * m + j]; });
+  subtractMean([&](std::size_t i) -> double& { return rhs[i]; });
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t j = 0; j < m; ++j) overlap[i * m + j] = (i == j ? 1.0 : 0.0) - overlap[i * m + j];
+  const std::vector<double> weights = solveLinearSystem(std::move(overlap), std::move(rhs));
+
+  std::vector<double> z(size);
+  for (std::size_t k = 0; k < size; ++k)
+  {
+    double sum = gradient[k];
+    for (std::size_t i = 0; i < m; ++i) sum += states[i][k] * weights[i];
+    z[k] = divided(sum, k);
+  }
+  return z;
+}
+}  // namespace
+
+std::optional<BETLadderPlacement> placePressuresForBETArea(std::span<const double> pressures,
+                                                           std::span<const std::vector<std::size_t>> histograms,
+                                                           double saturationPressure, double minimumOverlap)
+{
+  const std::size_t numberOfRungs = pressures.size();
+  if (numberOfRungs < 3uz || histograms.size() != numberOfRungs) return std::nullopt;
+  std::vector<double> present(numberOfRungs);
+  for (std::size_t i = 0; i < numberOfRungs; ++i) present[i] = std::log(pressures[i] / saturationPressure);
+  const LoadingDistribution distribution = measuredLoadingDistribution(present, histograms);
+  if (distribution.loadings.size() < 3uz) return std::nullopt;
+
+  // The isotherm on a fine grid: the monolayer point, and the length of the ladder in standard deviations of the
+  // loading, d<N> / sigma = sigma d ln P. State points at equal distances have equal overlap.
+  const std::size_t gridSize = 32uz * numberOfRungs;
+  std::vector<double> grid(gridSize), length(gridSize);
+  std::size_t monolayer = 0;
+  double largest = 0.0, previousDeviation = 0.0;
+  for (std::size_t k = 0; k < gridSize; ++k)
+  {
+    grid[k] = std::lerp(present.front(), present.back(), static_cast<double>(k) / static_cast<double>(gridSize - 1uz));
+    const auto [mean, variance] = distribution.meanAndVariance(distribution.at(grid[k]), distribution.loadings);
+    const double deviation = std::sqrt(variance);
+    if (k) length[k] = length[k - 1uz] + 0.5 * (deviation + previousDeviation) * (grid[k] - grid[k - 1uz]);
+    previousDeviation = deviation;
+    const double free = std::max(0.0, 1.0 - std::exp(grid[k]));
+    if (mean * free * free > largest)
+    {
+      largest = mean * free * free;
+      monolayer = k;
+    }
+  }
+  if (monolayer == 0uz || monolayer + 1uz >= gridSize || !(length.back() > 0.0)) return std::nullopt;
+  auto equalOverlap = [&](std::size_t intervals)
+  {
+    std::vector<double> placed(intervals + 1uz);
+    const double step = length.back() / static_cast<double>(intervals);
+    for (std::size_t i = 0; i <= intervals; ++i)
+      placed[i] = interpolateMonotone(length, grid, step * static_cast<double>(i));
+    placed.front() = present.front();
+    placed.back() = present.back();
+    return placed;
+  };
+  auto distributions = [&](const std::vector<double>& ladder)
+  {
+    std::vector<std::vector<double>> states;
+    states.reserve(numberOfRungs);
+    for (const double y : ladder) states.push_back(distribution.at(y));
+    return states;
+  };
+
+  // The gradient with respect to ln Pi(N) of the loading at the monolayer point. The point is where
+  // F = d ln(n(1 - x)^2) / d ln x = var(N) / n - 2x / (1 - x) is zero: it moves by -dF / F', which changes the loading
+  // by var(N) times as much. F' vanishes for a flat maximum, and the position is then all that matters: the
+  // gradient is taken times -F', as its length has no part in the placement.
+  std::vector<double> gradient = distribution.at(grid[monolayer]);
+  {
+    const auto [mean, variance] = distribution.meanAndVariance(gradient, distribution.loadings);
+    double third = 0.0;
+    for (std::size_t k = 0; k < gradient.size(); ++k)
+      third += gradient[k] * std::pow(distribution.loadings[k] - mean, 3);
+    const double x = std::exp(grid[monolayer]);
+    const double curvature = std::max(
+        0.0, 2.0 * x / ((1.0 - x) * (1.0 - x)) + variance * variance / (mean * mean) - third / mean);
+    for (std::size_t k = 0; k < gradient.size(); ++k)
+    {
+      const double d = distribution.loadings[k] - mean;
+      gradient[k] *= curvature * d + variance * ((d * d - variance) / mean - variance * d / (mean * mean));
+    }
+  }
+
+  // Half of the rungs for the overlap: with half of what the full ladder has for one purpose, its variance is at most
+  // about twice as large, whatever the material.
+  std::size_t overlapRungs = (numberOfRungs + 1uz) / 2uz;
+  std::vector<std::vector<double>> states;
+  std::vector<double> ladder;
+  for (;; ++overlapRungs)
+  {
+    if (overlapRungs >= numberOfRungs) return std::nullopt;
+    ladder = equalOverlap(overlapRungs - 1uz);
+    states = distributions(ladder);
+    double smallest = 1.0;
+    for (std::size_t i = 1; i < states.size(); ++i)
+    {
+      double shared = 0.0;
+      for (std::size_t k = 0; k < gradient.size(); ++k) shared += std::min(states[i - 1uz][k], states[i][k]);
+      smallest = std::min(smallest, shared);
+    }
+    if (smallest >= minimumOverlap) break;
+  }
+
+  // Candidates at an eighth of the distance between the rungs of a full ladder, each used once: the added rungs
+  // spread around the best position, which is known only as well as the isotherm is at this stage.
+  std::vector<double> candidates = equalOverlap(8uz * numberOfRungs);
+  candidates.pop_back();
+  candidates.erase(candidates.begin());
+  // (one that coincides with a rung of the overlap ladder up to rounding would not give an increasing ladder)
+  std::erase_if(candidates, [&](double y)
+                { return std::ranges::any_of(ladder, [y](double rung) { return std::abs(rung - y) < 1.0e-9; }); });
+  std::vector<std::vector<double>> candidateStates = distributions(candidates);
+  auto varianceOnLadder = [&](std::span<const double> z)
+  { return std::inner_product(z.begin(), z.end(), gradient.begin(), 0.0); };
+  while (ladder.size() < numberOfRungs)
+  {
+    const std::vector<double> z = informationSolve(states, gradient);
+    std::size_t best = 0;
+    double most = -1.0;
+    for (std::size_t j = 0; j < candidates.size(); ++j)
+    {
+      const double gain = distribution.meanAndVariance(candidateStates[j], z).second;
+      if (gain > most)
+      {
+        most = gain;
+        best = j;
+      }
+    }
+    ladder.push_back(candidates[best]);
+    states.push_back(std::move(candidateStates[best]));
+    candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(best));
+    candidateStates.erase(candidateStates.begin() + static_cast<std::ptrdiff_t>(best));
+  }
+
+  BETLadderPlacement placement{.monolayerPressure = saturationPressure * std::exp(grid[monolayer]),
+                               .overlapRungs = overlapRungs};
+  placement.varianceRatio = varianceOnLadder(informationSolve(distributions(present), gradient)) /
+                            varianceOnLadder(informationSolve(states, gradient));
+  if (!(placement.varianceRatio > 1.0)) return std::nullopt;
+  std::ranges::sort(ladder);
+  for (const double y : ladder) placement.pressures.push_back(saturationPressure * std::exp(y));
+  placement.pressures.front() = pressures.front();
+  placement.pressures.back() = pressures.back();
+  if (std::ranges::adjacent_find(placement.pressures, std::ranges::greater_equal{}) != placement.pressures.end())
+    return std::nullopt;
+  return placement;
+}
+
 std::vector<double> placePressuresByLangmuirEqualOccupancy(double lowestPressure, double highestPressure,
                                                           std::size_t numberOfRungs, double henryCoefficientPerCell,
                                                           double saturationLoadingPerCell)

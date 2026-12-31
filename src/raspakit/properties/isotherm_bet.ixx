@@ -235,6 +235,31 @@ export std::vector<double> placePressuresByLangmuirEqualOccupancy(double lowestP
                                                                   double henryCoefficientPerCell,
                                                                   double saturationLoadingPerCell);
 
+/// A WHAM ladder placed for the BET area, see `placePressuresForBETArea`.
+export struct BETLadderPlacement
+{
+  std::vector<double> pressures;       ///< The new ladder [Pa], strictly increasing, with the endpoints of the old one.
+  double monolayerPressure{0.0};       ///< Where n(1 - P/P0)^2 is largest in the measured isotherm [Pa].
+  std::size_t overlapRungs{0};         ///< Rungs that keep the ladder connected; the others serve the BET area.
+  double varianceRatio{0.0};           ///< Variance of the BET area on the old ladder over that on the new one.
+};
+
+/// Place WHAM rungs where they lower the statistical error of the BET area, from the loadings measured on the
+/// present ladder.
+///
+/// A ladder of equal overlap connects the state points, but it has few rungs where the loading hardly changes with
+/// the pressure, and that is where the monolayer point of a microporous material lies. Half of the rungs keep equal
+/// overlap from the lowest to the highest pressure. Each of the others goes to where it adds most to the
+/// precision of the loading at the monolayer point (which moves with the isotherm), by the asymptotic
+/// covariance of WHAM.
+///
+/// `histograms[i][N]` counts the loading N at `pressures[i]`. Returns nothing when the isotherm has no monolayer
+/// point inside the ladder, when `minimumOverlap` between neighbors takes all rungs, and when the new ladder
+/// would not be more precise than the present one.
+export std::optional<BETLadderPlacement> placePressuresForBETArea(
+    std::span<const double> pressures, std::span<const std::vector<std::size_t>> histograms, double saturationPressure,
+    double minimumOverlap);
+
 /// The phase cut of a macrostate distribution ln P(N): the N at the deepest valley, the one that maximizes
 /// min(highest point left of it, highest point right of it) - ln P(N), with that depth; nothing when the
 /// depth is below `bimodalDepthThreshold` and the distribution is one phase.

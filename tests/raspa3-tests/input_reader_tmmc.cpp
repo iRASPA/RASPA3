@@ -3874,6 +3874,45 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, bet_only_confirms_across_restart_and_requires_st
   EXPECT_EQ(resumed.successfulChecks, 0uz);
 }
 
+// One check with a low error does not end the production where the checks before it had a larger one: the error that is
+// compared with the target is that of all checks together, each brought to the present length of the production.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_error_that_stops_a_run_is_that_of_all_checks)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = whamStoppingInput();
+  input["WHAMTargetRelativeBETAreaError"] = 0.01;
+  TemporaryInput file(input, "wham_pooled_error", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ReweightedHistogram driver(reader);
+  driver.setup();
+  whamBETSamples(driver);
+  auto& checks = driver.outputJson["output"]["productionChecks"];
+
+  // the first check on its own is compared with its own error
+  EXPECT_FALSE(driver.checkProductionPrecision(10000));
+  ASSERT_EQ(checks.back().at("betStatus"), "Valid") << checks.back().dump();
+  EXPECT_NEAR(checks.back().at("betPooledRelativeAreaError").get<double>(),
+              checks.back().at("betRelativeAreaError").get<double>(), 1.0e-12);
+
+  // the same samples have next to no error of their own at every later check
+  const double first = 0.028;
+  checks.back()["betRelativeAreaError"] = first;
+  for (std::size_t k = 2; k <= 4; ++k)
+  {
+    const bool converged = driver.checkProductionPrecision(k * 10000);
+    const auto& check = checks.back();
+    EXPECT_LT(check.at("betRelativeAreaError").get<double>(), 1.0e-3);
+    EXPECT_EQ(check.at("betErrorEstimates"), k);
+    // k estimates of variance times length with the weights 1 ... k, of which the first is not nought, at k times the
+    // length of the first
+    const double expected = first * std::sqrt(2.0 / static_cast<double>(k * k * (k + 1)));
+    EXPECT_NEAR(check.at("betPooledRelativeAreaError").get<double>(), expected, 1.0e-3 * expected);
+    EXPECT_EQ(check.at("precise"), expected <= 0.01) << k;
+    EXPECT_EQ(converged, k == 4);
+  }
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, combined_targets_require_dilute_loading_precision)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();
