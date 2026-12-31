@@ -1977,7 +1977,8 @@ reported separately at the end of the simulation.
     | `TMMCEquilibrationBiasChange` | 0.5 | Range of the latest log bias correction |
 
 -   `"TMMCLocalFugacityRefinement" : boolean`\
-    Enable local references while refining final HybridTM windows.
+    Enable local references while refining final HybridTM windows, and for
+    integer CBMC also while they explore.
     The default is `false`. Choose integer CBMC (including multi-trial)
     or a CFCMC or CB/CFCMC chain with at least two lambda bins.
     A fractional chain can also include direct single-trial CBMC swaps.

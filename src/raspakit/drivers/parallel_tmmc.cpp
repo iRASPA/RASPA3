@@ -1378,6 +1378,24 @@ bool unresolvedCeiling(const ParallelTMMC& driver)
   return last.value("maximum", 0uz) == driver.maxMacrostate &&
          last.value("relativeChange", 0.0) > missingLoadingLimit(driver);
 }
+
+// Whether nothing has checked yet that the range is long enough, since it started or was last extended. The windows of
+// a range that is much too short pass their tests as easily as those of any other range, and used to end the
+// equilibration before the check: production then found the loading at the highest pressure some percents too low.
+// What shortened a range was such a check, or two pools that agreed on the lower end.
+bool uncheckedCeiling(const ParallelTMMC& driver)
+{
+  if (!driver.hybridTM || !driver.adaptiveCeiling || closedCeiling(driver) ||
+      driver.maxMacrostate >= driver.ceilingLimit)
+    return false;
+  const nlohmann::json::json_pointer checked("/output/tmmc/missingLoading"), changes("/output/tmmc/ceilingUpdates");
+  if (driver.outputJson.contains(checked) &&
+      driver.outputJson.at(checked).value("maximum", 0uz) >= driver.maxMacrostate)
+    return false;
+  if (!driver.outputJson.contains(changes) || driver.outputJson.at(changes).empty()) return true;
+  const auto& last = driver.outputJson.at(changes).back();
+  return last.value("previous", 0uz) <= last.value("maximum", 0uz);
+}
 }  // namespace
 
 bool ParallelTMMC::equilibrationHasConverged() const
@@ -1872,6 +1890,8 @@ namespace
 {
 constexpr double reliableMass = 16.0;
 constexpr double provisionalSlopeLimit = 16.0;
+// The limit of any slope and local reference, in log units.
+constexpr double slopeLimit = 60.0;
 
 // The lambda grid of an equilibration of 'cycles' cycles is checked after one, two and four times this number of
 // cycles: three early chances to learn the grid, with at least half the stage left to equilibrate again.
@@ -3573,7 +3593,8 @@ std::vector<PooledLink> poolLinks(std::span<const System> walkers, std::size_t l
     if (m.lambdaChain() && m.lambdaAttempts.size() != m.cmatrix.size()) continue;
     const auto offset = (m.minMacrostate - lower) * bins;
     // Only the refinement pool may use local statistics. The global
-    // pool still drives exploration, subdivision and the ceiling.
+    // pool still drives subdivision, and most steps of the exploration
+    // and of the ceiling (see withRefinedDeletions).
     const bool local = refinementOnly && !m.localCMatrix.empty();
     const auto& rows = local ? m.localCMatrix : m.cmatrix;
     for (std::size_t k = 0; k + 1uz < rows.size(); ++k)
@@ -3669,11 +3690,17 @@ bool hasRefinedCounts(const ParallelTMMC& driver, std::size_t id)
                              (test.failedTests && !driver.localFugacityRefinement));
 }
 
+// What a refinement uses of the retained counts. Those of an exploration are kept with their full weight, because there
+// they steer the bias. With the reduced one an error of half a log unit per step remained, and it did not go away: a
+// loading that came out too improbable was visited less, and its counts were replaced last. In a model of full pores
+// the slopes below the top were one to two log units too steep for as long as the window was exploring.
+PooledLink refinementRecord(const RetainedLink& retained) { return capped(retained.counts, 0.5 * reliableMass); }
+
 // A test without a crossing and a change of the bounds both discard the refined counts of a window. On a rare link of a
 // dense window it takes hundreds of thousands of cycles to collect them again. Keep them at a reduced weight: at most
 // half of the support that a link needs, in each direction, so that a window never qualifies without new counts.
 // Counts at another reference are not added. The larger record remains.
-void retainCounts(ParallelTMMC& driver, std::size_t id)
+void retainCounts(ParallelTMMC& driver, std::size_t id, bool exploration = false)
 {
   const auto& m = driver.systems[id].tmmc;
   const double trials = refinedTrials(m);
@@ -3685,8 +3712,10 @@ void retainCounts(ParallelTMMC& driver, std::size_t id)
   retained.resize(std::max(retained.size(), offset + links.size()));
   for (std::size_t j = 0; j < links.size(); ++j)
   {
-    // Trials without any weight in one direction do not measure an increment.
-    if (!links[j].supported()) continue;
+    // Trials without any weight in one direction do not measure an increment. The short intervals of an exploration
+    // all count, though: with only those that had an acceptance in both directions the acceptances come out too high.
+    if (!exploration && !links[j].supported()) continue;
+    if (!(links[j].forwardTotal + links[j].reverseTotal > 0.0)) continue;
     auto& [counts, supportPerTrial] = retained[offset + j];
     if (counts.fugacityRatio != links[j].fugacityRatio)
     {
@@ -3694,9 +3723,11 @@ void retainCounts(ParallelTMMC& driver, std::size_t id)
       counts = {};
       counts.fugacityRatio = links[j].fugacityRatio;
     }
+    if (!exploration) counts = refinementRecord(retained[offset + j]);
     accumulate(counts, links[j]);
-    counts = capped(counts, 0.5 * reliableMass);
-    supportPerTrial = links[j].support() / trials;
+    if (!exploration) counts = refinementRecord(retained[offset + j]);
+    // (of a short interval the support says little: the rate of a whole exploration is not needed)
+    if (!exploration) supportPerTrial = links[j].support() / trials;
   }
 }
 
@@ -3708,7 +3739,7 @@ bool usesRetained(const PooledLink& link, const RetainedLink& retained)
 std::vector<PooledLink> withRetained(std::vector<PooledLink> links, std::span<const RetainedLink> retained)
 {
   for (std::size_t k = 0; k < std::min(links.size(), retained.size()); ++k)
-    if (usesRetained(links[k], retained[k])) accumulate(links[k], retained[k].counts);
+    if (usesRetained(links[k], retained[k])) accumulate(links[k], refinementRecord(retained[k]));
   return links;
 }
 
@@ -3721,7 +3752,7 @@ void dropContradicted(std::span<RetainedLink> retained, std::span<const PooledLi
   for (std::size_t k = 0; k < std::min(links.size(), retained.size()); ++k)
   {
     const auto& link = links[k];
-    const auto& counts = retained[k].counts;
+    const auto counts = refinementRecord(retained[k]);
     if (!usesRetained(link, retained[k]) || !link.supported() || link.support() < reliableMass) continue;
     const double variance = 1.0 / link.forwardSupport() + 1.0 / link.reverseSupport() + 1.0 / counts.forwardSupport() +
                             1.0 / counts.reverseSupport();
@@ -3730,10 +3761,103 @@ void dropContradicted(std::span<RetainedLink> retained, std::span<const PooledLi
   }
 }
 
+// The limit for a slope that is taken from these counts. Counts at a local reference measure steps of any size. The
+// hops of a fractional chain, a small part of a step each, keep the provisional limit.
+double estimateLimit(const PooledLink& link, bool fractional)
+{
+  const bool measured = link.fugacityRatio > 0.0 && link.supported() && link.support() >= 2.0;
+  return measured && !fractional ? slopeLimit : provisionalSlopeLimit;
+}
+
+// Lets the exploring windows of integer CBMC count their trials also at a local fugacity for each step, until the next
+// barrier. That moves the counts to the retained ones: they steer the bias and never qualify a window. At saturation
+// the first molecules in pores with strong adsorption are favourable by twelve to twenty log units, and the counts
+// missed the rare deletions with a large weight. In a model of such pores the slopes were wrong by up to three log
+// units per step, and a window of 19 loadings was not covered in two million cycles. A reference follows the retained
+// counts, or the bias where there are none, and changes when it is more than two log units away, as in a refinement.
+void prepareLocalExploration(ParallelTMMC& driver)
+{
+  if (!driver.hybridTM || !driver.sharedBias || !driver.localFugacityRefinement ||
+      driver.windowTravelTests.size() != driver.systems.size() || driver.systems.front().tmmc.lambdaChain())
+    return;
+  driver.retainedLinks.resize(driver.numberOfTemperatures);
+  driver.exploringLocally.assign(driver.systems.size(), 0);
+  std::vector<std::vector<bool>> settled(driver.numberOfTemperatures);
+  for (std::size_t id = 0; id < driver.systems.size(); ++id)
+  {
+    auto& m = driver.systems[id].tmmc;
+    auto& test = driver.windowTravelTests[id];
+    if (test.refining || test.biasHeld || test.passed || !m.localCMatrix.empty() || m.bias.size() < 2uz) continue;
+    const auto t = id / driver.walkersPerTemperature();
+    const auto offset = m.minMacrostate - driver.minMacrostate;
+    const auto end = offset + m.bias.size() - 1uz;
+    auto& retained = driver.retainedLinks[t];
+    retained.resize(std::max(retained.size(), end));
+    settled[t].resize(std::max(settled[t].size(), end));
+    m.localFugacityRatio.assign(m.bias.size() + 1uz, 1.0);
+    for (auto k = offset; k < end; ++k)
+    {
+      // Windows that share a step count it at the same reference.
+      auto& counts = retained[k].counts;
+      if (!settled[t][k])
+      {
+        const auto j = k - offset;
+        const bool measured = counts.supported() && counts.support() >= 2.0;
+        const double target =
+            std::clamp(measured ? -counts.increment() : m.bias[j + 1uz] - m.bias[j], -slopeLimit, slopeLimit);
+        if (!(counts.fugacityRatio > 0.0) || std::abs(target - std::log(counts.fugacityRatio)) > 2.0)
+        {
+          retained[k] = {};
+          counts.fugacityRatio = std::exp(target);
+        }
+        settled[t][k] = true;
+      }
+      m.localFugacityRatio[k - offset + 1uz] = counts.fugacityRatio;
+    }
+    const auto prepare = [&](TransitionMatrix& matrix, WindowTravelTest& moments)
+    {
+      matrix.localFugacityRatio = m.localFugacityRatio;
+      matrix.localCMatrix.assign(matrix.cmatrix.size(), double3{});
+      moments.localSquares.clear();
+      moments.localMaxUp.clear();
+      moments.localMaxDown.clear();
+    };
+    prepare(m, test);
+    driver.exploringLocally[id] = 1;
+    for (auto& helper : driver.equilibrationHelpers)
+      if (helper.target == id) prepare(helper.system.tmmc, helper.travel);
+  }
+}
+
+// The counts of the whole run, with those of the refinement for the steps that lack deletions. The walkers count their
+// trials at one fugacity, that of saturation. Far below the loading at saturation the steps are strongly favourable
+// there. Their deletions are accepted less than once in a hundred thousand trials, and the few that carry the weight
+// are missed: the counts then make the step even more favourable than it is, or do not measure it at all. The
+// refinement counts the same trials at the fugacity of equal probability of each step, where both directions are
+// accepted. Its counts replace those of such a step once they hold more expected acceptances. Steps that lack
+// insertions keep their counts at saturation, the fugacity for which the rules for the end of the range bound them. A
+// fractional chain divides a step into small hops and does not need this.
+std::vector<PooledLink> withRefinedDeletions(std::vector<PooledLink> links, std::span<const PooledLink> refined,
+                                             std::size_t bins)
+{
+  if (bins > 1uz) return links;
+  const auto swaps = [](const PooledLink& link)
+  { return link.supported() ? std::min({link.support(), link.up, link.down}) : 0.0; };
+  for (std::size_t k = 0; k < std::min(links.size(), refined.size()); ++k)
+  {
+    // At least two expected acceptances each way, as for the counts at saturation, or the support that ends a batch.
+    const bool measured = refined[k].support() >= reliableMass || std::min(refined[k].up, refined[k].down) >= 2.0;
+    if (links[k].down < std::min(reliableMass, links[k].up) && measured && swaps(refined[k]) > swaps(links[k]))
+      links[k] = refined[k];
+  }
+  return links;
+}
+
 // Predict only the first few unvisited levels beyond a measured frontier.
 // Each lambda phase has its own slope, including the final change of N.
 // Never extrapolate through a poorly sampled interior or through a recovery split.
-void extrapolateFrontier(std::span<const PooledLink> links, TransitionMatrix& m)
+// 'saturated' are the counts at the saturation fugacity, which compare the acceptances of different steps.
+void extrapolateFrontier(std::span<const PooledLink> links, std::span<const PooledLink> saturated, TransitionMatrix& m)
 {
   const auto bins = m.lambdaBinCount();
   const auto levels = links.size() / bins;
@@ -3770,15 +3894,20 @@ void extrapolateFrontier(std::span<const PooledLink> links, TransitionMatrix& m)
     }
     if (!gap || empty(front - 1uz)) continue;
     std::vector<double> prediction(bins);
+    std::size_t nearest = 0;  // the measured step closest to the front
     bool ready = true;
     for (std::size_t k = 0; k < bins; ++k)
     {
       std::array<double, 3> samples{};
       std::size_t count = 0;
+      double limit = provisionalSlopeLimit;
       for (std::size_t back = 1; back <= std::min(front, 6uz) && count < samples.size(); ++back)
       {
         const auto& link = links[index(front - back, k)];
-        if (link.supported() && link.support() >= reliableMass) samples[count++] = -link.increment();
+        if (!link.supported() || link.support() < reliableMass) continue;
+        if (count == 0uz) nearest = index(front - back, k);
+        samples[count++] = -link.increment();
+        limit = std::max(limit, estimateLimit(link, bins > 1uz));
       }
       if (count < samples.size())
       {
@@ -3786,9 +3915,25 @@ void extrapolateFrontier(std::span<const PooledLink> links, TransitionMatrix& m)
         break;
       }
       std::ranges::sort(samples);
-      prediction[k] = std::clamp(samples[1], -16.0, 16.0);
+      prediction[k] = std::clamp(samples[1], -limit, limit);
     }
     if (!ready) continue;
+    // The first unvisited step of integer CBMC has trials from one side. Once these are ample at the acceptance of the
+    // nearest measured step, a lower acceptance tells how much steeper the step is, as in the rule that closes a
+    // range. The prediction then no longer takes back what pushes the walkers across. Pores that are full at 120
+    // molecules, after steps that are favourable by ten log units, need five log units the other way: in a model the
+    // prediction of ten held the walkers below the first unvisited loading for eleven million attempts, until the
+    // equilibration ended.
+    const auto acceptance = [&](const PooledLink& link)
+    { return reverse ? link.down / std::max(1.0, link.reverseTotal) : link.up / std::max(1.0, link.forwardTotal); };
+    const auto& tried = saturated[index(front, 0uz)];
+    const double trials = reverse ? tried.reverseTotal : tried.forwardTotal;
+    const double usual = acceptance(saturated[nearest]);
+    const bool ample = bins == 1uz && trials * usual >= reliableMass;
+    double steeper = -slopeLimit;
+    if (ample)
+      steeper = std::min(slopeLimit, (reverse ? 1.0 : -1.0) * links[nearest].increment() +
+                                         std::log(usual / std::max(acceptance(tried), 1.0 / trials)));
     // Keep the relative bias in the measured region intact. Limit each
     // extrapolation to two log units of total change across the entire tail.
     double shift = 0.0;
@@ -3802,7 +3947,8 @@ void extrapolateFrontier(std::span<const PooledLink> links, TransitionMatrix& m)
         if (n - front < std::min(gap, 4uz))
         {
           const double slope = m.bias[to] - (m.bias[from] - shift);
-          const double desired = reverse ? -prediction[k] : prediction[k];
+          double desired = reverse ? -prediction[k] : prediction[k];
+          if (ample) desired = std::max({desired, steeper, n == front ? slope : -slopeLimit});
           const double limit = 0.5 / static_cast<double>(bins);
           shift += std::clamp(0.25 * (desired - slope), -limit, limit);
         }
@@ -3853,7 +3999,7 @@ std::optional<double> stalledReference(const PooledLink& link, const PooledLink&
   if (!growth) return std::nullopt;
   if (!(link.fugacityRatio > 0.0) || std::min(link.forwardTotal, link.reverseTotal) < 1024.0) return std::nullopt;
   auto counts = link;
-  if (usesRetained(link, retained)) accumulate(counts, retained.counts);
+  if (usesRetained(link, retained)) accumulate(counts, refinementRecord(retained));
   const double support = counts.supported() ? counts.support() : 0.0;
   if (support * *growth >= reliableMass) return std::nullopt;
   const bool useGlobal = global.supported() && global.support() > support;
@@ -4360,6 +4506,24 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
     for (std::size_t i = 0; i < keptReferences.size(); ++i)
       if (keptReferences[i] && first + i < walkerJsons.size() && walkerJsons[first + i].contains("refinement"))
         walkerJsons[first + i]["refinement"]["referencesKeptCycle"] = completedCycles;
+    // What an exploring window learns its bias from. The retained counts count where no window is refining: the last
+    // window of a range that was extended keeps the slopes that it had measured.
+    auto explored = links;
+    if (hybridTM && localFugacityRefinement && !walkers.front().tmmc.lambdaChain())
+    {
+      for (std::size_t k = 0; k < explored.size(); ++k)
+      {
+        auto& link = explored[k];
+        const auto& local = supplemented[k].supported() ? supplemented[k] : retained[k].counts;
+        if (local.fugacityRatio <= 0.0 || !local.supported() || local.support() < 2.0) continue;
+        // Deletions that are accepted often enough measure the step at saturation. Otherwise the better counts are
+        // those with the more equal acceptances of the two directions.
+        if (!(link.down < std::min(reliableMass, link.up))) continue;
+        if (!link.supported() ||
+            std::abs(local.increment() + std::log(local.fugacityRatio)) < std::abs(link.increment()))
+          link = local;
+      }
+    }
     auto needsAdjustment = [&](const TransitionMatrix& m)
     {
       if (m.localCMatrix.empty() || newReferences.empty()) return false;
@@ -4378,9 +4542,10 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
     double drift = 0.0;
     for (std::size_t k = 0; k < links.size(); ++k)
     {
-      if (!links[k].supported() || links[k].support() < 2.0) continue;
-      increments[k] = links[k].increment();
-      mass[k] = links[k].support();
+      const auto& link = explored[k];
+      if (!link.supported() || link.support() < 2.0) continue;
+      increments[k] = link.increment();
+      mass[k] = link.support();
       ++supported;
       if (previous.size() == links.size() && previous[k] != missing)
       {
@@ -4409,7 +4574,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       if (test.passed) continue;
       const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
       const bool refining = hybridTM && test.refining;
-      const auto window = std::span(refining ? supplemented : links).subspan(offset, m.bias.size() - 1uz);
+      const auto window =
+          std::span<const PooledLink>(refining ? supplemented : explored).subspan(offset, m.bias.size() - 1uz);
       const auto fresh = std::span<const PooledLink>(refining ? refined : links).subspan(offset, m.bias.size() - 1uz);
       if (test.biasHeld)
       {
@@ -4497,7 +4663,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           hybridTM && !parent && !refining && (!test.recoveryLink || test.cycles >= windowTestCycles) &&
           (localCoverage || std::ranges::all_of(window, [](const PooledLink& link)
                                                 { return link.supported() && link.support() >= reliableMass; }));
-      if (hybridTM && !refining && !enterRefinement && !test.recoveryLink) extrapolateFrontier(window, m);
+      if (hybridTM && !refining && !enterRefinement && !test.recoveryLink) extrapolateFrontier(window, fresh, m);
       // Qualification above the WL target requires new information across
       // the entire window. A gap or a stationary, stale pool is insufficient.
       bool pooledReady = stable && lastMass.size() == links.size();
@@ -4614,7 +4780,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           hasEstimate = true;
           if (hybridTM && strength < reliableMass)
           {
-            const double target = std::clamp(-link.increment(), -provisionalSlopeLimit, provisionalSlopeLimit);
+            const double limit = estimateLimit(link, m.lambdaChain());
+            const double target = std::clamp(-link.increment(), -limit, limit);
             const double weight = 0.5 * strength / (strength + reliableMass);
             shift = reopened ? target - current : std::clamp(weight * (target - current), -1.0, 1.0);
           }
@@ -4627,7 +4794,10 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // Local refinement can start even below the two-sample update
         // threshold. Bound the actual inherited slope, not just its reference.
         if (enterRefinement && strength < reliableMass)
-          shift = std::clamp(current + shift, -provisionalSlopeLimit, provisionalSlopeLimit) - current;
+        {
+          const double limit = estimateLimit(link, m.lambdaChain());
+          shift = std::clamp(current + shift, -limit, limit) - current;
+        }
         correction[j + 1uz] += shift;
       }
 
@@ -4880,7 +5050,9 @@ static std::vector<double> ceilingLogIncrements(std::span<const PooledLink> link
       // Lambda denominators count twice the directional attempts. Integer
       // CBMC counts the entire source row, including rejected growths. Require
       // at least two expected acceptances each way to discount isolated hits.
-      if (!link.supported() || (bins == 1uz && std::min(link.up, link.down) < 2.0))
+      // At the reference of a refinement the support that it asks for suffices.
+      const bool refined = link.fugacityRatio > 0.0 && link.support() >= reliableMass;
+      if (!link.supported() || (bins == 1uz && !refined && std::min(link.up, link.down) < 2.0))
       {
         increments[n] = -1e300;
         break;
@@ -4889,6 +5061,38 @@ static std::vector<double> ceilingLogIncrements(std::span<const PooledLink> link
     }
   }
   return increments;
+}
+
+// A step of integer CBMC with ample insertions and hardly any deletions. Two expected deletions, the least that
+// measures a step, would still leave it favourable at f0. How favourable is not known, but the loadings below it are
+// then less probable than the one above it, and the end of the range does not depend on them.
+static bool lacksDeletions(const PooledLink& link, double delta)
+{
+  return link.up >= reliableMass && link.down < 2.0 &&
+         2.0 * link.forwardTotal < link.up * link.reverseTotal * std::exp(std::min(700.0, delta));
+}
+
+// The lowest loading that an estimate of the end needs. The highest step without deletions separates it from all lower
+// loadings. Leaving those out makes the end somewhat more probable, never less. At least three steps have to remain,
+// which is what an estimate asks for. A single such step used to prevent every estimate, also far below the end: in
+// full pores with strong adsorption no check of the range came about for as long as the last window was exploring.
+static std::size_t connectedAnchor(std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
+                                   double delta)
+{
+  if (bins > 1uz) return anchor;
+  for (auto n = links.size(); n-- > anchor;)
+  {
+    if (!(ceilingLogIncrements(links.subspan(n, 1uz), 1uz).front() > -1e299) && lacksDeletions(links[n], delta))
+      return n + 4uz <= links.size() ? n + 1uz : anchor;
+  }
+  return anchor;
+}
+
+// The acceptance at saturation of the deletion that goes back over a measured step, from its insertions in the counts
+// at saturation and its increment. Where the refinement measured the step, those counts hardly have any deletions.
+static double deletionAcceptance(const PooledLink& saturated, double increment)
+{
+  return saturated.up / saturated.forwardTotal * std::exp(-increment);
 }
 
 // An initial scout can overshoot just as an extension can. A hard rejection
@@ -5333,8 +5537,9 @@ static double saturationScoutSteps(const ParallelTMMC& driver)
 // the pores are full. The range closes at the lowest loading beyond which every probability is negligible compared to
 // the most probable loading. The steps keep growing while the last windows are sampled, so a closed range is checked
 // again.
-static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
-                         double delta, std::size_t completedCycles)
+// 'saturated' are the counts at the saturation fugacity, 'links' those of the refinement where these are better.
+static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links, std::span<const PooledLink> saturated,
+                         std::size_t bins, std::size_t anchor, double delta, std::size_t completedCycles)
 {
   constexpr double negligible = 1.e-6;  // the limit for the omitted tail of a measured contraction
   const auto& scout = *driver.nitrogenBETFillingCeiling;
@@ -5363,6 +5568,13 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   {
     // The step to the next loading at f0, measured or bounded by the attempts.
     const auto step = links.subspan(n * bins, bins);
+    if (bins == 1uz && !connected(n) && lacksDeletions(step.front(), delta))
+    {
+      // The next loading can be the most probable one so far.
+      relative = 1.0;
+      candidate.reset();
+      continue;
+    }
     double ratio = 0.0, trials = 0.0, expected = 0.0;
     for (const auto& link : step) trials += link.forwardTotal;
     if (connected(n))
@@ -5373,8 +5585,13 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
     else
     {
       if (bins > 1uz || n == anchor || !(trials > 0.0)) return false;
-      const auto& last = links[n - 1uz];
-      const auto& reverse = step.front().supported() ? step.front() : last;
+      const auto& last = saturated[n - 1uz];
+      // Without a deletion from the next loading and from this one only an insertion that always fails bounds the step.
+      const bool measured = step.front().supported() || connected(n - 1uz);
+      if (!measured && step.front().up > 0.0) return false;
+      const double reverse = !measured                 ? 1.0
+                             : step.front().supported() ? step.front().down / step.front().reverseTotal
+                                                        : deletionAcceptance(last, increments[n - 1uz]);
       // With the acceptance of the last insertion these attempts would have given ample counts.
       expected = trials * last.up / last.forwardTotal;
       // 'up' is the sum of the acceptance probabilities of the attempts and not a number of accepted moves: it is
@@ -5383,7 +5600,7 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
       // limit of confidence, (up + 3) / trials, on purpose: with that a step of 1e-6 needs millions of attempts
       // at the last loading and a range with full pores would never close (see the manual: the bound counts only
       // with ample expected counts, the agreement of the dense scout and a confirmation with new attempts).
-      ratio = step.front().up / trials * std::exp(std::min(700.0, delta)) / (reverse.down / reverse.reverseTotal);
+      ratio = step.front().up / trials * std::exp(std::min(700.0, delta)) / reverse;
     }
     // A step up can lead to a second peak. Compare with the highest of all loadings so far.
     relative = connected(n) ? std::min(1.0, relative * std::exp(std::min(700.0, increments[n] + delta)))
@@ -5412,7 +5629,15 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   // The first steps of a soft tail can be far too large instead, just after the range was extended. CFCMC of argon in
   // FAU gave 131 atoms a relative probability of 6e-8, while the settled bias of an earlier, lower ceiling had shown a
   // few percent. Such an earlier check decides, and the ordinary limits of the tail apply.
-  if (n < lowestMeasuredCeiling(stats["ceilingSafetyChecks"], missingLoadingLimit(driver))) return false;
+  // The end of such an earlier range was measured, and stays. That the loading needs the next one as well was an
+  // extrapolation. For integer CBMC the attempts at that next one overrule it once the new range has had the time of
+  // the longest batch: in a model of full pores a range that had to go beyond 83 molecules, which was all that fits,
+  // tried the next insertion five million times without a single acceptance and could not end there.
+  const auto measuredEnd = lowestMeasuredCeiling(stats["ceilingSafetyChecks"], missingLoadingLimit(driver));
+  const auto& updates = stats["ceilingUpdates"];
+  const bool first = bins > 1uz || updates.empty() ||
+                     completedCycles < updates.back().at("cycle").get<std::size_t>() + maximumRefinementBatchCycles;
+  if (n + (first ? 0uz : 1uz) < measuredEnd) return false;
   // Keep every loading that a scout visited, and any denser state behind a barrier. A scout fills the pores from
   // empty, though, and can pass through a packing that full pores do not reach again. For CBMC of argon in CHA, where
   // a cage holds six atoms and 324 fill the cell, the scout of one run in seven visited 325 atoms within its first
@@ -5466,13 +5691,14 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
 // Insertions beyond a closed ceiling are still attempted and counted, and rejected. If whole molecules can be inserted
 // after all, open the range again and let the edge probability decide. The first hop of a fractional molecule says
 // nothing about the whole step, which was measured before the range was closed.
-static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
-                        double delta)
+static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links, std::span<const PooledLink> saturated,
+                        std::size_t bins, std::size_t anchor, double delta)
 {
   if (bins > 1uz) return true;
   // The probability of the last loading at f0 relative to the most probable one, as in closeCeiling.
   double relative = 1.0;
-  for (const double x : ceilingLogIncrements(links, bins) | std::views::drop(anchor))
+  const auto increments = ceilingLogIncrements(links, bins);
+  for (const double x : increments | std::views::drop(anchor))
     relative = x > -1e299 ? std::min(1.0, relative * std::exp(std::min(700.0, x + delta))) : 1.0;
   double up = 0.0, trials = 0.0;
   for (const auto& system : driver.systems)
@@ -5482,12 +5708,39 @@ static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links,
     up += m.cmatrix.back().z;
     trials += m.cmatrix.back().x + m.cmatrix.back().y + m.cmatrix.back().z;
   }
-  const auto& last = links.back();
-  if (up < 2.0 || !last.supported() ||
-      relative * up / trials * std::exp(std::min(700.0, delta)) <= 1.e-6 * last.down / last.reverseTotal)
+  if (up < 2.0 || !(increments.back() > -1e299) ||
+      relative * up / trials * std::exp(std::min(700.0, delta)) <=
+          1.e-6 * deletionAcceptance(saturated.back(), increments.back()))
     return true;
   driver.outputJson["output"]["tmmc"].erase("closedCeiling");
   return false;
+}
+
+// The first check of an end above which the loading needs nothing. The steps to loadings that hardly fit get next to no
+// insertions at saturation, and the checks below may wait for them for a million cycles after every window has passed.
+// The windows passed on their refined counts, which measure these steps as well. They only confirm an end: where they
+// find that the loading needs more, or for a shorter range, the checks below decide.
+static void confirmCeiling(ParallelTMMC& driver, std::span<const PooledLink> links, std::vector<PooledLink> refined,
+                           std::size_t bins, std::size_t anchor, double delta, std::size_t completedCycles)
+{
+  if (bins > 1uz || !uncheckedCeiling(driver) || !driver.untravelledWalkers().empty() || refined.empty()) return;
+  if (!driver.retainedLinks.empty()) refined = withRetained(std::move(refined), driver.retainedLinks.front());
+  std::vector<double> increments = ceilingLogIncrements(links, bins);
+  for (std::size_t k = 0; k < increments.size(); ++k)
+  {
+    if (!(increments[k] > -1e299) && refined[k].supported() && refined[k].support() >= reliableMass)
+      increments[k] = refined[k].increment();
+    increments[k] += delta;
+  }
+  const auto upper = driver.maxMacrostate;
+  const auto start = connectedAnchor(links, bins, anchor, delta);
+  const double limit = missingLoadingLimit(driver);
+  const auto estimate = estimateCeiling(start, upper, driver.ceilingLimit,
+                                        std::array{std::span<const double>(increments).subspan(start)}, 1.e-6, limit);
+  if (!estimate || estimate->missingLoading > limit) return;
+  driver.outputJson["output"]["tmmc"]["missingLoading"] = {{"cycle", completedCycles}, {"maximum", upper},
+                                                           {"relativeChange", estimate->missingLoading},
+                                                           {"limit", limit}, {"refinedCounts", true}};
 }
 
 void ParallelTMMC::refineCeiling(std::size_t completedCycles)
@@ -5498,8 +5751,8 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   const double reference = system.pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
   const double f0 = tmmcFugacity(system, 1uz, scout.saturationPressure, vaporRoot);
   const auto upper = maxMacrostate;
-  const auto anchor = ceilingAnchor(scout);
-  if (!(reference > 0.0 && f0 > 0.0) || anchor >= upper)
+  const auto lowest = ceilingAnchor(scout);
+  if (!(reference > 0.0 && f0 > 0.0) || lowest >= upper)
   {
     stableCeilingChecks = 0uz;
     previousCeilingProposal = 0uz;
@@ -5511,7 +5764,15 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   // A new pool or a reset of the wall statistics breaks a confirmation streak.
   const auto tests = hybridTM ? std::span<const WindowTravelTest>(windowTravelTests)
                               : std::span<const WindowTravelTest>{};
-  const auto pooled = poolLinks(systems, 0uz, upper, 0uz, 1uz, tests);
+  const auto refinementPool = [&](std::size_t first, std::size_t stride)
+  {
+    return tests.size() == systems.size() ? poolLinks(systems, 0uz, upper, first, stride, tests, true)
+                                          : std::vector<PooledLink>{};
+  };
+  const auto saturated = poolLinks(systems, 0uz, upper, 0uz, 1uz, tests);
+  const auto refined = refinementPool(0uz, 1uz);
+  const auto pooled = withRefinedDeletions(saturated, refined, bins);
+  const auto anchor = connectedAnchor(pooled, bins, lowest, delta);
   const auto& wall = pooled.back();
   const double mass = std::min(wall.up, wall.down);
   const bool fresh = mass > lastCeilingMass;
@@ -5544,18 +5805,22 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   }
   if (ceilingFinalized)
   {
-    if (closedCeiling(*this) && staysClosed(*this, pooled, bins, anchor, delta))
+    if (closedCeiling(*this) && staysClosed(*this, pooled, saturated, bins, lowest, delta))
     {
       unsafeCeilingChecks = 0uz;
-      if (hybridTM && timeForContraction) closeCeiling(*this, pooled, bins, anchor, delta, completedCycles);
+      if (hybridTM && timeForContraction)
+        closeCeiling(*this, pooled, saturated, bins, lowest, delta, completedCycles);
       return;
     }
-    if (hybridTM && timeForContraction && closeCeiling(*this, pooled, bins, anchor, delta, completedCycles)) return;
+    if (hybridTM && timeForContraction &&
+        closeCeiling(*this, pooled, saturated, bins, lowest, delta, completedCycles))
+      return;
     if (upper == ceilingLimit && upper == ceilingFloor)
     {
       unsafeCeilingChecks = 0uz;
       return;
     }
+    confirmCeiling(*this, pooled, refined, bins, lowest, delta, completedCycles);
     // Growth needs fresh wall counts. A stagnant discarded wall need not
     // prevent comparison of two fresh estimates at the retained endpoint.
     if (!fresh && !(hybridTM && timeForContraction && ceilingFloor < upper)) return;
@@ -5732,16 +5997,19 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   // only from windows containing BOTH ends: a wall proposal has no partner.
   std::array<std::vector<double>, 2> slopes;
   std::array<std::vector<PooledLink>, 2> laneLinks;
+  auto start = lowest;
   for (std::size_t lane = 0; lane < 2; ++lane)
   {
-    laneLinks[lane] = poolLinks(systems, 0uz, upper, lane, 2uz, tests);
+    laneLinks[lane] = withRefinedDeletions(poolLinks(systems, 0uz, upper, lane, 2uz, tests),
+                                           refinementPool(lane, 2uz), bins);
     slopes[lane] = ceilingLogIncrements(laneLinks[lane], bins);
+    start = std::max(start, connectedAnchor(laneLinks[lane], bins, lowest, delta));
     for (auto& x : slopes[lane]) x += delta;
   }
 
   const double loadingLimit = missingLoadingLimit(*this);
-  auto estimate = tmmcEstimateCeiling(anchor, ceilingFloor, ceilingLimit, std::span(slopes[0]).subspan(anchor),
-                                      std::span(slopes[1]).subspan(anchor), loadingLimit, longestExtension(stats));
+  auto estimate = tmmcEstimateCeiling(start, ceilingFloor, ceilingLimit, std::span(slopes[0]).subspan(start),
+                                      std::span(slopes[1]).subspan(start), loadingLimit, longestExtension(stats));
   if (!estimate)
   {
     stableCeilingChecks = 0uz;
@@ -5752,9 +6020,9 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   // log(f*/f0) = -log[Pi(N+1; f0)/Pi(N; f0)]. Save the latest
   // inverse isotherm and, when connected, the provisional mean curve.
   std::vector<double> ratios;
-  for (std::size_t n = anchor; n < upper; ++n) ratios.push_back(-0.5 * (slopes[0][n] + slopes[1][n]));
+  for (std::size_t n = start; n < upper; ++n) ratios.push_back(-0.5 * (slopes[0][n] + slopes[1][n]));
   stats["inverseIsotherm"] = {{"cycle", completedCycles},
-                              {"firstN", anchor},
+                              {"firstN", start},
                               {"logFugacityRatio", ratios},
                               {"saturationFugacityPa", f0 * Units::PressureConversionFactor}};
   if (connected(slopes[0]) && connected(slopes[1]))
@@ -5783,7 +6051,7 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
                                     {"floor", ceilingFloor}, {"contractionStop", estimate->contractionStop},
                                     {"maximum", upper},
                                     {"proposal", proposed},
-                                    {"lower", anchor},
+                                    {"lower", start},
                                     {"conditionalMean", estimate->mean},
                                     {"edge", estimate->boundaryProbability},
                                     {"missingLoading", estimate->missingLoading},
@@ -5955,7 +6223,7 @@ std::optional<QualificationTrials> qualificationTrials(const ParallelTMMC& drive
     measured = true;
     auto moved = present[k];
     const double reference = std::max(others[k].fugacityRatio, moved.fugacityRatio);
-    if (!(reference > 0.0) || reference == kept.counts.fugacityRatio) accumulate(moved, kept.counts);
+    if (!(reference > 0.0) || reference == kept.counts.fugacityRatio) accumulate(moved, refinementRecord(kept));
     auto now = others[k], then = others[k];
     accumulate(now, moved);
     accumulate(then, capped(moved, 0.5 * reliableMass));
@@ -6714,7 +6982,7 @@ void ParallelTMMC::collectEquilibrationHelpers()
     }
   }
 
-  // A test without a crossing sent its window back to exploration, which does not use local counts.
+  // The local counts of an exploration, and of a test without a crossing, which sent its window back to exploration.
   if (!localFugacityRefinement || simulationStage != SimulationStage::Equilibration ||
       windowTravelTests.size() != systems.size()) return;
   for (std::size_t id = 0; id < systems.size(); ++id)
@@ -6722,7 +6990,7 @@ void ParallelTMMC::collectEquilibrationHelpers()
     auto& test = windowTravelTests[id];
     auto& m = systems[id].tmmc;
     if (test.refining || m.localCMatrix.empty()) continue;
-    retainCounts(*this, id);
+    retainCounts(*this, id, id < exploringLocally.size() && exploringLocally[id]);
     const auto clearLocalCounts = [](TransitionMatrix& matrix, WindowTravelTest& moments)
     {
       matrix.localCMatrix.clear();
@@ -8892,6 +9160,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
         const auto na = systems[a].spanOfMoleculeAtoms().size(), nb = systems[b].spanOfMoleculeAtoms().size();
         return na == nb ? a < b : na > nb;
       });
+    if (stage == SimulationStage::Equilibration) prepareLocalExploration(*this);
     const auto helperCount = helpers.size() + equilibrationHelpers.size();
     workers.run(ready.size() + helperCount, [&](std::size_t index, WalkerEwaldWorkspace& scratch)
     {
@@ -8961,7 +9230,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       }
       if (sharedBias && completedCycles < numberOfCycles) updateSharedBias(completedCycles);
       if (automaticWindows && completedCycles < numberOfCycles) refineWindows(completedCycles);
-      if (equilibrationHasConverged())
+      if (equilibrationHasConverged() && !(completedCycles < numberOfCycles && uncheckedCeiling(*this)))
       {
         numberOfEquilibrationCycles = completedCycles;
         equilibrationEnded = true;

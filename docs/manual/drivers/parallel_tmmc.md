@@ -613,8 +613,19 @@ local contribution in each direction and converts measured slopes back
 to the global reference before updating the bias or comparing batches.
 Only refining, testing and passed windows contribute to this pool.
 
-Exploration, subdivision and ceiling decisions continue to use global
-counts. A failed test that restarts exploration clears local statistics.
+Subdivision continues to use global counts, and so do exploration and the
+ceiling decisions of a fractional chain. A failed test that restarts
+exploration clears local statistics.
+
+With integer CBMC the exploring windows and their helpers count their trials
+at a local fugacity as well. At \f$P_0\f$ the first molecules in narrow pores
+are favourable by up to twenty log units. Their deletions are then accepted
+less than once in a hundred thousand trials, and the few that carry the weight
+are missed: the counts make the step too favourable, or do not measure it. The
+local counts replace the global ones for a link with fewer than 16 expected
+deletions, if their acceptances in the two directions are more equal. They only
+steer the bias. A window still starts its refinement with fresh counts.
+The ceiling decisions use the refined counts for such links in the same way.
 The reference pressure for actual moves stays fixed, but bias updates can
 change subsequent trajectories. Production always starts with fresh counts.
 `TMMCLocalFugacity` independently selects the local production estimator.
@@ -1264,7 +1275,11 @@ defers that proposal and requires three fresh confirmations. Growth stops
 after 70% of equilibration while any window still has to pass its test.
 Once all of them have passed, only the excess at the wall holds back
 production, and the range can grow until 90% of equilibration. A later
-unsafe wall still prevents production. Contraction and the separate
+unsafe wall still prevents production. Equilibration does not end before a
+ceiling that the scouts gave or that was raised has been checked once, also
+when every window has passed. For
+integer CBMC the refined counts of the passed windows can give that first
+check: insertions at a loading that hardly fits are rare at \f$P_0\f$. Contraction and the separate
 blocked-link rollback below remain available. The safety checks record
 `wallStable`, `timeForGrowth` and `reversible`.
 
@@ -1299,7 +1314,9 @@ range at the lowest loading for which all of these hold.
   far more often than that scout can have (see below).
 - The dense scout agrees with the saturation scout.
 - No earlier check with a settled bias found a clear probability at this
-  loading or a higher one.
+  loading or a higher one. For integer CBMC the end of an earlier range does
+  not count as one after 40,000 cycles in the extended range: that a higher
+  loading was needed was an extrapolation, and the attempts at it now decide.
 - A second check with new attempts confirms the ratio.
 
 Integer CBMC cannot reach the next loading in CHA at all, so there are no
@@ -1308,7 +1325,9 @@ probability ratio of two successive loadings is the mean acceptance of the
 insertion over that of the deletion, and a molecule too many is not harder to
 remove than the last one that fits. The bound counts only if the same number
 of attempts with the acceptance of the previous insertion would have given
-ample counts.
+ample counts. A step with ample insertions and fewer than two expected
+deletions that would still be favourable with two is not bounded. It is one of
+the favourable steps below full pores, and the estimates start above it.
 
 A scout fills the pores from empty and can pass through a packing that full
 pores do not reach again. In one CHA run of seven the saturation scout visited

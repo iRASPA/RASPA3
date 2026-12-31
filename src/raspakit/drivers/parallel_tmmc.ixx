@@ -518,6 +518,9 @@ export struct ParallelTMMC
   std::vector<std::array<std::optional<System>, 2>> overlapStates;
   /// Down-weighted refinement counts per temperature and link (from the lowest macrostate), see retainCounts.
   std::vector<std::vector<RetainedLink>> retainedLinks;
+  /// The windows whose local counts since the last barrier are those of an exploration. No part of a restart file:
+  /// every barrier has added these counts to the retained ones.
+  std::vector<std::uint8_t> exploringLocally;
   void recordOverlapStates(std::size_t cycle);
   std::vector<SimulatedIsothermPoint> seedProbes;
   void scheduleEquilibrationHelpers(std::size_t cycle);

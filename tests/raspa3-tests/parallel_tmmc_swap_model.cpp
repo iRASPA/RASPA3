@@ -4,6 +4,7 @@
 
 import std;
 
+import archive;
 import atom;
 import component;
 import double3;
@@ -259,11 +260,9 @@ TEST(TMMC_SWAP_MODEL, follows_its_isotherm_and_obeys_detailed_balance)
 
 namespace
 {
-// Runs the driver on a model and compares the isotherm of its final report with the exact one.
-void expectExactIsotherm(ParallelTMMC& driver, const SwapModel& model)
+// Compares the isotherm of the final report of a run with the exact one.
+void expectExactIsotherm(const ParallelTMMC& driver, const SwapModel& model)
 {
-  driver.swapModel = model;
-  driver.run();
   for (const auto& test : driver.windowTravelTests) EXPECT_TRUE(test.passed);
   EXPECT_TRUE(driver.productionConverged);
   EXPECT_EQ(driver.outputJson["output"]["tmmc"]["productionEstimator"], "local");
@@ -310,6 +309,8 @@ TEST_P(TMMC_SWAP_MODEL_ISOTHERM, the_driver_reports_the_exact_isotherm)
   auto parameters = makeParameters(8);
   parameters.targetRelativeLoadingError = target;
   ParallelTMMC driver(makeSystem(100), {87.302}, parameters);
+  driver.swapModel = model;
+  driver.run();
   expectExactIsotherm(driver, model);
 }
 
@@ -339,6 +340,34 @@ TEST(TMMC_SWAP_MODEL, a_large_range_is_divided_over_all_windows)
   EXPECT_LE(widest, 3uz * (maximum / windows)) << bounds;
 }
 
+namespace
+{
+// Sets a driver up with a range that can move, as the scouts of a BET run leave it behind: they start at 'start' and
+// have visited 'peak' molecules. The box holds at most as many as the model has.
+void setScouts(ParallelTMMC& driver, const SwapModel& model, std::size_t start, std::size_t peak)
+{
+  driver.swapModel = model;
+  driver.setup();
+  driver.nitrogenBETFillingCeiling = NitrogenBETFillingCeiling{
+      .maxMacrostate = start, .meanOccupancy = static_cast<double>(peak) - 4.0, .standardDeviation = 1.5,
+      .peakOccupancy = peak, .cycles = 5000, .converged = true, .gurvichCap = model.maximum(),
+      .saturationPressure = 101325.0};
+  driver.nitrogenBETPressurePlan = NitrogenBETPressurePlan{
+      .lowestPressure = 1e-3, .highestPressure = 101325.0, .samplingPressures = {1.0, 100.0, 101325.0}};
+  driver.adaptiveCeiling = driver.denseScoutDone = true;
+  driver.ceilingFloor = std::min(start, peak + 3);
+  driver.ceilingLimit = model.maximum();
+  driver.outputJson["output"]["tmmc"]["denseCeilingScout"] = {{"agreement", true}};
+}
+
+void equilibrate(ParallelTMMC& driver)
+{
+  driver.runStage(ParallelTMMC::SimulationStage::PreInitialization, 0);
+  driver.runStage(ParallelTMMC::SimulationStage::Initialization, driver.numberOfInitializationCycles);
+  driver.runStage(ParallelTMMC::SimulationStage::Equilibration, driver.numberOfEquilibrationCycles);
+}
+}  // namespace
+
 // The scout from the empty pores can end far below the loading at saturation: for argon in MWF at 598 atoms, where WHAM
 // has up to 616. The range has to reach the end of the isotherm in a few extensions, because each of them waits for a
 // stable bias. With seeds 1 to 12 this took 191,000 to 272,000 cycles. With extensions of four loadings at most, eleven
@@ -357,21 +386,8 @@ TEST(TMMC_SWAP_MODEL, a_range_that_starts_far_too_low_reaches_its_end_in_a_few_e
     model.width.push_back(3.0 + 2.0 * std::min(1.0, loading / 80.0));
   }
   ParallelTMMC driver(makeSystem(start), {87.302}, makeParameters(5));
-  driver.swapModel = model;
-  driver.setup();
-  // What the scouts of a BET run leave behind.
-  driver.nitrogenBETFillingCeiling =
-      NitrogenBETFillingCeiling{.maxMacrostate = start, .meanOccupancy = 54.0, .standardDeviation = 1.5,
-                                .peakOccupancy = 58, .cycles = 5000, .converged = true, .gurvichCap = limit,
-                                .saturationPressure = 101325.0};
-  driver.nitrogenBETPressurePlan = NitrogenBETPressurePlan{
-      .lowestPressure = 1e-3, .highestPressure = 101325.0, .samplingPressures = {1.0, 100.0, 101325.0}};
-  driver.adaptiveCeiling = driver.denseScoutDone = true;
-  driver.ceilingFloor = 61;
-  driver.ceilingLimit = limit;
-  driver.runStage(ParallelTMMC::SimulationStage::PreInitialization, 0);
-  driver.runStage(ParallelTMMC::SimulationStage::Initialization, driver.numberOfInitializationCycles);
-  driver.runStage(ParallelTMMC::SimulationStage::Equilibration, driver.numberOfEquilibrationCycles);
+  setScouts(driver, model, start, 58);
+  equilibrate(driver);
   for (const auto& test : driver.windowTravelTests) EXPECT_TRUE(test.passed);
   // The loading at saturation that the range gives, and the exact one.
   auto mean = [&](std::size_t top)
@@ -389,4 +405,144 @@ TEST(TMMC_SWAP_MODEL, a_range_that_starts_far_too_low_reaches_its_end_in_a_few_e
   EXPECT_LE(driver.maxMacrostate, 110uz);
   const auto& updates = driver.outputJson["output"]["tmmc"]["ceilingUpdates"];
   EXPECT_LE(updates.size(), 6uz) << updates.dump();
+}
+
+namespace
+{
+// Sites of one kind: their number, the logarithm of the fugacity that fills half of them, relative to that of
+// saturation, and the attraction between their molecules, which makes the filling a steep step from about 3 on.
+struct Sites
+{
+  double number, position, attraction;
+};
+
+// Pores with several kinds of sites. Their partition function is the convolution of those of the kinds. The last kind,
+// far above saturation, stands for the molecules that can still be forced into full pores.
+SwapModel makeModel(std::span<const Sites> kinds)
+{
+  std::vector<double> logQ{0.0};
+  double volume = 0.0;
+  for (const auto& [number, position, attraction] : kinds)
+  {
+    if (position <= 5.0) volume += number;
+    std::vector<double> next(logQ.size() + static_cast<std::size_t>(number), -std::numeric_limits<double>::max());
+    for (std::size_t n = 0; n < next.size(); ++n)
+      for (std::size_t k = n - std::min(n, logQ.size() - 1); k <= std::min(n, next.size() - logQ.size()); ++k)
+      {
+        const double m = static_cast<double>(k);
+        const double term = logQ[n - k] + std::lgamma(number + 1.0) - std::lgamma(m + 1.0) -
+                            std::lgamma(number - m + 1.0) - m * position + 0.5 * attraction * m * (m / number - 1.0);
+        const auto [low, high] = std::minmax(next[n], term);
+        next[n] = high + std::log1p(std::exp(std::max(-700.0, low - high)));
+      }
+    logQ = std::move(next);
+  }
+  SwapModel model;
+  for (std::size_t N = 0; N + 1 < logQ.size(); ++N)
+  {
+    const double filled = std::min(1.1, (static_cast<double>(N) + 0.5) / volume);
+    model.increment.push_back(logQ[N + 1] - logQ[N]);
+    model.accessible.push_back(0.4 * std::exp(-5.0 * filled));
+    model.width.push_back(3.0 + 2.5 * filled);
+  }
+  return model;
+}
+}  // namespace
+
+class TMMC_SWAP_MODEL_PORES : public testing::TestWithParam<std::size_t>
+{
+};
+
+// Pores that fill far below the saturation pressure and are full there. Every insertion below the end of the isotherm
+// is then favourable by up to twenty log units at the saturation fugacity, at which the walkers count their trials,
+// and the insertion beyond it is not possible or as unfavourable. The driver has to find that end from below and from
+// above, and to cover all loadings below it. Before the exploration and the checks of the range counted at a local
+// fugacity as well, none of these runs gave the right isotherm: a range that started one to four molecules too low
+// ended there, with a loading at saturation that was too low by as much, and the others did not finish equilibration.
+TEST_P(TMMC_SWAP_MODEL_PORES, the_range_ends_where_the_pores_are_full)
+{
+  struct Case
+  {
+    const char* name;
+    std::vector<Sites> sites;
+    std::size_t start, peak;
+  };
+  const std::array<Case, 4> cases{
+      {{"small cages, from below", {{16, -9, 0}, {8, 9, 0}}, 15, 11},
+       {"three kinds, from below", {{20, -16.4, 0.3}, {27, -13.3, 2.3}, {10, -2.7, 1.4}, {9, 18.6, 0}}, 54, 50},
+       {"three kinds, from above", {{12, -11.4, 0.3}, {10, -14.7, 0.5}, {5, -4.5, 0.3}, {5, 19.6, 0}}, 30, 27},
+       {"strong adsorption, from below", {{30, -18.6, 2.4}, {15, -17, 4.5}, {8, 18, 0}}, 43, 39}}};
+  const auto& [name, sites, start, peak] = cases[GetParam()];
+  SCOPED_TRACE(name);
+  ScopedDirectory scratch(std::format("tmmc_swap_model_pores_{}", GetParam()));
+  const auto model = makeModel(sites);
+  auto parameters = makeParameters(3);
+  parameters.numberOfEquilibrationCycles = 2000000;
+  parameters.targetRelativeLoadingError = 0.05;
+  ParallelTMMC driver(makeSystem(start), {87.302}, parameters);
+  setScouts(driver, model, start, peak);
+  equilibrate(driver);
+  // Windows that have passed do not end the equilibration before the present end of the range has been checked. The
+  // small cages passed at 15 molecules, where 16 fit, and after an extension to 19 a few thousand cycles too early.
+  const auto& stats = driver.outputJson["output"]["tmmc"];
+  const auto present = [&](const char* record)
+  { return stats.contains(record) && stats.at(record).value("maximum", 0uz) >= driver.maxMacrostate; };
+  EXPECT_TRUE(present("missingLoading") || present("closedCeiling"));
+  driver.runStage(ParallelTMMC::SimulationStage::Production, driver.numberOfProductionCycles);
+  driver.output();
+  expectExactIsotherm(driver, model);
+}
+
+INSTANTIATE_TEST_SUITE_P(pores, TMMC_SWAP_MODEL_PORES, testing::Range(0uz, 4uz));
+
+// The local counts of an exploration live in the counts that a restart file has for every step. A run that continues
+// from the file takes the same steps as one that was not interrupted.
+TEST(TMMC_SWAP_MODEL, an_exploration_with_local_counts_continues_from_the_restart_file)
+{
+  ScopedDirectory scratch("tmmc_swap_model_restart");
+  const auto model = makeModel(std::array<Sites, 3>{{{30, -18.6, 2.4}, {15, -17, 4.5}, {8, 18, 0}}});
+  auto parameters = makeParameters(3);
+  parameters.numberOfEquilibrationCycles = 20000;
+  ParallelTMMC driver(makeSystem(45), {87.302}, parameters);
+  setScouts(driver, model, 45, 41);
+  equilibrate(driver);
+  const auto explores = [](const WindowTravelTest& test) { return !test.refining && !test.biasHeld && !test.passed; };
+  ASSERT_TRUE(std::ranges::any_of(driver.windowTravelTests, explores));
+  // The exploring windows have counted at a fugacity far below that of saturation, and hold none between two barriers.
+  ASSERT_FALSE(driver.retainedLinks.empty());
+  const auto measured = [](const auto& retained)
+  { return retained.counts.support() > 16.0 && retained.counts.fugacityRatio < 1e-3; };
+  EXPECT_TRUE(std::ranges::any_of(driver.retainedLinks.front(), measured));
+  for (std::size_t id = 0; id < driver.systems.size(); ++id)
+    if (explores(driver.windowTravelTests[id])) EXPECT_TRUE(driver.systems[id].tmmc.localCMatrix.empty());
+
+  ParallelTMMC restored(makeSystem(45), {87.302}, parameters);
+  {
+    std::ofstream stream("exploring.bin", std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << driver;
+  }
+  {
+    std::ifstream stream("exploring.bin", std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  restored.swapModel = model;
+  restored.setup();
+  for (auto* run : {&driver, &restored})
+  {
+    run->extendEquilibration(30000);
+    ASSERT_EQ(run->numberOfEquilibrationCycles, 30000uz);
+    run->runStage(ParallelTMMC::SimulationStage::Equilibration, 30000);
+    EXPECT_EQ(run->cyclesCompletedThisStage, 30000uz);
+  }
+  ASSERT_EQ(driver.systems.size(), restored.systems.size());
+  for (std::size_t id = 0; id < driver.systems.size(); ++id)
+  {
+    EXPECT_EQ(driver.systems[id].tmmc.bias, restored.systems[id].tmmc.bias);
+    EXPECT_EQ(driver.systems[id].tmmc.minMacrostate, restored.systems[id].tmmc.minMacrostate);
+  }
+  ASSERT_EQ(driver.retainedLinks.front().size(), restored.retainedLinks.front().size());
+  for (std::size_t k = 0; k < driver.retainedLinks.front().size(); ++k)
+    EXPECT_EQ(driver.retainedLinks.front()[k].counts.up, restored.retainedLinks.front()[k].counts.up);
 }
