@@ -83,6 +83,7 @@ bool ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::s
                                        std::size_t& fractionalSystem, std::size_t block, bool production,
                                        std::optional<std::size_t> primary)
 {
+  if (swapModel) return swapModel(system, rng);
   const bool trace = production && primary && !fractionalTraces.empty();
   const auto dispatch = [&](std::optional<Move::Types> move)
   {

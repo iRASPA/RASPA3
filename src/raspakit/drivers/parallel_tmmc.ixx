@@ -613,6 +613,9 @@ export struct ParallelTMMC
   void validateFractionalOptions() const;
   void startFractionalTraces();
   void recordFractionalState(std::size_t walkerId, std::uint32_t event);
+  /// For tests: replaces every Monte Carlo move by one swap attempt of a model with known transition probabilities. It
+  /// records the attempt in the transition matrix as a move does, and returns true. Not part of a restart file.
+  std::function<bool(System&, RandomNumber&)> swapModel;
   /// Returns true for a tracked swap attempt during HybridTM exploration.
   bool performSamplingMove(System& system, RandomNumber& rng, std::size_t selectedComponent,
                            std::size_t& fractionalSystem, std::size_t block, bool production,

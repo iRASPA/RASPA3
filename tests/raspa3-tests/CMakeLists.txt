@@ -53,6 +53,7 @@ add_executable(unit_tests_raspa3
   tmmc_restart_state.cpp
   automatic_equilibration.cpp
   parallel_tmmc_converged_bias.cpp
+  parallel_tmmc_swap_model.cpp
   parallel_tmmc_wang_landau_switch.cpp
   transition_matrix_bookkeeping.cpp
   system_mole_fractions.cpp

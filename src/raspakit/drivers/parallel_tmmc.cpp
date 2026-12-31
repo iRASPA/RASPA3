@@ -2011,7 +2011,10 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         MC_Moves::performRandomMovePreInitialization(rng, system, system, selectedComponent, fractionalMoleculeSystem);
         break;
       case SimulationStage::Initialization:
-        MC_Moves::performRandomMoveInitialization(rng, system, system, selectedComponent, fractionalMoleculeSystem);
+        if (swapModel)
+          swapModel(system, rng);
+        else
+          MC_Moves::performRandomMoveInitialization(rng, system, system, selectedComponent, fractionalMoleculeSystem);
         break;
       case SimulationStage::Equilibration:
       {
