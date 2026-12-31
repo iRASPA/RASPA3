@@ -126,6 +126,20 @@ export struct UnitCell
   // to go and how much room a grid spacing stands for.
   double3 perpendicularWidths() const;
 
+  // The bins along each axis of a cell list with bins no narrower than `width` across the cell, and no more of them in
+  // all than `most`, which is the number of things that are put in them. Every search over such a list walks outward
+  // by the width of a bin, so that a wider one is as right as the one asked for.
+  int3 binCounts(double width, std::size_t most) const;
+
+  // The place of a bin in the list of all of them, in the type they are counted in: worked out in the 32 bits of the
+  // counts themselves it runs over from some 1300 bins a side on.
+  static std::size_t binIndex(std::int32_t x, std::int32_t y, std::int32_t z, const int3& counts)
+  {
+    return (static_cast<std::size_t>(z) * static_cast<std::size_t>(counts.y) + static_cast<std::size_t>(y)) *
+               static_cast<std::size_t>(counts.x) +
+           static_cast<std::size_t>(x);
+  }
+
   // The longest body diagonal of the box spanned by the given fraction of each cell vector: (1, 1, 1) is the
   // cell itself, and (1/nx, 1/ny, 1/nz) is one voxel of a grid over it. Half of it is how far a point of the
   // box can be from the nearest of its corners, whatever the shape of the box. The sum of the three vectors

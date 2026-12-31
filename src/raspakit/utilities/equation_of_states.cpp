@@ -175,6 +175,19 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
         "[EquationOfState]: the helium void fraction and the volume of the box must be finite\n");
   }
 
+  // The mole fractions of the species of the fluid. The two ions of a pair swap are one species, the salt, and both
+  // carry its fraction (System::rescaleMolarFractions, where the fractions with the salt counted once add up to one).
+  // The salt is in the mixture once, with the critical constants of the driver of its moves; its partner ion has no
+  // fraction here. Counted for both ions, the fractions of the mixture added up to more than one: a salt by itself
+  // had twice its co-volume and four times its attraction (methane's constants at 300 K and 5 MPa: Z = 0.230 instead
+  // of 0.902), and a gas next to a salt was taken for the wrong phase.
+  const std::vector<std::optional<std::size_t>> pairDriverOf = Component::pairSwapDriverOf(components);
+  std::vector<double> y(components.size());
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    y[i] = components[i].swappable && !pairDriverOf[i].has_value() ? components[i].molFraction : 0.0;
+  }
+
   std::vector<double> a(components.size());
   std::vector<double> b(components.size());
   std::vector<double> A(components.size());
@@ -256,12 +269,12 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
       {
         if (components[i].swappable)
         {
-          Bmix += components[i].molFraction * b[i];
+          Bmix += y[i] * b[i];
           for (std::size_t j = 0; j < components.size(); ++j)
           {
             if (components[j].swappable)
             {
-              Amix += components[i].molFraction * components[j].molFraction * aij[i][j];
+              Amix += y[i] * y[j] * aij[i][j];
             }
           }
         }
@@ -349,7 +362,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           for (std::size_t j = 0; j < static_cast<std::size_t>(numberOfSolutions); ++j)
           {
             double temp = 0.0;
-            for (std::size_t k = 0; k < components.size(); k++) temp += 2.0 * components[k].molFraction * Aij[i][k];
+            for (std::size_t k = 0; k < components.size(); k++) temp += 2.0 * y[k] * Aij[i][k];
 
             // (a root at or below the co-volume is not a fluid: see 'isFluidRoot')
             fugacityCoefficients[i][j] =
@@ -371,7 +384,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           for (std::size_t j = 0; j < static_cast<std::size_t>(numberOfSolutions); ++j)
           {
             double temp = 0.0;
-            for (std::size_t k = 0; k < components.size(); ++k) temp += 2.0 * components[k].molFraction * Aij[i][k];
+            for (std::size_t k = 0; k < components.size(); ++k) temp += 2.0 * y[k] * Aij[i][k];
 
             // (a root at or below the co-volume is not a fluid: see 'isFluidRoot')
             fugacityCoefficients[i][j] =
@@ -397,18 +410,14 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
 
   StableRootSelection stableRoot =
       (numberOfSolutions != 1 && isFluidRoot(compressibility[2], Bmix))
-          ? selectStableRoot(fugacityCoefficients, components.size(),
-                             [&](std::size_t i) { return components[i].swappable ? components[i].molFraction : 0.0; })
+          ? selectStableRoot(fugacityCoefficients, components.size(), [&](std::size_t i) { return y[i]; })
           : StableRootSelection{0uz, FluidState::Unknown};
   if (vaporRoot && numberOfSolutions != 1 && isFluidRoot(compressibility[0], Bmix))
     stableRoot = {0uz, FluidState::Vapor};
   const FluidState singleRootState = singleRootFluidState(
       temperature, pressure, components.size(),
       [&](std::size_t i)
-      {
-        return std::tuple{components[i].swappable ? components[i].molFraction : 0.0,
-                          components[i].criticalTemperature, components[i].criticalPressure};
-      });
+      { return std::tuple{y[i], components[i].criticalTemperature, components[i].criticalPressure}; });
 
   // The molecules of the bulk fluid in the excess volume, and the density of that fluid. The gas constant, the
   // Avogadro constant and the cubic Angstrom are SI numbers and belong to the RASPA units only: in reduced units
@@ -429,6 +438,19 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
     return (component.molFraction * pressure / (Z * Units::MolarGasConstant * temperature)) * component.totalMass /
            1000.0;
   };
+
+  // The partner ion of a pair swap has the coefficient of its salt: the one given for the driver, or else the one
+  // computed for it. (Its own critical constants would describe a second fluid that is not in the mixture.) One given
+  // for the partner itself is kept below, as everywhere. The excess molecules and the density are per ion: the number
+  // of the salt, and the mass of the ion.
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (!components[i].swappable || !pairDriverOf[i].has_value()) continue;
+    const std::size_t driver = pairDriverOf[i].value();
+    fugacityCoefficients[i] = fugacityCoefficients[driver];
+    if (!components[i].fugacityCoefficient.has_value() && components[driver].fugacityCoefficient.has_value())
+      components[i].fugacityCoefficient = components[driver].fugacityCoefficient;
+  }
 
   // get the gas-phase fugacity coefficient
   for (std::size_t i = 0; i < components.size(); ++i)

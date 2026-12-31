@@ -330,10 +330,14 @@ DEVICE_FUNCTION float3 dipoleFactorsAndPotential(float rr, bool exclusion, CONST
     return (2.0f * aa * scale) * integrals * FLOAT3(1.0f, -2.0f*aa, 4.0f*aa*aa);
   }
   if (rr == 0.0f) return FLOAT3(0.0f);
-  const float r = sqrt(rr), x = p->alpha * r;
+  // (the closest distance of the pair kernel, as for the Lennard-Jones term of the framework below: the third factor
+  // grows as 1/r^7 and is beyond a float under 2.6e-5 Angstrom, and an infinity times a component of the separation
+  // or of a dipole that is zero is no number. An exclusion that gets here is past the reach of the series.)
+  const float held = fmax(rr, 1.0e-4f);
+  const float r = sqrt(held), x = p->alpha * r;
   *potential = c * (exclusion ? -erf(x) : erfc(x)) / r;
-  const float gaussian = scale * exp(-x2);
-  const float inverseRR = 1.0f / rr;
+  const float gaussian = scale * exp(-aa * held);
+  const float inverseRR = 1.0f / held;
   const float f1 = -(*potential + gaussian) * inverseRR;
   const float f2 = (2.0f * aa * gaussian - 3.0f * f1) * inverseRR;
   return FLOAT3(f1, f2, (-4.0f * aa * aa * gaussian - 5.0f * f2) * inverseRR);
@@ -381,18 +385,21 @@ DEVICE_FUNCTION float3 mutualFactors(float rr, bool exclusion, float thole, floa
   float3 f = dipoleFactors(rr, true, p);
   if (rr == 0.0f) return f - FLOAT3(c*exponent,0.0f,0.0f);
   const float decay = exp(-t);
-  const float inv = 1.0f/rr;
   if (t < 0.05f)
   {
     // The series of the three factors with the power of r they share with 1/r^3, 1/r^5 and 1/r^7 divided out
     // (t / r^3 is the exponent): for two sites that nearly meet t^2 is zero in single precision and 1/r^7 is not
-    // a number of it, and their product was not one either.
+    // a number of it, and their product was not one either. (The third factor keeps a 1/r, taken no closer than the
+    // 1e-10 Angstrom of the host, see 'dampedRadial'.)
     const float l3 = 1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)));
     const float l5 = 0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f));
     const float l7 = l5 - 0.6f*decay;
     const float r = sqrt(rr), scale = c*exponent;
-    return f + scale*FLOAT3(-l3,3.0f*exponent*l5*r,-15.0f*exponent*l7/r);
+    return f + scale*FLOAT3(-l3,3.0f*exponent*l5*r,-15.0f*exponent*l7/fmax(r,1.0e-10f));
   }
+  // (here and not before the series, which has no use for it: 1/r^2 of two sites that nearly meet is not a number of
+  // single precision)
+  const float inv = 1.0f/rr;
   const float l3 = 1.0f-decay;
   const float l5 = l3-t*decay;
   const float l7 = l5 - 0.6f*t*t*decay;

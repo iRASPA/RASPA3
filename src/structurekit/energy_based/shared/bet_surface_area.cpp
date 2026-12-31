@@ -339,15 +339,47 @@ bool physicalLine(const LinearFit &fit, double saturationLoading)
          !(saturationLoading > 0.0 && capacity > saturationLoading);
 }
 
+// The loadings that were given for one pressure: 'number' points of the isotherm from 'first' on, and their mean. An
+// isotherm can hold several (repeated runs, or both branches of a loop merged into one).
+//
+// Whatever is asked of the isotherm along the pressure, whether n (1 - x) rises, whether the BET plot turns down, at
+// which pressure a loading is reached, is asked of the mean. Asked of the loadings one by one, the spread between
+// two of them at one pressure counted as a fall of the isotherm: with loadings two parts in a hundred to either side
+// of an exact BET isotherm there was no window left, and with smaller ones whether a window passed, and the pressure
+// that a loading was read at, followed the order in which they were given. The line is fitted through all of them.
+struct PressureGroup
+{
+  std::size_t first{};
+  std::size_t number{};
+  IsothermPoint mean{};
+};
+
+std::vector<PressureGroup> groupByPressure(std::span<const IsothermPoint> points)
+{
+  std::vector<PressureGroup> groups;
+  for (std::size_t index = 0; index < points.size(); ++index)
+  {
+    const auto &point = points[index];
+    if (groups.empty() || point.relativePressure != groups.back().mean.relativePressure)
+      groups.push_back({index, 0, {point.relativePressure, 0.0}});
+    auto &group = groups.back();
+    group.mean.moleculesPerCell +=
+        (point.moleculesPerCell - group.mean.moleculesPerCell) / static_cast<double>(++group.number);
+  }
+  return groups;
+}
+
 // The running maximum indexes the first crossing even if the loading dips.
-// Interpolate using the two actual samples bracketing the crossing.
+// Interpolate using the two actual pressures bracketing the crossing, each with the mean of its loadings.
 struct MonolayerPressure
 {
-  std::span<const IsothermPoint> points;
+  std::vector<IsothermPoint> points;
   std::vector<double> maximumLoading;
 
-  explicit MonolayerPressure(std::span<const IsothermPoint> samples) : points(samples)
+  explicit MonolayerPressure(std::span<const PressureGroup> groups)
   {
+    points.reserve(groups.size());
+    for (const auto &group : groups) points.push_back(group.mean);
     maximumLoading.reserve(points.size());
     for (const auto &point : points)
       maximumLoading.push_back(std::max(maximumLoading.empty() ? 0.0 : maximumLoading.back(), point.moleculesPerCell));
@@ -407,20 +439,13 @@ struct MonolayerMaximum
   WindowFit straightest{};
 };
 
-// One loading per pressure, the mean of those that were given for it.
-std::vector<IsothermPoint> onePerPressure(std::span<const IsothermPoint> points)
+// One loading per pressure, the mean of those that were given for it, where there is one between zero and saturation.
+std::vector<IsothermPoint> onePerPressure(std::span<const PressureGroup> groups)
 {
   std::vector<IsothermPoint> means;
-  for (std::size_t index = 0; index < points.size();)
+  for (const auto &group : groups)
   {
-    const double x = points[index].relativePressure;
-    double loading = 0.0;
-    std::size_t count = 0;
-    do
-    {
-      loading += (points[index].moleculesPerCell - loading) / static_cast<double>(++count);
-      ++index;
-    } while (index < points.size() && points[index].relativePressure == x);
+    const auto [x, loading] = group.mean;
     if (!(x > 0.0) || !(x < 1.0) || !(loading > 0.0) || !isBoundedValue(loading)) continue;
     means.push_back({x, loading});
   }
@@ -456,46 +481,65 @@ std::vector<MonolayerMaximum> monolayerMaxima(std::span<const IsothermPoint> mea
 // A nearly level maximum can move by a sample under very small changes
 // in loading. Permit a contiguous extension past the peak, stopping at
 // the first real fall. Never cross a valley to a later filling step.
-std::span<const IsothermPoint> risingWithPlateau(std::span<const IsothermPoint> points, std::size_t count)
+// (The rise ends at the last of the first 'count' pressures, and the fall is measured from the mean there. A pressure
+// of the level top is taken with all the loadings that were given for it, or not at all.)
+std::span<const PressureGroup> risingWithPlateau(std::span<const PressureGroup> groups, std::size_t count)
 {
   if (count == 0) return {};
-  // The fall is measured from the peak: the largest n(1-x) at the pressure that the rise ends at. Of several
-  // loadings that were given for that pressure it is that of the highest, wherever it stands among them. Measured
-  // from the last of them, the limit followed the order in which they came: with a lower one last, a fall of more
-  // than the tolerance from the peak still counted as its level top, and the windows reached across it.
-  const double peakPressure = points[count - 1].relativePressure;
-  double peak = ordinate(points[count - 1]);
-  for (std::size_t index = count - 1; index > 0 && points[index - 1].relativePressure == peakPressure; --index)
-  {
-    peak = std::max(peak, ordinate(points[index - 1]));
-  }
-  const double threshold = (1.0 - sampledFallTolerance) * peak;
-  // A pressure of the level top is taken with all the loadings that were given for it, or not at all when one of
-  // them is below the limit. Taken one by one, those that came before the first low one were in and the others out:
-  // a window could end on some of the loadings of a pressure, and on which of them was a matter of their order.
-  while (count < points.size() && points[count].relativePressure <= 0.30)
-  {
-    std::size_t end = count;
-    bool level = true;
-    do
-    {
-      level = level && ordinate(points[end]) >= threshold;
-      ++end;
-    } while (end < points.size() && points[end].relativePressure == points[count].relativePressure);
-    if (!level) break;
-    count = end;
-  }
-  return points.first(count);
+  const double threshold = (1.0 - sampledFallTolerance) * ordinate(groups[count - 1].mean);
+  while (count < groups.size() && groups[count].mean.relativePressure <= 0.30 &&
+         ordinate(groups[count].mean) >= threshold)
+    ++count;
+  return groups.first(count);
 }
 
-WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
+// The points of a window that grows by one pressure at a time, and whether it can still be a BET line.
+struct GrowingWindow
+{
+  std::span<const IsothermPoint> points;
+  LineSums sums{};
+  double highest{};   // of the n (1 - x) so far
+  double highestY{};  // of the x / (n (1 - x)) so far
+  double minLoading{};
+  double maxLoading{};
+  std::size_t distinct{};
+
+  // Adds the next pressure with all the loadings that were given for it. False where the window cannot go on, and no
+  // longer one with it: at a fall of n (1 - x) or of the BET plot (of the means, see 'PressureGroup'), or at a
+  // loading that has no place in the plot.
+  bool add(const PressureGroup &group)
+  {
+    const double x = group.mean.relativePressure;
+    const double rise = ordinate(group.mean);
+    if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) return false;
+    const double y = x / rise;
+    if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) return false;
+    // A fixed-window refit must select exactly the same samples, including ties.
+    for (const auto &point : points.subspan(group.first, group.number))
+    {
+      const double single = ordinate(point);
+      if (!(single > 0.0) || !isBoundedValue(x / single)) return false;
+      sums.add(x, x / single);
+    }
+    highest = std::max(highest, rise);
+    highestY = std::max(highestY, y);
+    minLoading = distinct ? std::min(minLoading, group.mean.moleculesPerCell) : group.mean.moleculesPerCell;
+    maxLoading = distinct ? std::max(maxLoading, group.mean.moleculesPerCell) : group.mean.moleculesPerCell;
+    ++distinct;
+    return true;
+  }
+};
+
+// ('count' is the number of pressures up to the ceiling)
+WindowFit sampledWindow(std::span<const IsothermPoint> points, std::span<const PressureGroup> groups,
+                        std::size_t count, double saturationLoading)
 {
   constexpr double roundoff = 1.e-12;
   if (count == 0) return {};
-  const double peakPressure = points[count - 1].relativePressure;
-  const auto rising = risingWithPlateau(points, count);
+  const double peakPressure = groups[count - 1].mean.relativePressure;
+  const auto rising = risingWithPlateau(groups, count);
   // A fallback line may reach its monolayer outside the search region.
-  const MonolayerPressure monolayer(points);
+  const MonolayerPressure monolayer(groups);
   // Each pair of endpoints costs one update to the regression and the largest
   // n(1-x) so far. A fall from that maximum also invalidates all longer prefixes.
   WindowFit chosen{};
@@ -520,32 +564,18 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
   double selectedVariance = 0.0;
   for (std::size_t first = 0; first < rising.size(); ++first)
   {
-    const double low = rising[first].relativePressure;
-    if (!(low > 0.0) || (first && low == rising[first - 1].relativePressure)) continue;
-    LineSums sums;
-    double highest = 0.0;
-    double highestY = 0.0;
-    double minLoading = rising[first].moleculesPerCell;
-    double maxLoading = minLoading;
-    std::size_t distinct = 0;
+    const double low = rising[first].mean.relativePressure;
+    if (!(low > 0.0)) continue;
+    GrowingWindow window{.points = points};
     for (std::size_t last = first; last < rising.size(); ++last)
     {
-      const double high = rising[last].relativePressure;
+      const double high = rising[last].mean.relativePressure;
       if (chosen.consistent && high > std::max(peakPressure, chosen.high)) break;
-      const double rise = ordinate(rising[last]);
-      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
-      highest = std::max(highest, rise);
-      minLoading = std::min(minLoading, rising[last].moleculesPerCell);
-      maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
-      const double y = high / rise;
-      if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) break;
-      highestY = std::max(highestY, y);
-      sums.add(high, y);
-      // A fixed-window refit must select exactly the same samples, including ties.
-      if (last + 1 < rising.size() && high == rising[last + 1].relativePressure) continue;
-      if (++distinct < minimumPoints || high < minimumRatio * low) continue;
+      if (!window.add(rising[last])) break;
+      const std::size_t distinct = window.distinct;
+      if (distinct < minimumPoints || high < minimumRatio * low) continue;
 
-      const LinearFit fit = sums.line();
+      const LinearFit fit = window.sums.line();
       if (!physicalLine(fit, saturationLoading)) continue;
       const double capacity = 1.0 / (fit.slope + fit.intercept);
 
@@ -553,7 +583,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       // necessary, then compare the lines. A longer extension often gives a
       // straighter line simply by including more of the saturated tail.
       const bool lessExtension = chosen.consistent && chosen.high > peakPressure && high < chosen.high;
-      const double gap = (capacity - std::clamp(capacity, minLoading, maxLoading)) / capacity;
+      const double gap = (capacity - std::clamp(capacity, window.minLoading, window.maxLoading)) / capacity;
       const bool eligible = fit.rSquared >= minimumRSquared && gap == 0.0;
       // Skip the crossing lookup if even zero pressure error cannot win.
       if (chosen.consistent && !eligible) continue;
@@ -571,7 +601,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       {
         if (lessExtension) candidates.clear();
         const double misfit = 1.0 - fit.rSquared;
-        const double variance = relativeVariance(fit, sums.count);
+        const double variance = relativeVariance(fit, window.sums.count);
         if (std::ranges::none_of(candidates, [&](const Candidate &other)
                                  { return other.misfit <= misfit && other.variance <= variance; }))
         {
@@ -598,7 +628,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       selectedCrossing = observed.has_value();
       selectedScore = score;
       selectedCount = distinct;
-      if (allFour) selectedVariance = relativeVariance(fit, sums.count);
+      if (allFour) selectedVariance = relativeVariance(fit, window.sums.count);
     }
   }
 
@@ -621,30 +651,25 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
 // others are wrong: which window ends up first can turn on a single pressure at a flat maximum, or on the last digits
 // of R². Hence all of them count here, and with equal rights.
 // Each of the 'maxima' of n (1 - x)² learns which of these windows contain it.
-std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const IsothermPoint> points, std::size_t count,
+std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const IsothermPoint> points,
+                                                             std::span<const PressureGroup> groups, std::size_t count,
                                                              double saturationLoading,
                                                              std::span<MonolayerMaximum> maxima = {})
 {
-  const auto rising = risingWithPlateau(points, count);
-  const MonolayerPressure monolayer(points);
-  // The width in ln x that a pressure stands for, half of the way to either neighbour. Repeated pressures share it:
-  // the neighbours are the pressures next below and next above, not the points next in the list. Taken from those,
-  // a pressure given twice had half its width at the first point and the other half at the last, and a window that
-  // begins or ends there (it begins at the first point of a pressure and ends at the last) was weighted with the one
-  // half; at either end of the isotherm that half was zero, and the only window there is could be dropped with it.
+  const auto rising = risingWithPlateau(groups, count);
+  const MonolayerPressure monolayer(groups);
+  // The width in ln x that a pressure stands for, half of the way to either neighbour, whatever the number of the
+  // loadings that were given for it.
   std::vector<double> width(rising.size());
   for (std::size_t i = 0; i < rising.size(); ++i)
   {
-    const double here = rising[i].relativePressure;
-    std::size_t below = i, above = i;
-    while (below > 0 && rising[below].relativePressure == here) --below;
-    while (above + 1 < rising.size() && rising[above].relativePressure == here) ++above;
+    const double here = rising[i].mean.relativePressure;
     // (a neighbour below at zero pressure, the origin of an isotherm that is given with it, is no neighbour in
     // ln x: the first positive pressure is then the lowest, as it is without that point. Taken as the neighbour,
     // it left that pressure a width of zero, and every window that begins there a weight of zero.)
-    double low = std::min(rising[below].relativePressure, here);
+    double low = i > 0 ? rising[i - 1].mean.relativePressure : here;
     if (!(low > 0.0)) low = here;
-    const double high = std::max(rising[above].relativePressure, here);
+    const double high = i + 1 < rising.size() ? rising[i + 1].mean.relativePressure : here;
     width[i] = low > 0.0 && high > low ? 0.5 * std::log(high / low) : 0.0;
   }
 
@@ -652,31 +677,19 @@ std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const Iso
   double sum = 0.0, weights = 0.0;
   for (std::size_t first = 0; first < rising.size(); ++first)
   {
-    const double low = rising[first].relativePressure;
-    if (!(low > 0.0) || (first && low == rising[first - 1].relativePressure)) continue;
-    LineSums sums;
-    double highest = 0.0, highestY = 0.0;
-    double minLoading = rising[first].moleculesPerCell, maxLoading = minLoading;
-    std::size_t distinct = 0;
+    const double low = rising[first].mean.relativePressure;
+    if (!(low > 0.0)) continue;
+    GrowingWindow window{.points = points};
     for (std::size_t last = first; last < rising.size(); ++last)
     {
-      const double high = rising[last].relativePressure;
-      const double rise = ordinate(rising[last]);
-      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
-      highest = std::max(highest, rise);
-      minLoading = std::min(minLoading, rising[last].moleculesPerCell);
-      maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
-      const double y = high / rise;
-      if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) break;
-      highestY = std::max(highestY, y);
-      sums.add(high, y);
-      if (last + 1 < rising.size() && high == rising[last + 1].relativePressure) continue;
-      if (++distinct < minimumPoints || high < minimumRatio * low) continue;
+      const double high = rising[last].mean.relativePressure;
+      if (!window.add(rising[last])) break;
+      if (window.distinct < minimumPoints || high < minimumRatio * low) continue;
 
-      const LinearFit fit = sums.line();
+      const LinearFit fit = window.sums.line();
       if (!physicalLine(fit, saturationLoading) || fit.rSquared < minimumRSquared) continue;
       const double capacity = 1.0 / (fit.slope + fit.intercept);
-      if (capacity < minLoading || capacity > maxLoading) continue;
+      if (capacity < window.minLoading || capacity > window.maxLoading) continue;
       const auto observed = monolayer.at(capacity);
       if (!observed || *observed < low || *observed > high) continue;
       const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
@@ -706,7 +719,8 @@ std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const Iso
 
 // Preserve the calibrated pressure ranges for the synthetic site and lattice
 // models and the interpolated NLDFT curve. These are independent of WHAM/TMMC.
-WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLoading, double xCap, bool onCurve)
+WindowFit modelWindow(std::span<const IsothermPoint> points, std::span<const PressureGroup> groups,
+                      double saturationLoading, double xCap, bool onCurve)
 {
   std::vector<WindowFit> admissible;
   // Rouquerol's first criterion inside a window: n(1-x) does not fall between its points. The ceiling is the
@@ -717,16 +731,16 @@ WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLo
   const auto risesWithin = [&](double low, double high)
   {
     double highest = -1.0;
-    for (const IsothermPoint &point : points)
+    for (const PressureGroup &group : groups)
     {
-      if (point.relativePressure < low || point.relativePressure > high) continue;
-      const double rise = point.moleculesPerCell * (1.0 - point.relativePressure);
+      if (group.mean.relativePressure < low || group.mean.relativePressure > high) continue;
+      const double rise = ordinate(group.mean);
       if (rise < highest * (1.0 - fallTolerance)) return false;
       highest = std::max(highest, rise);
     }
     return true;
   };
-  const MonolayerPressure monolayer(points);
+  const MonolayerPressure monolayer(groups);
   // A window is held to the pressures there are points at. One that began below the first of them was fitted from that
   // point on and written down with the pressure it asked for, and of two such windows, which are the same fit, the
   // one that asked for less was taken for the wider.
@@ -886,43 +900,44 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 
   // Stop at the maximum of n(1-x) in the BET region. Include one point
   // beyond 0.30 to detect a continued rise, but ignore later mesopore steps.
-  // (One pressure, with all the loadings that were given for it: with only the first of them, whether the rise
-  // continues followed the order in which they came.)
+  // (Of the mean at each pressure, see 'PressureGroup': the highest of several loadings put the maximum where the
+  // isotherm still rises.)
   const std::span<const IsothermPoint> points(result.isotherm);
+  const std::vector<PressureGroup> groups = groupByPressure(points);
+  const auto riseOf = [](const PressureGroup &group) { return ordinate(group.mean); };
   std::size_t count = 0;
-  while (count < points.size() && points[count].relativePressure <= 0.30) ++count;
-  std::size_t beyond = std::min(count + 1, points.size());
-  while (beyond < points.size() && points[beyond].relativePressure == points[count].relativePressure) ++beyond;
-  const auto region = points.first(beyond);
-  const auto peak = std::ranges::max_element(region, {}, ordinate);
-  double xCap = onCurve ? maximumOnCurve(region) : peak->relativePressure;
+  while (count < groups.size() && groups[count].mean.relativePressure <= 0.30) ++count;
+  const auto region = std::span(groups).first(std::min(count + 1, groups.size()));
+  const auto peak = std::ranges::max_element(region, {}, riseOf);
+  // (a curve has one loading at each pressure, and its points are the groups)
+  double xCap = onCurve ? maximumOnCurve(points.first(region.size())) : peak->mean.relativePressure;
   if (reading == WindowReading::Model)
   {
     // Preserve the model's convention of taking the start of a flat peak.
-    const double threshold = 0.999 * ordinate(*peak);
-    for (const auto &point : region)
-      if (ordinate(point) >= threshold)
+    const double threshold = 0.999 * riseOf(*peak);
+    for (const auto &group : region)
+      if (riseOf(group) >= threshold)
       {
-        xCap = point.relativePressure;
+        xCap = group.mean.relativePressure;
         break;
       }
   }
   xCap = std::min(xCap, 0.30);
-  while (count > 0 && points[count - 1].relativePressure > xCap) --count;
-  const auto rising = points.first(count);
+  while (count > 0 && groups[count - 1].mean.relativePressure > xCap) --count;
+  const auto rising = points.first(count ? groups[count - 1].first + groups[count - 1].number : 0uz);
   auto [chosen, xLow, xHigh, consistent] = onCurve || reading == WindowReading::Model
-                                             ? modelWindow(points, result.saturationLoading, xCap, onCurve)
-                                             : sampledWindow(points, count, result.saturationLoading);
+                                             ? modelWindow(points, groups, result.saturationLoading, xCap, onCurve)
+                                             : sampledWindow(points, groups, count, result.saturationLoading);
   if (!consistent && !onCurve && reading != WindowReading::Model)
   {
     // Inspect only the original rise, excluding the tolerated plateau extension.
     // The sparse fallback below would otherwise fit straight across the step.
     double highestY = 0.0;
-    for (const auto &point : rising)
+    for (const auto &group : std::span(groups).first(count))
     {
-      const double rise = ordinate(point);
+      const double rise = riseOf(group);
       if (!(rise > 0.0)) continue;
-      const double y = point.relativePressure / rise;
+      const double y = group.mean.relativePressure / rise;
       if (!isBoundedValue(y)) continue;
       if (y < minimumBETOrdinateFraction * highestY)
       {
@@ -962,9 +977,9 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
       // capacity that follows the choice of the window, by 5 to 13% over the windows that pass in most argon
       // isotherms of zeolites and metal-organic frameworks, and which window came first could turn on the noise:
       // MRT gave 497 and 476 m²/g with two methods of sampling the same isotherm, and 493 and 491 m²/g at this point.
-      const auto means = onePerPressure(points);
+      const auto means = onePerPressure(groups);
       auto maxima = monolayerMaxima(means);
-      result.validWindows = findValidWindows(points, count, result.saturationLoading, maxima);
+      result.validWindows = findValidWindows(points, groups, count, result.saturationLoading, maxima);
       std::erase_if(maxima, [](const MonolayerMaximum &maximum) { return !maximum.windows; });
       const auto point = std::ranges::max_element(maxima, {}, &MonolayerMaximum::product);
       if (point != maxima.end())
@@ -1731,7 +1746,7 @@ BETSurfaceArea BETSurfaceArea::fromIsothermMonolayerPoint(std::vector<IsothermPo
   result.windowLow = reference.searchLow;
   result.windowHigh = reference.searchHigh;
   result.plateauReading = false;
-  const auto means = onePerPressure(result.isotherm);
+  const auto means = onePerPressure(groupByPressure(result.isotherm));
   const auto index = monolayerPointIndex(means, reference.searchLow, reference.searchHigh);
   if (!index) return result;
   const auto point = monolayerPointThrough(means[*index - 1], means[*index], means[*index + 1]);

@@ -396,6 +396,18 @@ TEST(mbx_host_and_input_fixes, a_deferred_energy_of_the_bare_host_is_not_subtrac
   EXPECT_EQ(restored.mbx.frameworkPermanentEnergy, -12.5);
 }
 
+// No pressure is reported with MBX next to a framework, rigid or not, and the name of the estimator says so. Next to a
+// flexible one it named the molecular virial, of which there was no value.
+TEST(mbx_host_and_input_fixes, no_pressure_estimator_is_named_with_a_flexible_framework_either)
+{
+  System system = makeTwoAtomHost();
+  for (const bool rigid : {true, false})
+  {
+    system.framework->rigid = rigid;
+    EXPECT_EQ(system.mbxPressureEstimator(), "not computed: no pressure is reported with a framework") << rigid;
+  }
+}
+
 // The flag of an energy that was put off is taken away by the evaluation that makes up for it, once there is a number.
 // It was cleared before: an evaluation that failed left the zero in the place of the energy without the flag, and the
 // system could be written to a restart file with it.

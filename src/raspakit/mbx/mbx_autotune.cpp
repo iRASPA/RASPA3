@@ -575,7 +575,10 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
             result.ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count() /
                         static_cast<double>(a.tuneSteps);
             result.timedStats = counters.since(statsAtTimedStart);
-            result.evaluations = result.timedStats.exactCalls - result.timedStats.exactHits;
+            // (the evaluations that reached MBX. The energies that were remembered are counted apart in 'exactHits' and
+            // are no part of these: taken off here as well, a sample with as many of them as evaluations counted none,
+            // and one with more wrapped around, so that a candidate was refused or taken for the wrong reason)
+            result.evaluations = result.timedStats.exactCalls;
             result.gpuCalls = result.timedStats.gpuPMECalls;
             result.packed = result.timedStats.packedTermCalls;
             result.fallback =

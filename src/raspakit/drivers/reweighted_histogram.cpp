@@ -3224,6 +3224,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   // pressure grid (fugacity coefficients from the Peng-Robinson equation of state at every point)
   // the fluid the walkers ran with: every component at its mole fraction, so that the reweighted fugacity of the
   // adsorbate, y phi(P) P, reproduces the walkers' own y phi P at their pressure
+  // (the pair swaps are refused by this driver, so that no component is the partner ion of another, whose fraction
+  // the mixture would count twice: see EquationOfState::computeComponentFluidProperties)
   std::vector<EquationOfState::FluidInput> fluidInputs;
   for (const Component& component : front.components)
   {

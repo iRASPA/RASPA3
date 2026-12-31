@@ -11,6 +11,8 @@ import crystal;
 import pair_interactions;
 import voronoi_network;
 import pore_accessibility;
+import channel_analysis;
+import sampled_structure;
 import voronoi_accessible_volume;
 import voronoi_surface_area;
 import exact_surface_patches;
@@ -48,6 +50,123 @@ void expectTheImagesToBeOfTheAtomsKept(const PoreAccessibility& accessibility, c
 }
 
 }  // namespace
+
+// A cell list has bins for the things that are in it and not for the length of the cell. A needle of a cell, long along
+// one axis and thinner than a bin along the two others, had a bin for every few hundredths of an Ångström of it, and a
+// cell longer than that more of them than an integer counts. The counts of an ordinary cell are what they were.
+TEST(accessibility_and_sampled_route_fixes, a_needle_of_a_cell_has_no_more_bins_than_atoms)
+{
+  const auto total = [](const int3& counts)
+  { return static_cast<std::size_t>(counts.x) * static_cast<std::size_t>(counts.y) * static_cast<std::size_t>(counts.z); };
+
+  // (a bin of the width that holds four atoms on average, as the lists take it)
+  for (const double3 lengths : {double3(1.0e9, 1.0e-2, 1.0e-2), double3(1.0e-4, 1.0e11, 1.0e-4),
+                                double3(1.0e6, 1.0e6, 1.0e-6), double3(3000.0, 3.0, 3.0)})
+  {
+    const UnitCell needle(lengths.x, lengths.y, lengths.z);
+    for (const std::size_t atoms : {1uz, 4uz, 100uz})
+    {
+      const double width = std::cbrt(needle.volume / std::max(1.0, static_cast<double>(atoms) / 4.0));
+      const int3 counts = needle.binCounts(width, atoms);
+      EXPECT_LE(total(counts), atoms) << lengths.x << " " << lengths.y << " " << lengths.z;
+      EXPECT_GE(std::min({counts.x, counts.y, counts.z}), 1);
+    }
+  }
+  // nothing that can be counted by: one bin
+  EXPECT_EQ(total(UnitCell(10.0, 10.0, 10.0).binCounts(0.0, 100)), 1uz);
+
+  const int3 ordinary = UnitCell(20.0, 30.0, 42.0).binCounts(5.0, 1000);
+  EXPECT_EQ(ordinary.x, 4);
+  EXPECT_EQ(ordinary.y, 6);
+  EXPECT_EQ(ordinary.z, 8);
+
+  // The place of a bin in the list is worked out in the type of the list: past 2^31 it was a negative number.
+  const int3 many(1048576, 1048576, 4);
+  EXPECT_EQ(UnitCell::binIndex(7, 5, 3, many), (3uz * 1048576uz + 5uz) * 1048576uz + 7uz);
+
+  // The two lists that were without a limit, over a cell that a search still gets across: the answers are those of
+  // the distances to the atoms.
+  const UnitCell box(3000.0, 3.0, 3.0);
+  const std::vector<double3> fractional{double3(0.1, 0.5, 0.5), double3(0.4, 0.5, 0.5)};
+  VoronoiNetwork network;
+  network.unitCell = box;
+  network.atomPositionsFractional = fractional;
+  network.atomRadii = {1.0, 1.0};
+  network.atomNodeVectors.assign(2, {});
+  const PoreAccessibility accessibility =
+      PoreAccessibility::createFromNetwork(std::move(network), PoreAccessibility::Metric::Clearance);
+  EXPECT_LE(total(accessibility.gridSize), 2uz);
+  EXPECT_EQ(accessibility.bins.size(), total(accessibility.gridSize));
+  EXPECT_NEAR(accessibility.clearance(double3(310.0, 1.5, 1.5)), 9.0, 1.0e-9);
+
+  SampledStructure structure;
+  structure.name = "needle";
+  structure.unitCell = box;
+  structure.positions = {box.cell * fractional[0], box.cell * fractional[1]};
+  structure.radii = {1.0, 1.0};
+  // (as seen by the second atom, whose own sphere is passed over)
+  EXPECT_TRUE(structure.overlaps(double3(300.5, 1.5, 1.5), 1));
+  EXPECT_FALSE(structure.overlaps(double3(310.0, 1.5, 1.5), 1));
+  EXPECT_LE(total(structure.neighborGrid.gridSize), 2uz);
+}
+
+// The lift a point of a pocket is in, in a sheared cell: a = (5, 0, 0), b = (145, 5, 0), c = (0, 0, 5). A node made of
+// several vertices stands a little off the copy that decides the point, here 0.09 Å along y, a tenth of an Ångström
+// being what vertices are gathered over. In fractions of the cell that is (-0.522, 0.018, 0): rounded one by one they
+// gave the vector -a, and the piece of the pocket was put a cell vector away from the rest.
+TEST(accessibility_and_sampled_route_fixes, a_small_way_off_a_node_is_no_lattice_vector_in_a_sheared_cell)
+{
+  const UnitCell sheared(double3x3(double3(5.0, 0.0, 0.0), double3(145.0, 5.0, 0.0), double3(0.0, 0.0, 5.0)));
+  const double3 centre(2.5, 2.5, 2.5);
+  const double3 beside(1.3, 1.2, 1.1);
+  const auto pocketAbout = [&](const double3& offTheNode)
+  {
+    // One atom in the corner of the cell and one node in the middle, which is a pocket: no edge leaves it. The atom
+    // sees the vertex the node was made of 'offTheNode' away from where the node stands.
+    VoronoiNetwork network;
+    network.unitCell = sheared;
+    network.atomPositionsFractional = {double3::fract(sheared.inverseCell * double3(0.0, 0.0, 0.0))};
+    network.atomRadii = {1.0};
+    network.nodes = {VoronoiNode{.position = centre,
+                                 .fractional = double3::fract(sheared.inverseCell * centre),
+                                 .radius = 3.0,
+                                 .maximalRadius = 3.0,
+                                 .maximalPosition = centre,
+                                 .atomIndices = {0}}};
+    network.atomNodeVectors = {{{0uz, centre + offTheNode}}};
+    return PoreAccessibility::createFromNetwork(std::move(network), PoreAccessibility::Metric::Clearance);
+  };
+
+  // the way of 0.09 Å is more than half of the first cell vector in the fractions of it
+  ASSERT_GT(std::abs((sheared.inverseCell * double3(0.0, 0.09, 0.0)).x), 0.5);
+  std::optional<int3> atTheNode;
+  for (const double3 offTheNode : {double3(0.0, 0.0, 0.0), double3(0.0, 0.09, 0.0), double3(0.0, -0.09, 0.0)})
+  {
+    SCOPED_TRACE(offTheNode.y);
+    PoreAccessibility accessibility = pocketAbout(offTheNode);
+    ASSERT_EQ(accessibility.channels.pores.size(), 1uz);
+    ASSERT_FALSE(accessibility.channels.pores.front().isChannel);
+    // (without the free ball of the node the point is decided by what its nearest atom sees)
+    accessibility.nodeClearance.assign(1, 0.0);
+    accessibility.nodeBinMaximumClearance.assign(accessibility.nodeBinMaximumClearance.size(), 0.0);
+    accessibility.maximumNodeClearance = 0.0;
+    const PointClassification here = accessibility.classify(beside);
+    ASSERT_EQ(here.poreId, 0);
+    if (!atTheNode) atTheNode = here.latticeOffset;
+    // the point is next to the node as it stands in the home cell: no cell vector is between them
+    EXPECT_EQ(here.latticeOffset, *atTheNode);
+    EXPECT_EQ(here.latticeOffset, int3(0, 0, 0));
+    // and the copies of the point in other cells answer with those cells
+    for (const int3 cells : {int3(0, 0, 0), int3(1, 0, 0), int3(-2, 1, 0)})
+    {
+      const double3 shift = sheared.cell * double3(static_cast<double>(cells.x), static_cast<double>(cells.y),
+                                                   static_cast<double>(cells.z));
+      const PointClassification classification = accessibility.classify(beside + shift);
+      ASSERT_EQ(classification.poreId, 0);
+      EXPECT_EQ(classification.latticeOffset, -cells);
+    }
+  }
+}
 
 // Two atoms in a cell of ten Ångström: one of radius one that the network has two cells below the home cell, at
 // the fraction -1.3, and a small one at 0.65. The copy of the first in the home cell is at 7 Å, and a point

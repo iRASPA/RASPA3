@@ -6,6 +6,7 @@ import finite_value;
 import uint3;
 import double3;
 import unit_cell;
+import randomnumbers;
 import crystal;
 import pair_interactions;
 import blocking_spheres;
@@ -233,21 +234,19 @@ TEST(bet_window_and_lattice_fixes, a_level_step_of_a_curve_that_goes_on_rising_i
   EXPECT_FALSE(BETSurfaceArea::monolayerPointIndex(longStep, 0.0, 1.0));
 }
 
-// Two loadings at the pressure where n(1-x) is largest, one of them 1.5% below the other, and behind that pressure a
-// fall of 2% and a slow rise back: a valley, which no window may reach across. How far the level top runs is measured
-// from the peak, the higher of the two loadings. It was measured from the one that came last: with the lower one last
-// a fall of 2% from the peak was within a hundredth of that one, the windows went on over the valley, and the fit was
-// the line through the five pressures behind it, at 91% of the capacity that the other order gave.
-TEST(bet_window_and_lattice_fixes, the_level_top_is_measured_from_the_highest_loading_at_the_peak_pressure)
+// Two loadings at the pressure where n(1-x) is largest, a hundredth to either side of their mean, and behind that
+// pressure a fall of 2% and a slow rise back: a valley, which no window may reach across. How far the level top runs is
+// measured from the peak, the mean of the two loadings, in whatever order they come. It was measured from the one that
+// came last, and then from the higher one.
+TEST(bet_window_and_lattice_fixes, the_level_top_is_measured_from_the_mean_loading_at_the_peak_pressure)
 {
   const auto tabulate = [](bool lowerLast)
   {
     std::vector<IsothermPoint> points;
     for (const double x : {0.02, 0.03, 0.04, 0.05}) points.push_back({x, classicalLoading(x, 40.0, 136.0)});
     const double top = classicalLoading(0.06, 40.0, 136.0) * (1.0 - 0.06);
-    const double lower = 0.985 * top;
-    points.push_back({0.06, (lowerLast ? top : lower) / (1.0 - 0.06)});
-    points.push_back({0.06, (lowerLast ? lower : top) / (1.0 - 0.06)});
+    points.push_back({0.06, (lowerLast ? 1.01 : 0.99) * top / (1.0 - 0.06)});
+    points.push_back({0.06, (lowerLast ? 0.99 : 1.01) * top / (1.0 - 0.06)});
     for (const auto [x, level] : {std::pair{0.07, 0.98}, {0.08, 0.981}, {0.10, 0.985}, {0.12, 0.99}, {0.16, 0.995}})
     {
       points.push_back({x, level * top / (1.0 - x)});
@@ -261,7 +260,7 @@ TEST(bet_window_and_lattice_fixes, the_level_top_is_measured_from_the_highest_lo
   {
     EXPECT_EQ(fit->windowLow, 0.02);
     EXPECT_EQ(fit->windowHigh, 0.06);
-    EXPECT_NEAR(fit->monolayerCapacity, 39.5, 0.1);
+    EXPECT_NEAR(fit->monolayerCapacity, 40.0, 0.1);
   }
   EXPECT_NEAR(lowerLast.monolayerCapacity, lowerFirst.monolayerCapacity, 1.0e-9 * lowerFirst.monolayerCapacity);
   EXPECT_NEAR(lowerLast.gravimetricArea, lowerFirst.gravimetricArea, 1.0e-9 * lowerFirst.gravimetricArea);
@@ -299,14 +298,17 @@ TEST(bet_window_and_lattice_fixes, a_pressure_of_the_level_top_is_taken_with_all
   EXPECT_EQ(level.betStatus(), "Valid");
 }
 
-// Whether n(1-x) goes on rising beyond 0.30 is seen at the first pressure above it, by the highest of the loadings
-// given there. It was seen by the first of them: with the low one first the windows ended at the peak below 0.30, and
-// with the high one first at 0.30.
+// Whether n(1-x) goes on rising beyond 0.30 is seen at the first pressure above it, by the mean of the loadings given
+// there. It was seen by the first of them: with the low one first the windows ended at the peak below 0.30, and with
+// the high one first at 0.30.
 TEST(bet_window_and_lattice_fixes, a_rise_beyond_the_bet_range_is_seen_in_whatever_order_its_loadings_come)
 {
-  for (const std::array<double, 2> levels : {std::array{4.0, 5.5}, std::array{5.5, 4.0}})
+  // (the peak below 0.30 is at 4.8: the mean of the first two is above it, that of the last two below)
+  for (const std::array<double, 2> levels :
+       {std::array{4.3, 5.5}, std::array{5.5, 4.3}, std::array{4.0, 5.5}, std::array{5.5, 4.0}})
   {
-    SCOPED_TRACE(levels[0]);
+    SCOPED_TRACE(std::format("{} {}", levels[0], levels[1]));
+    const bool goesOn = 0.5 * (levels[0] + levels[1]) > 4.8;
     std::vector<IsothermPoint> points{{0.1, 4.5 / 0.9}, {0.2, 4.8 / 0.8}};
     for (const double level : levels) points.push_back({0.32, level / 0.68});
     points.push_back({0.5, 9.0});
@@ -314,8 +316,94 @@ TEST(bet_window_and_lattice_fixes, a_rise_beyond_the_bet_range_is_seen_in_whatev
     {
       const BETSurfaceArea fit = readOffPoints(points, reading);
       EXPECT_EQ(fit.windowLow, 0.1);
-      EXPECT_EQ(fit.windowHigh, 0.30);
+      EXPECT_EQ(fit.windowHigh, goesOn ? 0.30 : 0.2);
     }
+  }
+}
+
+// Several runs of one isotherm put together, with loadings that scatter a few parts in a hundred about a BET isotherm of
+// C = 100 and C = 400, twice and three times at each pressure. n(1-x) of the means rises as it does for the isotherm
+// itself; from one loading to the next at the same pressure it falls by more than the hundredth that a window may fall
+// by. Every window ended there: with 2% to either side there was none at all, in whatever order the loadings came, and
+// with less than that whether one was found was a matter of their order.
+TEST(bet_window_and_lattice_fixes, loadings_that_scatter_at_each_pressure_leave_the_windows_of_their_means)
+{
+  constexpr double capacity = 40.0;
+  std::vector<double> pressures;
+  for (int i = 0; i <= 24; ++i) pressures.push_back(0.004 * std::pow(75.0, static_cast<double>(i) / 24.0));
+
+  for (const double c : {100.0, 400.0})
+  {
+    std::vector<IsothermPoint> exact;
+    for (const double x : pressures) exact.push_back({x, classicalLoading(x, capacity, c)});
+    const BETSurfaceArea reference = readOffPoints(exact);
+    ASSERT_EQ(reference.betStatus(), "Valid");
+    ASSERT_TRUE(reference.validWindows.has_value());
+
+    // (the deviations of the loadings of a pressure, which add up to nought: their mean is that of the isotherm)
+    const std::vector<std::vector<double>> scatters{
+        {0.02, -0.02}, {-0.02, 0.02}, {0.006, -0.006}, {-0.006, 0.006}, {0.03, -0.01, -0.02}, {-0.02, 0.03, -0.01}};
+    for (const std::vector<double> &scatter : scatters)
+    {
+      SCOPED_TRACE(std::format("C = {}, {} loadings, the first {} off", c, scatter.size(), scatter.front()));
+      for (const bool alternating : {false, true})
+      {
+        std::vector<IsothermPoint> points;
+        for (std::size_t i = 0; i < pressures.size(); ++i)
+          for (const double deviation : scatter)
+            points.push_back({pressures[i], exact[i].moleculesPerCell * (1.0 + (alternating && i % 2 ? -1.0 : 1.0) *
+                                                                                   deviation)});
+        const BETSurfaceArea fit = readOffPoints(points);
+        EXPECT_EQ(fit.betStatus(), "Valid");
+        ASSERT_TRUE(fit.monolayerPoint.has_value());
+        EXPECT_NEAR(fit.monolayerPoint->relativePressure, reference.monolayerPoint->relativePressure, 1.0e-9);
+        EXPECT_NEAR(fit.monolayerCapacity, reference.monolayerCapacity, 1.0e-9 * capacity);
+        ASSERT_TRUE(fit.validWindows.has_value());
+        // the line goes through every loading: x / (n (1 - x)) of two that are d to either side has a mean d² larger
+        EXPECT_NEAR(fit.validWindows->meanCapacity, capacity, 2.0e-3 * capacity);
+        // and the lines of the model reading, which have fixed ranges, are not refused for the scatter either
+        EXPECT_NEAR(readOffPoints(points, WindowReading::Model).monolayerCapacity, capacity, 2.0e-3 * capacity);
+      }
+    }
+  }
+}
+
+// The pressure that the isotherm reaches the monolayer at is read between the means of two pressures. It was read
+// between two loadings that follow each other in the list and off their running maximum, so that it came out a tenth
+// too low with the high loadings of a pressure first (0.0900 or lower) and too high with the low ones first, where the
+// isotherm has it at 1 / (sqrt(100) + 1) = 0.0909; the prediction of the line is held to that pressure.
+// With few pressures the search for windows turns on it: here the only windows are those around the monolayer.
+TEST(bet_window_and_lattice_fixes, the_order_of_the_loadings_at_a_pressure_does_not_change_the_fit)
+{
+  RandomNumber random{std::optional<std::size_t>(5)};
+  for (std::size_t draw = 0; draw < 200; ++draw)
+  {
+    SCOPED_TRACE(draw);
+    const double c = std::pow(10.0, 1.0 + 2.0 * random.uniform());
+    const auto pressures = 8 + static_cast<int>(12.0 * random.uniform());
+    const double scatter = 0.05 * random.uniform();
+    std::vector<IsothermPoint> up, down, means;
+    for (int i = 0; i < pressures; ++i)
+    {
+      const double x = 0.01 * std::pow(35.0, static_cast<double>(i) / static_cast<double>(pressures - 1));
+      const double loading = classicalLoading(x, 40.0, c) * (1.0 + 0.01 * (random.uniform() - 0.5));
+      std::array<double, 2> pair{loading * (1.0 + scatter * (random.uniform() - 0.5)),
+                                 loading * (1.0 + scatter * (random.uniform() - 0.5))};
+      std::ranges::sort(pair);
+      up.push_back({x, pair[0]});
+      up.push_back({x, pair[1]});
+      down.push_back({x, pair[1]});
+      down.push_back({x, pair[0]});
+      means.push_back({x, 0.5 * (pair[0] + pair[1])});
+    }
+    const BETSurfaceArea first = readOffPoints(up), second = readOffPoints(down), ofMeans = readOffPoints(means);
+    EXPECT_EQ(first.betStatus(), second.betStatus());
+    EXPECT_EQ(first.windowLow, second.windowLow);
+    EXPECT_EQ(first.windowHigh, second.windowHigh);
+    EXPECT_NEAR(first.monolayerCapacity, second.monolayerCapacity, 1.0e-9 * first.monolayerCapacity);
+    // and the monolayer point is that of the means, wherever both have one
+    if (first.monolayerPoint && ofMeans.monolayerPoint)
+      EXPECT_NEAR(first.monolayerCapacity, ofMeans.monolayerCapacity, 1.0e-2 * ofMeans.monolayerCapacity);
   }
 }
 

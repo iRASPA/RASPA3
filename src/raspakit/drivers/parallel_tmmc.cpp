@@ -3168,6 +3168,8 @@ double tmmcFugacity(const System& system, std::size_t temperatureCount, double p
        !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure));
   if (!keepsGivenCoefficient)
   {
+    // (the driver takes one swappable component, so that there is no pair-swap partner here, whose fraction the
+    // mixture would count twice: see EquationOfState::computeComponentFluidProperties)
     std::vector<EquationOfState::FluidInput> fluid;
     for (const auto& c : system.components)
       fluid.push_back({c.criticalTemperature, c.criticalPressure, c.acentricFactor, c.molFraction, c.swappable});
@@ -7011,9 +7013,14 @@ void ParallelTMMC::collectEquilibrationHelpers()
 void ParallelTMMC::extendEquilibration(std::size_t limit)
 {
   // An equilibration that has converged ended below its limit. It is not resumed.
+  // (as 'runStage' decides it: windows that pass their tests do not end it while nothing has checked the top of the
+  // range and cycles are left. A run that was stopped there, by a signal or at its wall time, was taken for a finished
+  // one: a larger limit was ignored, and the check still had to be made within the old one.)
+  const bool finished =
+      simulationStage == SimulationStage::Equilibration && equilibrationHasConverged() &&
+      !(cyclesCompletedThisStage < numberOfEquilibrationCycles && uncheckedCeiling(*this));
   if (!automaticEquilibration || simulationStage > SimulationStage::Equilibration ||
-      limit <= numberOfEquilibrationCycles ||
-      (simulationStage == SimulationStage::Equilibration && equilibrationHasConverged())) return;
+      limit <= numberOfEquilibrationCycles || finished) return;
   // The checks of the lambda grid stay on the schedule of the limit that the stage started with ('runStage' keeps
   // it in the output, which is part of a restart file). A restart file of an earlier version has no record of it:
   // the limit that it was written with is the closest there is.
@@ -9997,7 +10004,9 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         negligible = negligibleIncrements(logPi, minMacrostate, deltas, deviations, poorLimit);
         std::erase_if(poor, [&](std::size_t index)
                       { return std::ranges::binary_search(negligible.increments, minMacrostate + index); });
-        if (!poor.empty())
+        // (a run without a pressure grid has no isotherm whose loadings the increments could change: they are listed
+        // without the pressures where they matter. The largest of no changes at all was read here.)
+        if (!poor.empty() && !negligible.otherChanges.empty())
         {
           std::vector<double> pressures;
           for (std::size_t i = 0; i < deltas.size(); ++i)

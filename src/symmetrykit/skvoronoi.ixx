@@ -84,4 +84,13 @@ export class SKVoronoi
   std::array<std::vector<std::uint8_t>, 3> _layerOccupied;
   double _minimumBinWidth;    // smallest Cartesian perpendicular width of a bin [Å]
   double _initialHalfWidth;   // Cartesian half-width of the initial bounding cube [Å]
+
+  // The place of a bin in the list of all of them, in the type they are counted in and not in the 32 bits of the counts
+  // along the axes.
+  std::size_t binIndex(int bx, int by, int bz) const
+  {
+    return (static_cast<std::size_t>(bz) * static_cast<std::size_t>(_gridSize.y) + static_cast<std::size_t>(by)) *
+               static_cast<std::size_t>(_gridSize.x) +
+           static_cast<std::size_t>(bx);
+  }
 };

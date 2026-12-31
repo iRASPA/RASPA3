@@ -1900,6 +1900,17 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
   EXPECT_TRUE(high.contains("not\n             reliable; run longer.")) << high;
   EXPECT_FALSE(high.contains("BET section")) << high;
 
+  // Without pressures there is no isotherm that the increments could change. They are listed all the same, and nothing
+  // is said of the pressures where they matter: the largest was taken from a list of no changes, and read beyond it.
+  simulation.reweightingNumberOfPressures = 0;
+  const auto without = report(1.0e6);
+  EXPECT_TRUE(without.contains(std::format("poorly converged increments out of N = {}, 6--7:", right.minMacrostate)))
+      << without;
+  EXPECT_FALSE(without.contains("can change the loading")) << without;
+  EXPECT_EQ(support.at("poorlyConvergedIncrements"), poor) << support.dump();
+  EXPECT_TRUE(support.value("poorlyConvergedPressuresPa", nlohmann::json::array()).empty()) << support.dump();
+  simulation.reweightingNumberOfPressures = 7;
+
   // Increments can stay within the limit by themselves and pass it only together with the ones without effect, which
   // were taken first. The report says so, and gives the pressure at which they change the loading most.
   std::size_t found = 0;
@@ -3476,6 +3487,46 @@ TEST(TMMC_HYBRID, an_equilibration_at_its_limit_can_be_extended_from_the_restart
   restored.simulationStage = ParallelTMMC::SimulationStage::Production;
   restored.extendEquilibration(200);
   EXPECT_EQ(restored.numberOfEquilibrationCycles, 90uz);
+}
+
+// The windows of an adaptive range can pass their tests before anything has shown that the range ends high enough. The
+// stage goes on for that check while it has cycles left. A run that was stopped there and is started with a larger
+// limit has not finished its equilibration: it was taken to have, and the limit stayed as it was.
+TEST(TMMC_HYBRID, an_equilibration_whose_ceiling_is_not_checked_can_be_extended)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_extend_ceiling"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 2;
+  p.numberOfEquilibrationCycles = 40;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.assign(driver.systems.size(), WindowTravelTest{});
+  for (auto& test : driver.windowTravelTests) test.passed = test.biasHeld = test.pooledBias = true;
+  ASSERT_TRUE(driver.equilibrationHasConverged());
+  auto& stats = driver.outputJson["output"]["tmmc"];
+  if (stats.is_null()) stats = nlohmann::json::object();
+
+  driver.cyclesCompletedThisStage = 20;
+  driver.hybridTM = driver.adaptiveCeiling = true;
+  driver.ceilingLimit = driver.maxMacrostate + 10uz;
+  for (const char* key : {"closedCeiling", "missingLoading", "ceilingUpdates"}) stats.erase(key);
+  driver.extendEquilibration(90);
+  EXPECT_EQ(driver.numberOfEquilibrationCycles, 90uz);
+  // at its limit the stage ends without the check, as 'runStage' has it, and is finished
+  driver.cyclesCompletedThisStage = 90;
+  driver.extendEquilibration(200);
+  EXPECT_EQ(driver.numberOfEquilibrationCycles, 90uz);
+  // and so is one whose range has been checked, and one whose range was given
+  driver.cyclesCompletedThisStage = 20;
+  stats["missingLoading"] = {{"maximum", driver.maxMacrostate}};
+  driver.extendEquilibration(200);
+  EXPECT_EQ(driver.numberOfEquilibrationCycles, 90uz);
+  stats.erase("missingLoading");
+  driver.adaptiveCeiling = false;
+  driver.extendEquilibration(200);
+  EXPECT_EQ(driver.numberOfEquilibrationCycles, 90uz);
 }
 
 // The lambda grid is checked after one, two and four intervals of the limit that the equilibration started with. Taken

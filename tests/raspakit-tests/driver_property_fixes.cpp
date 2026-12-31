@@ -398,6 +398,17 @@ TEST(driver_property_fixes, system_setters_clear_on_none_and_size_for_the_system
 
   system.setThermostat(Thermostat(5, 5, 0.15));
   ASSERT_TRUE(system.thermostat.has_value());
+  // the RESPA steps are not an argument of the constructor, and stayed at the default of five
+  Thermostat thermostat(5, 5, 0.15);
+  thermostat.numberOfRespaSteps = 7;
+  system.setThermostat(thermostat);
+  ASSERT_TRUE(system.thermostat.has_value());
+  EXPECT_EQ(system.thermostat->numberOfRespaSteps, 7uz);
+  // (none at all is refused, and what the system had is left alone)
+  thermostat.numberOfRespaSteps = 0;
+  EXPECT_THROW(system.setThermostat(thermostat), std::invalid_argument);
+  ASSERT_TRUE(system.thermostat.has_value());
+  EXPECT_EQ(system.thermostat->numberOfRespaSteps, 7uz);
   system.setThermostat(std::nullopt);
   EXPECT_FALSE(system.thermostat.has_value());
 

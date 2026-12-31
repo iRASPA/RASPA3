@@ -774,6 +774,95 @@ TEST(DEVICE_KERNEL_OVERFLOW_FIXES, scaled_coulomb_pair_is_finite_at_a_separation
   }
 }
 
+// The three factors (1/r d/dr)^n of the interaction between charges and dipoles go up to 1/r^7, which is beyond a float
+// below 2.6e-5 A, and were taken at the separation as it is. Two sites that nearly meet are held at 0.01 A, as in the
+// pair kernel; from there on the factors are those of erfc(alpha r)/r. The damped factors of two polarizable sites need
+// no such bound, and are finite at any separation.
+TEST(DEVICE_KERNEL_OVERFLOW_FIXES, dipole_factors_are_finite_where_two_sites_nearly_meet)
+{
+  const std::vector<PairDevice> devices = availableDevices();
+  if (devices.empty()) GTEST_SKIP() << "no device";
+  const char* const probe = R"CLC(
+KERNEL_GROUP_SIZE(64)
+void factorProbe(GLOBAL const float4* RESTRICT input, CONSTANT const BondedParameters* p,
+                 GLOBAL float4* RESTRICT output, VALUE_ARG(uint, count) KERNEL_INDEX_ARGS)
+{
+  const uint g = GLOBAL_ID();
+  if (g < count)
+  {
+    const float rr = input[g].x * input[g].x;
+    float potential;
+    const float3 bare = dipoleFactorsAndPotential(rr, false, p, &potential);
+    const float3 damped = mutualFactors(rr, false, input[g].y, input[g].z, input[g].z, p);
+    output[2*g] = FLOAT4(bare.x, bare.y, bare.z, potential);
+    output[2*g+1] = FLOAT4(damped.x, damped.y, damped.z, p->coulombFactor);
+  }
+}
+)CLC";
+  const std::vector<float> separations = {0.0f,    1.0e-30f, 1.0e-20f, 1.0e-15f, 1.0e-10f, 1.0e-7f, 1.0e-6f, 1.0e-5f,
+                                          2.5e-5f, 1.0e-4f,  1.0e-3f,  0.0099f,  0.0101f,  0.1f,    1.0f,    4.0f};
+  const float thole = 0.39f, polarizability = 1.0f;
+
+  BondedParameters parameters{};
+  parameters.alpha = probeAlpha;
+  parameters.twoAlphaOverSqrtPi = static_cast<float>(2.0 * static_cast<double>(probeAlpha) / std::sqrt(pi));
+  parameters.coulombFactor = TermProbe::coulombFactor();
+  parameters.useCharge = 1;
+  parameters.fourier = 1;
+  parameters.cutOffChargeSquared = probeCutOffChargeSquared;
+
+  for (const PairDevice device : devices)
+  {
+    SCOPED_TRACE(pairDeviceName(device));
+    DeviceStep step;
+    step.initialize(device);
+    DeviceContext& context = step.deviceContext();
+    // (the program of the dipole kernels, see 'dipoleSource' there; its parameters go on after those of this file)
+    const std::string source = std::string("#define DIPOLE_PARAMETERS 1\n#define DIPOLE_LANES 4u\n") +
+                               deviceKernelDoubleFloatSource + deviceKernelBondedSource + deviceKernelDipoleSource +
+                               probe;
+    const DeviceKernel kernel = context.compileKernel("factorProbe", source.c_str(), DeviceMath::Relaxed, "factorProbe");
+    std::vector<Float4> input(64, Float4{}), output(128, Float4{});
+    for (std::size_t i = 0; i < separations.size(); ++i) input[i] = {separations[i], thole, polarizability, 0.0f};
+    DeviceBufferOwner inputBuffer, parameterBuffer, outputBuffer;
+    inputBuffer.allocate(context, input.size() * sizeof(Float4), DeviceMemory::Device);
+    context.write(inputBuffer.get(), 0, input.size() * sizeof(Float4), input.data(), true);
+    std::vector<std::byte> block(1024, std::byte{0});
+    std::memcpy(block.data(), &parameters, sizeof(BondedParameters));
+    parameterBuffer.allocate(context, block.size(), DeviceMemory::Device);
+    context.write(parameterBuffer.get(), 0, block.size(), block.data(), true);
+    outputBuffer.allocate(context, output.size() * sizeof(Float4), DeviceMemory::Device);
+    context.write(outputBuffer.get(), 0, output.size() * sizeof(Float4), output.data(), true);
+    const std::uint32_t count = static_cast<std::uint32_t>(separations.size());
+    const DeviceArg arguments[] = {DeviceArg::of(inputBuffer.get()), DeviceArg::of(parameterBuffer.get()),
+                                   DeviceArg::of(outputBuffer.get()), DeviceArg::value(count)};
+    context.launch(kernel, arguments, 1, 64);
+    context.read(outputBuffer.get(), 0, output.size() * sizeof(Float4), output.data());
+    context.finish();
+
+    for (std::size_t i = 0; i < separations.size(); ++i)
+    {
+      SCOPED_TRACE(std::format("{} A", separations[i]));
+      expectFinite(output[2 * i], "factors of two dipoles");
+      expectFinite(output[2 * i + 1], "damped factors");
+      EXPECT_EQ(output[2 * i + 1][3], parameters.coulombFactor);
+      // (two sites on one point have no direction, and no factors; closer than a float can square is the same point)
+      if (separations[i] < 1.0e-18f) continue;
+      const double r = std::max(static_cast<double>(separations[i]), 0.01);
+      const double alpha = static_cast<double>(probeAlpha), c = static_cast<double>(parameters.coulombFactor);
+      const double potential = c * std::erfc(alpha * r) / r;
+      const double gaussian = c * 2.0 * alpha / std::sqrt(pi) * std::exp(-alpha * alpha * r * r);
+      const double f1 = -(potential + gaussian) / (r * r);
+      const double f2 = (2.0 * alpha * alpha * gaussian - 3.0 * f1) / (r * r);
+      const double f3 = (-4.0 * std::pow(alpha, 4) * gaussian - 5.0 * f2) / (r * r);
+      expectClose(output[2 * i][0], f1, "first factor");
+      expectClose(output[2 * i][1], f2, "second factor");
+      expectClose(output[2 * i][2], f3, "third factor");
+      expectClose(output[2 * i][3], potential, "potential");
+    }
+  }
+}
+
 // The pack kernel of the resident integrator reduces the squared displacements of a work-group to their maximum.
 // fmax returns its other argument when one of the two is no number, so the displacement of an atom whose position
 // is not finite was lost whenever another lane held a number (the zero of the padding is one). It is reported as

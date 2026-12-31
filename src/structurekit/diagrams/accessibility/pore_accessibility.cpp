@@ -4,6 +4,7 @@ module pore_accessibility;
 
 import std;
 
+import finite_value;
 import int3;
 import double3;
 import double3x3;
@@ -143,13 +144,18 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
                                         volume / double3::cross(a, b).length());
   std::size_t numberOfAtoms = accessibility.atomPositions.size();
   double targetBinSize = std::cbrt(volume / std::max(1.0, static_cast<double>(numberOfAtoms) / 4.0));
-  accessibility.gridSize = int3(std::max(1, static_cast<int>(perpendicularWidths.x / targetBinSize)),
-                                std::max(1, static_cast<int>(perpendicularWidths.y / targetBinSize)),
-                                std::max(1, static_cast<int>(perpendicularWidths.z / targetBinSize)));
+  // (and no more bins than atoms, see 'UnitCell::binCounts')
+  accessibility.gridSize = unitCell.binCounts(targetBinSize, numberOfAtoms);
   accessibility.minimumBinWidth =
       std::min({perpendicularWidths.x / static_cast<double>(accessibility.gridSize.x),
                 perpendicularWidths.y / static_cast<double>(accessibility.gridSize.y),
                 perpendicularWidths.z / static_cast<double>(accessibility.gridSize.z)});
+  // (the searches go outward shell by shell, each as many of these widths away, until what they look for cannot be
+  // further off: with a width that is nought or no number they never get there)
+  if (!isFiniteValue(accessibility.minimumBinWidth) || !(accessibility.minimumBinWidth > 0.0))
+  {
+    throw std::invalid_argument("PoreAccessibility: the unit cell is too flat or too large to bin");
+  }
 
   const int3 gridSize = accessibility.gridSize;
   accessibility.bins.assign(static_cast<std::size_t>(gridSize.x) * static_cast<std::size_t>(gridSize.y) *
@@ -158,7 +164,7 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
   for (std::size_t i = 0; i < numberOfAtoms; ++i)
   {
     int3 bin = binOfFractional(homeFractional[i], gridSize);
-    accessibility.bins[static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x)].push_back(i);
+    accessibility.bins[UnitCell::binIndex(bin.x, bin.y, bin.z, gridSize)].push_back(i);
   }
 
   // Needs the cell list, so it comes last.
@@ -181,7 +187,7 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
   {
     if (accessibility.channels.nodePoreId[i] < 0) continue;
     int3 bin = binOfFractional(unitCell.inverseCell * accessibility.wrappedNodePositions[i], gridSize);
-    std::size_t index = static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x);
+    std::size_t index = UnitCell::binIndex(bin.x, bin.y, bin.z, gridSize);
     accessibility.nodeBins[index].push_back(i);
     accessibility.nodeBinMaximumClearance[index] =
         std::max(accessibility.nodeBinMaximumClearance[index], accessibility.nodeClearance[i]);
@@ -226,14 +232,15 @@ PointClassification PoreAccessibility::classify(const double3& point) const
     if (bounded && nodeIndex < channels.nodeLatticeOffset.size())
     {
       // where the node sits in the lift the pore is assembled in; the deciding copy is a lattice vector from it
-      // (to the distance that vertices are merged into a node at)
+      // (to the distance that vertices are merged into a node at). That vector is the one that leaves the shortest
+      // difference. The three fractions of the difference rounded one by one are not that vector in a sheared cell,
+      // where a small distance can be more than half of a fraction: with a = (5, 0, 0) and b = (145, 5, 0) the
+      // 0.09 Angstrom along y that a merged node can be off is 0.52 of a, and the copy was put a cell vector away.
       const int3& offset = channels.nodeLatticeOffset[nodeIndex];
       const double3 assembled = network.nodes[nodeIndex].position +
                                 unitCell.cell * double3(static_cast<double>(offset.x), static_cast<double>(offset.y),
                                                         static_cast<double>(offset.z));
-      const double3 cells = unitCell.inverseCell * (wrappedPoint + toNode - assembled);
-      lift = int3(static_cast<std::int32_t>(std::lround(cells.x)), static_cast<std::int32_t>(std::lround(cells.y)),
-                  static_cast<std::int32_t>(std::lround(cells.z)));
+      lift = unitCell.translationToShortestImage(wrappedPoint + toNode - assembled);
     }
     classification.latticeOffset = -lift - wrap;
   };
@@ -287,7 +294,7 @@ PointClassification PoreAccessibility::classify(const double3& point) const
               unitCell.cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               wrappedPoint;
 
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 delta = atomPositions[j] + imageShift;
             double distance = (metric == Metric::Power) ? double3::dot(delta, delta) - atomRadii[j] * atomRadii[j]
@@ -458,7 +465,7 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
           auto [bx, lx] = binAndImage(pointBin.x + ox, gridSize.x);
           auto [by, ly] = binAndImage(pointBin.y + oy, gridSize.y);
           auto [bz, lz] = binAndImage(pointBin.z + oz, gridSize.z);
-          std::size_t index = static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx);
+          std::size_t index = UnitCell::binIndex(bx, by, bz, gridSize);
           if (nodeBinMaximumClearance[index] <= lowerBound) continue;
 
           double3 imageShift =
@@ -559,7 +566,7 @@ double PoreAccessibility::clearance(const double3& point) const
               unitCell.cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               wrappedPoint;
 
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 delta = atomPositions[j] + imageShift;
             best = std::min(best, delta.length() - atomRadii[j]);
@@ -605,7 +612,7 @@ std::vector<std::pair<double3, double>> PoreAccessibility::neighbourAtoms(const 
               unitCell.cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               wrappedPoint;
 
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 delta = atomPositions[j] + imageShift;
             if (delta.length() <= reach) neighbours.emplace_back(delta, atomRadii[j]);
@@ -654,7 +661,7 @@ std::vector<NeighbourImage> PoreAccessibility::neighbourAtomImages(const double3
               unitCell.cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               wrappedPoint;
 
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 delta = atomPositions[j] + imageShift;
             if (delta.length() > reach) continue;
@@ -712,7 +719,7 @@ bool PoreAccessibility::overlapsAtom(const double3& point, std::size_t excludedA
               unitCell.cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               wrappedPoint;
 
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             // Ignore only the image of the atom the point was drawn on; other images of that atom must
             // still be tested when 2r exceeds a cell edge.

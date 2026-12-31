@@ -15,6 +15,7 @@ import mc_moves_deletion_cbmc;
 import mc_moves_insertion_cbmc;
 import units;
 import running_energy;
+import energy_status;
 import system;
 import simulationbox;
 
@@ -110,6 +111,40 @@ TEST(MBX, TwoComponentEnergyAndExchange)
   EXPECT_NEAR(-deletion.tail, insertion.tail, 1e-8);
 }
 
+
+// The energy of a flexible framework with itself is classical with MBX as well, with the charges of its atoms: the
+// averages have the one of the same framework without MBX. The sampling of the pressure took it from the force field
+// that MBX leaves, which has no charges, and the averages lacked the Coulomb energy among the atoms of the framework.
+// (Without molecules, so that MBX itself has nothing to evaluate.)
+TEST(MBX, FlexibleFrameworkKeepsItsCoulombEnergyInTheAverages)
+{
+  const ForceField ff({{"A", true, 12.0, 0.8, 0.0, 6, false}, {"B", true, 16.0, -0.8, 0.0, 8, false}},
+                      {{0.0, 3.0}, {0.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false,
+                      false, true);
+  const SimulationBox box(40.0, 40.0, 40.0);
+  const std::vector<Atom> atoms{Atom({0.20, 0.25, 0.25}, 0.8, 1.0, 0, 0, 0, 0, true),
+                                Atom({0.30, 0.25, 0.25}, -0.8, 1.0, 0, 1, 0, 0, true)};
+  Framework framework(ff, "two-ions", box, 1, atoms, atoms, int3(1, 1, 1));
+  framework.rigid = false;
+  // (the list of the pairs within the framework: without it the real-space part of the Coulomb energy is not there)
+  framework.generateIntraMolecularPotentials(ff);
+  ASSERT_EQ(framework.intraMolecularPotentials.coulombs.size(), 1uz);
+  System system(ff, box, false, 300.0, 1e4, 1.0, framework, {}, {}, {}, 5);
+
+  // The two ions are 4 Angstrom apart, and have no other energy than that of their charges: the one of two charges in
+  // vacuum, but for their images at 40 Angstrom. The sum over the pairs and the Ewald sum are both needed for it.
+  const double classical = system.computeMolecularPressure().first.frameworkEnergy.energy;
+  const double vacuum = -0.8 * 0.8 * Units::CoulombicConversionFactor / 4.0;
+  const double tolerance = 1.0e-9 * std::abs(vacuum);
+  ASSERT_NEAR(classical, vacuum, 0.01 * std::abs(vacuum));
+  EXPECT_NEAR(system.computeTotalEnergies().potentialEnergy(), classical, tolerance);
+
+  // the averages and the energy that the moves sample
+  system.configureMBX(MBX_SETTINGS_FILE);
+  EXPECT_NEAR(system.computeMolecularPressure().first.frameworkEnergy.energy, classical, tolerance);
+  EXPECT_NEAR(system.computeTotalEnergies().potentialEnergy(), classical, tolerance);
+  EXPECT_TRUE(system.forceField.useCharge);
+}
 
 // Forward and reverse ratios must be determined by the configurations, including after a bad
 // accumulated energy has been restored. Compare the two native rigid moves with the direct fixture.

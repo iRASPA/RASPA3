@@ -126,9 +126,6 @@ export struct DcTSTSettings
   /// ('CommitDistance').
   double commitDistance{0.0};
 
-  /// Write the trajectory diagnostics (energy drift per trajectory) ('WriteTrajectoryDiagnostics').
-  bool writeTrajectoryDiagnostics{false};
-
   /// Write one line per completed trajectory pair to 'dctst/pairs_{T}_{P}.r{k}.txt' (per replica, flushed after
   /// every pair), from which every estimator can be rebuilt as a ratio of sums and runs can be pooled exactly
   /// ('WritePairRecords', default true).

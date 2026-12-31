@@ -699,40 +699,6 @@ void System::optimizeMCMoves()
   }
 }
 
-std::vector<std::optional<std::size_t>> System::pairSwapDriverOf(std::span<const Component> components)
-{
-  // The partner ion of a pair swap is one species with its driver (the salt): the pair moves use the product
-  // f_A f_B, and both carry the salt's fraction. The partner therefore takes the driver's fraction and does
-  // not count in the normalization (counting it halved both fugacities of a salt inserted alone).
-  std::vector<std::optional<std::size_t>> pairDriverOf(components.size());
-  auto drivesPairSwap = [](const Component& component)
-  {
-    return component.mc_moves_probabilities.getProbability(Move::Types::PairSwap) > 0.0 ||
-           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCBMC) > 0.0 ||
-           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCFCMC) > 0.0 ||
-           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCBCFCMC) > 0.0;
-  };
-  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
-  {
-    const Component& component = components[componentId];
-    if (!component.pairComponentId.has_value() || !drivesPairSwap(component)) continue;
-    const std::size_t partner = component.pairComponentId.value();
-    if (partner < components.size() && partner != componentId && !drivesPairSwap(components[partner]))
-    {
-      // one fraction per salt: a partner of two drivers took the fraction of whichever was listed last
-      if (pairDriverOf[partner].has_value() && pairDriverOf[partner].value() != componentId)
-      {
-        throw std::runtime_error(std::format(
-            "[System]: component '{}' is the pair-swap partner of both '{}' and '{}'; it can carry the mole "
-            "fraction of one salt only. Give each pair a component of its own (the same molecule defined twice).\n",
-            components[partner].name, components[pairDriverOf[partner].value()].name, component.name));
-      }
-      pairDriverOf[partner] = componentId;
-    }
-  }
-  return pairDriverOf;
-}
-
 std::vector<std::optional<double>> System::imposedLogFugacities(std::span<const Component> components, double beta)
 {
   // ln(beta f) of each component that has a chemical potential, f = kT exp(mu / kT). A pair-swap salt is one
@@ -2542,9 +2508,16 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
 
   if (framework && framework->hasMobileAtoms())
   {
+    // The framework is classical with MBX as well, with its own charges: MBX has the molecules and their energy with
+    // the framework only. Its energy with itself is that of the whole force field, as in 'computeMBXEnergies'. The
+    // force field without charges that is in place here left out the Coulomb energy among the framework atoms, and
+    // the average energies disagreed with the running energies.
+    // (The virial of these charges is not made up for: no pressure is reported with MBX next to a framework, see
+    // 'hasMolecularPressure'.)
+    const ForceField& frameworkForceField = retainedForceField ? retainedForceField->full : forceField;
     const auto [frameworkIntraEnergy, frameworkIntraStrain] =
         Interactions::computeFrameworkIntraMolecularEnergyStrainDerivative(
-            forceField, *framework, simulationBox, spanOfFrameworkAtoms(), pressureFrameworkSpan);
+            frameworkForceField, *framework, simulationBox, spanOfFrameworkAtoms(), pressureFrameworkSpan);
     pressureInfo.second += frameworkIntraStrain;
 
     // The energy of the framework with itself, which the running energies carry: its bonded terms and
@@ -2554,14 +2527,14 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
     // the framework part is the Ewald energy without the molecules. It was left out, so the average energies of a
     // flexible or mixed framework lacked it and disagreed with the running energies.
     double frameworkEwaldEnergy = 0.0;
-    if (forceField.useCharge)
+    if (frameworkForceField.useCharge)
     {
       std::vector<std::complex<double>> scratchEikX(eik_x), scratchEikY(eik_y), scratchEikZ(eik_z),
           scratchEikXY(eik_xy);
       EwaldStructureFactor scratchStoredEik = storedEik;
       frameworkEwaldEnergy = Interactions::computeEwaldFourierEnergy(
                                  scratchEikX, scratchEikY, scratchEikZ, scratchEikXY, fixedFrameworkStoredEik,
-                                 scratchStoredEik, forceField, simulationBox, components,
+                                 scratchStoredEik, frameworkForceField, simulationBox, components,
                                  numberOfMoleculesPerComponent, std::span<const Atom>{}, netChargeFramework, framework,
                                  spanOfFrameworkAtoms())
                                  .potentialEnergy();
@@ -3006,6 +2979,10 @@ void System::setTimeStep(double dt)
 
 void System::setThermostat(const std::optional<Thermostat>& thermo)
 {
+  // (checked before anything is changed: no steps at all would divide the time step by zero, and the chain would not
+  // be integrated)
+  if (thermo.has_value() && thermo->numberOfRespaSteps == 0)
+    throw std::invalid_argument("System: the number of RESPA steps of the thermostat must be positive");
   thermostat.reset();  // None clears the property
   if (thermo.has_value())
   {
@@ -3014,6 +2991,9 @@ void System::setThermostat(const std::optional<Thermostat>& thermo)
                             thermo->timeScaleParameterThermostat);
     thermostat->type = thermo->type;
     thermostat->langevinFriction = thermo->langevinFriction;
+    // (not an argument of the constructor: it was left at its default whatever was asked for, while the barostat
+    // below took it over)
+    thermostat->numberOfRespaSteps = thermo->numberOfRespaSteps;
   }
   // a Langevin thermostat does not conserve the momentum of the system: the count of its constraint follows, also
   // when one is detached (None)

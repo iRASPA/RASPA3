@@ -1132,3 +1132,49 @@ TEST(exact_solvent_excluded, contacts_on_less_than_half_a_ring_face_the_side_the
     EXPECT_GE(geometry.concaveDistribution, -1.0e-9) << "height " << height;
   }
 }
+
+
+// A ring of atoms that the probe all but fits through has two places for it, one on either side of the ring, and the
+// patch of each is half its sphere, which the other one covers but for a band as wide as the two are apart. As the ring
+// opens the concave area goes to nothing and the excluded volume to that of the ring the probe goes through. Where the
+// two places were no longer told apart, or an atom a hair out of the plane of the others tilted the planes that are
+// made of three contacts at a time, half a sphere or a whole one was left with nothing to cover it: 2 pi r^2 or
+// 4 pi r^2 of area that is not there, and as much as a ball of the probe missing from the volume.
+TEST(exact_solvent_excluded, the_concave_area_of_a_ring_goes_to_nothing_as_it_opens)
+{
+  const UnitCell box(40.0, 40.0, 40.0);
+  const double3 centre(20.0, 20.0, 20.0);
+  const double bare = 1.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+  const double halfASphere = 2.0 * std::numbers::pi * probe * probe;
+
+  for (const std::size_t atoms : {3uz, 4uz, 5uz, 6uz})
+  {
+    // (half the way between the two places of the probe; the last one is a ring that it goes through)
+    const auto geometryOf = [&](double half, double lift)
+    {
+      const double ring = half < 0.0 ? reach - half : std::sqrt(reach * reach - half * half);
+      std::vector<double3> positions;
+      for (std::size_t i = 0; i < atoms; ++i)
+      {
+        const double angle = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(atoms);
+        positions.push_back(centre + double3(ring * std::cos(angle), ring * std::sin(angle), i == 0 ? lift : 0.0));
+      }
+      return solventExcludedGeometry(inflatedGeometry(box, positions, std::vector<double>(atoms, bare), probe), probe);
+    };
+    const double open = geometryOf(-1.0e-5, 0.0).excludedVolume;
+    for (const double lift : {0.0, 2.0e-7, -2.0e-7})
+    {
+      for (const double half : {1.0e-3, 1.0e-4, 1.0e-5, 1.0e-6, 3.0e-7, 1.0e-7, 4.0e-8, 1.0e-8, 0.0})
+      {
+        SCOPED_TRACE(std::format("{} atoms, one {} out of the plane, the two places {} apart", atoms, lift, 2.0 * half));
+        const SolventExcludedGeometry geometry = geometryOf(half, lift);
+        EXPECT_LT(geometry.area.concave, 0.01 * halfASphere);
+        EXPECT_GE(geometry.area.concave, -1.0e-9);
+        // (the volume changes by the area of the band and of the opening times the way)
+        EXPECT_NEAR(geometry.excludedVolume, open, 20.0 * half + 1.0e-4);
+      }
+    }
+  }
+}

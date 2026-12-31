@@ -26,30 +26,26 @@ export class WorkerTeam
   explicit WorkerTeam(std::size_t numberOfMembers)
       : members(std::max<std::size_t>(1, numberOfMembers)), barrier(static_cast<std::ptrdiff_t>(members))
   {
-    for (std::size_t member = 1; member < members; ++member)
+    // The system can refuse a thread (std::system_error, at the limit of threads of a process or a container). The
+    // destructor of a team that was not constructed does not run: the threads that did start are stopped here, and
+    // the exception goes on to the caller. They were left asleep on `wakeUp`, and the implicit join of their
+    // destructors waited for them without end.
+    try
     {
-      workers.emplace_back([this, member](std::stop_token stopToken) { workerLoop(member, stopToken); });
+      workers.reserve(members - 1);
+      for (std::size_t member = 1; member < members; ++member)
+      {
+        workers.emplace_back([this, member] { workerLoop(member); });
+      }
+    }
+    catch (...)
+    {
+      stopWorkers();
+      throw;
     }
   }
 
-  ~WorkerTeam()
-  {
-    {
-      std::scoped_lock lock(mutex);
-      stopping = true;
-    }
-    wakeUp.notify_all();
-    for (std::jthread& worker : workers) worker.request_stop();
-
-    // Join here, in the destructor body, while `mutex` and `wakeUp` are still alive. The members are destroyed
-    // in reverse declaration order, so the implicit join in `~jthread` would run after the mutex and the
-    // condition variable the workers are blocked on have already been destroyed; a worker that has been
-    // notified but has not yet left `wait` then touches a dead object, which can hang the exit of the program.
-    for (std::jthread& worker : workers)
-    {
-      if (worker.joinable()) worker.join();
-    }
-  }
+  ~WorkerTeam() { stopWorkers(); }
 
   WorkerTeam(const WorkerTeam&) = delete;
   WorkerTeam& operator=(const WorkerTeam&) = delete;
@@ -142,15 +138,30 @@ export class WorkerTeam
   bool failed() const { return errorCount.load(std::memory_order_acquire) != 0; }
 
  private:
-  void workerLoop(std::size_t member, std::stop_token stopToken)
+  /// Ends the background threads and waits for them. The stop request of a `std::jthread` does not wake a thread that
+  /// waits on a plain condition variable: it is told through `stopping` and `wakeUp`.
+  void stopWorkers() noexcept
+  {
+    {
+      std::scoped_lock lock(mutex);
+      stopping = true;
+    }
+    wakeUp.notify_all();
+    for (std::jthread& worker : workers)
+    {
+      if (worker.joinable()) worker.join();
+    }
+  }
+
+  void workerLoop(std::size_t member)
   {
     std::uint64_t seen = 0;
     while (true)
     {
       {
         std::unique_lock lock(mutex);
-        wakeUp.wait(lock, [&] { return stopping || generation != seen || stopToken.stop_requested(); });
-        if (stopping || stopToken.stop_requested()) return;
+        wakeUp.wait(lock, [&] { return stopping || generation != seen; });
+        if (stopping) return;
         seen = generation;
       }
       execute(member);
@@ -184,7 +195,6 @@ export class WorkerTeam
 
   std::size_t members;
   std::barrier<> barrier;
-  std::vector<std::jthread> workers;
 
   std::mutex mutex;
   std::condition_variable wakeUp;
@@ -198,4 +208,9 @@ export class WorkerTeam
   std::exception_ptr firstError;
   std::atomic<std::size_t> workCounter{0};
   std::atomic<std::size_t> errorCount{0};
+
+  // The last member, constructed after everything the threads use and destroyed before it. (It stood before the mutex
+  // and the condition variables: a thread that was still leaving `wait` when these were destroyed touched dead
+  // objects.)
+  std::vector<std::jthread> workers;
 };

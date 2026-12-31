@@ -601,6 +601,37 @@ TEST(DCTST_AND_NLDFT_DRIVER_FIXES, the_transmission_driver_refuses_settings_it_c
             "");
 }
 
+// 'WriteTrajectoryDiagnostics' was read and used by nothing. It is refused, with the name of the option that writes the
+// energy drift and the end of every trajectory; so is every other option there is not.
+TEST(DCTST_AND_NLDFT_DRIVER_FIXES, an_option_of_the_transmission_driver_without_effect_is_refused)
+{
+  Workspace workspace("refused_option");
+  writeChannelInput(2, 0.0);
+  nlohmann::json input;
+  std::ifstream("simulation.json") >> input;
+  const auto messageWith = [&](const char* key) -> std::string
+  {
+    nlohmann::json changed = input;
+    changed["Systems"][0]["dcTST"][key] = true;
+    writeFile("simulation.json", changed.dump(2));
+    try
+    {
+      InputReader reader("simulation.json");
+    }
+    catch (const std::exception& error)
+    {
+      return error.what();
+    }
+    return {};
+  };
+  EXPECT_EQ(messageWith("WritePairRecords"), "");
+  for (const char* key : {"WriteTrajectoryDiagnostics", "writetrajectorydiagnostics"})
+  {
+    EXPECT_TRUE(messageWith(key).contains("'WritePairRecords'")) << messageWith(key);
+  }
+  EXPECT_TRUE(messageWith("WriteTrajectories").contains("unknown 'dcTST' option"));
+}
+
 // The drivers take the one system of the reader. With two they took the first and dropped the other without a word,
 // and with none the first element of an empty list.
 TEST(DCTST_AND_NLDFT_DRIVER_FIXES, the_transmission_driver_refuses_a_reader_without_exactly_one_system)

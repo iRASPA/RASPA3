@@ -2437,7 +2437,10 @@ export struct System
   void reactionLambdaSampleProductionHistograms(std::size_t blockIndex) noexcept;
   void rescaleMolarFractions();
   /// For each component the driver of the pair swap it is the partner ion of, if any.
-  static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components);
+  static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components)
+  {
+    return Component::pairSwapDriverOf(components);
+  }
   /// ln(beta f) of each component with a 'ChemicalPotential'; both ions of a pair-swap salt carry the mean of theirs.
   static std::vector<std::optional<double>> imposedLogFugacities(std::span<const Component> components, double beta);
   /// Sets the mole fractions (and unit fugacity coefficients) of the components with a 'ChemicalPotential' at the

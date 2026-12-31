@@ -628,3 +628,93 @@ TEST(brute_force_solvent_excluded, the_planes_of_random_contacts_in_a_hemisphere
   }
   EXPECT_EQ(patches, 4000uz);
 }
+
+// A ring of contacts in one plane with one of them a hair out of it: the patch is the hemisphere on the side of that
+// one, and every plane faces it. The contact out of the plane has the others for its neighbours with a gap of less
+// than half a turn, and so is no corner of the hull; of the ones that are left, which are in one plane to the last
+// digits, another was then taken out by the rounding of a product that is nought, and with three left within less than
+// half a circle the plane that closed them faced the other side.
+TEST(brute_force_solvent_excluded, the_planes_of_a_ring_with_one_contact_out_of_it_all_face_that_one)
+{
+  const double3 axis = double3::normalize(double3(0.3, -0.5, 0.8));
+  const double3 acrossTheAxis = double3::normalize(double3::cross(axis, double3(0.2, 1.0, 0.1)));
+  const double3 alongTheOther = double3::cross(axis, acrossTheAxis);
+  for (const std::size_t atoms : {3uz, 4uz, 5uz, 6uz, 7uz, 8uz, 12uz})
+  {
+    for (const double height : {1.0e-7, -1.0e-7, 5.0e-8, 2.0e-7})
+    {
+      for (std::size_t turn = 0; turn < 36; ++turn)
+      {
+        SCOPED_TRACE(std::format("{} contacts, height {}, turned by {} degrees", atoms, height, turn));
+        std::vector<std::pair<double, double>> anglesAndHeights;
+        for (std::size_t i = 0; i < atoms; ++i)
+          anglesAndHeights.push_back({static_cast<double>(turn) + 360.0 * static_cast<double>(i) /
+                                                                      static_cast<double>(atoms),
+                                      i == 0 ? height : 0.0});
+        std::vector<double3> contacts = contactsAt(anglesAndHeights);
+        // (seen along no axis: in the plane z = 0 itself the products are nought without a rounding)
+        for (double3& contact : contacts)
+          contact = contact.x * acrossTheAxis + contact.y * alongTheOther + contact.z * axis;
+        std::vector<double3> normals;
+        std::vector<std::pair<std::size_t, std::size_t>> pairs;
+        ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs));
+        // (an even number of contacts has pairs of them opposite each other, as the two on either side of the one out
+        // of the plane are for four. Two opposite directions give no plane, and where they are left next to each other
+        // the two planes of the third corner bound the hemisphere)
+        ASSERT_GE(normals.size(), atoms % 2 == 0 ? 2uz : 3uz);
+        for (const double3& normal : normals) EXPECT_GT(double3::dot(normal, axis) * height, 0.0);
+        EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-13);
+      }
+    }
+  }
+}
+
+// A ring of atoms that the probe all but fits through, as in the test of the exact surface: the patches of its two
+// places cover each other but for a band. Where the two are nearer to each other than two corners are told apart
+// there is one of them, whose half sphere, or both halves, counted in full. An atom over the ring that keeps the probe
+// from the other side leaves one place, and its half sphere is part of the surface, however little the atom is out of
+// touch of the probe there.
+TEST(brute_force_solvent_excluded, a_ring_that_opens_has_no_patch_unless_it_is_closed_on_one_side)
+{
+  const UnitCell cell(40.0, 40.0, 40.0);
+  const double3 centre(20.0, 20.0, 20.0);
+  const double bare = 1.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+  const double halfASphere = 2.0 * std::numbers::pi * probe * probe;
+
+  const auto concaveAreaOf = [&](std::size_t atoms, double half, double lift, std::optional<double> gap)
+  {
+    const double ring = std::sqrt(reach * reach - half * half);
+    std::vector<double3> positions;
+    for (std::size_t i = 0; i < atoms; ++i)
+    {
+      const double angle = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(atoms);
+      positions.push_back(centre + double3(ring * std::cos(angle), ring * std::sin(angle), i == 0 ? lift : 0.0));
+    }
+    // (over the lower place of the probe, further off than touching by 'gap')
+    if (gap) positions.push_back(centre + double3(0.0, 0.0, reach - half + *gap));
+    const BruteForceStructure structure =
+        BruteForceStructure::create("ring", cell, positions, std::vector<double>(positions.size(), bare));
+    const BruteForceStructure inflated =
+        BruteForceStructure::create("ring", cell, positions, std::vector<double>(positions.size(), reach));
+    return BruteForceSolventExcluded::compute(structure, inflated, BruteForceSurfaceArea{}, probe, 64, 64, 20000)
+        .concaveArea;
+  };
+
+  for (const std::size_t atoms : {4uz, 5uz, 6uz})
+  {
+    for (const double lift : {0.0, 2.0e-7})
+    {
+      for (const double half : {1.0e-3, 1.0e-5, 4.0e-6, 1.0e-6, 1.0e-7, 0.0})
+      {
+        SCOPED_TRACE(std::format("{} atoms, one {} out of the plane, the two places {} apart", atoms, lift, 2.0 * half));
+        EXPECT_LT(concaveAreaOf(atoms, half, lift, std::nullopt), 0.03 * halfASphere);
+      }
+      // (the gap is less than the two places are apart, so that the upper one is taken by the atom)
+      const double closed = concaveAreaOf(atoms, 1.0e-3, lift, 1.0e-3);
+      EXPECT_GT(closed, 0.9 * halfASphere);
+      EXPECT_NEAR(concaveAreaOf(atoms, 2.0e-6, lift, 2.0e-6), closed, 0.02 * halfASphere) << atoms << " " << lift;
+    }
+  }
+}

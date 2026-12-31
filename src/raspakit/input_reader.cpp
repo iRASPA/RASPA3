@@ -6326,8 +6326,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             "TrajectoriesPerConfiguration",  "SampleTrajectoryEvery",
             "MaximumCollectiveShell",        "PlateauWindow",
             "MaximumTranslationInPlane",     "ReinsertionInPlaneProbability",
-            "WriteTrajectoryDiagnostics",    "TrajectoryThermostat",
-            "WritePairRecords",              "SnapshotInterval",
+            "TrajectoryThermostat",          "WritePairRecords",
+            "SnapshotInterval",
             "BathRate",                      "CommitDistance",
             "TrajectoryTermination",         "TerminationEvents",
             "FreeEnergyInput",               "BarrierProbability",
@@ -6352,6 +6352,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                 "[Input reader]: 'dcTST' option '{}' belongs to the {} driver ('SimulationType': '{}')\n", optionKey,
                 freeEnergyDriver ? "transmission" : "free-energy",
                 freeEnergyDriver ? "DynamicallyCorrectedTST" : "DynamicallyCorrectedTSTFreeEnergy"));
+          }
+          // (it was read and used by nothing: a run that asked for the diagnostics gave none, and said nothing of it)
+          if (caseInSensStringCompare(optionKey, "WriteTrajectoryDiagnostics"))
+          {
+            throw std::runtime_error(
+                "[Input reader]: the 'dcTST' option 'WriteTrajectoryDiagnostics' does not exist: the energy drift, the "
+                "crossings and the end of every trajectory are written by 'WritePairRecords', which is on by default\n");
           }
           throw std::runtime_error(std::format("[Input reader]: unknown 'dcTST' option '{}'\n", optionKey));
         }
@@ -6513,7 +6520,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                   "[Input reader]: 'dcTST' 'PlateauWindow' [begin, end] needs 0 <= begin <= end [ps]\n");
             }
           }
-          readBoolean("WriteTrajectoryDiagnostics", s.writeTrajectoryDiagnostics);
           readBoolean("WritePairRecords", s.writePairRecords);
           readNumber("SnapshotInterval", s.snapshotInterval);
           if (s.snapshotInterval < 0.0)

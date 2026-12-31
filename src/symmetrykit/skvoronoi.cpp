@@ -391,6 +391,18 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   };
   _gridSize = int3(binsAlong(_perpendicularWidths.x), binsAlong(_perpendicularWidths.y),
                    binsAlong(_perpendicularWidths.z));
+  // (and no more bins in all than there are sites: a cell that is thin along one axis had as many along each of the
+  // other two)
+  while (static_cast<std::size_t>(_gridSize.x) * static_cast<std::size_t>(_gridSize.y) *
+             static_cast<std::size_t>(_gridSize.z) >
+         std::max(_positions.size(), 1uz))
+  {
+    std::int32_t &widest = _gridSize.x >= _gridSize.y && _gridSize.x >= _gridSize.z
+                               ? _gridSize.x
+                               : (_gridSize.y >= _gridSize.z ? _gridSize.y : _gridSize.z);
+    if (widest <= 1) break;
+    widest = (widest + 1) / 2;
+  }
   _minimumBinWidth = std::min({_perpendicularWidths.x / static_cast<double>(_gridSize.x),
                                _perpendicularWidths.y / static_cast<double>(_gridSize.y),
                                _perpendicularWidths.z / static_cast<double>(_gridSize.z)});
@@ -413,7 +425,7 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
     int bx = binOf(_positions[i].x, _gridSize.x);
     int by = binOf(_positions[i].y, _gridSize.y);
     int bz = binOf(_positions[i].z, _gridSize.z);
-    _bins[static_cast<std::size_t>((bz * _gridSize.y + by) * _gridSize.x + bx)].push_back(i);
+    _bins[binIndex(bx, by, bz)].push_back(i);
     _layerOccupied[0][static_cast<std::size_t>(bx)] = 1;
     _layerOccupied[1][static_cast<std::size_t>(by)] = 1;
     _layerOccupied[2][static_cast<std::size_t>(bz)] = 1;
@@ -530,7 +542,7 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
               _unitCell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz)) -
               siteCartesian;
 
-          for (std::size_t j : _bins[static_cast<std::size_t>((bz * _gridSize.y + by) * _gridSize.x + bx)])
+          for (std::size_t j : _bins[binIndex(bx, by, bz)])
           {
             if (j == siteIndex && lx == 0 && ly == 0 && lz == 0) continue;
             double3 delta = _cartesianPositions[j] + imageShift;

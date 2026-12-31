@@ -219,6 +219,79 @@ TEST(EQUATION_OF_STATE, a_mixture_takes_one_compressibility_root_for_all_its_com
 // A fluid with one root is classified from the critical point of the whole fluid. Methane at 300 K and 1 bar is above
 // its critical temperature and below its critical pressure: a gas, which was left unknown. A fluid without critical
 // constants is an ideal gas, which was taken for a supercritical fluid (T > 0 and P > 0).
+// The two ions of a pair swap are one species of the fluid, the salt, and both carry its mole fraction. The mixture
+// counted it for either ion: a salt by itself had twice its co-volume and four times its attraction, and a gas with a
+// salt next to it was a vapor at pressures where it is a liquid. The salt is counted once, with the constants of the
+// driver of its moves, in whichever order the ions are listed, and its partner has the same coefficient.
+TEST(EQUATION_OF_STATE, the_two_ions_of_a_pair_swap_are_one_species_of_the_fluid)
+{
+  struct Species
+  {
+    double criticalTemperature, criticalPressure, acentricFactor, fraction;
+    std::optional<std::size_t> pair{};
+    bool driver{false};
+  };
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const auto fluidOf = [&](double temperature, double pressure, const std::vector<Species>& species)
+  {
+    std::vector<Component> components;
+    for (std::size_t i = 0; i < species.size(); ++i)
+    {
+      MCMoveProbabilities probabilities;
+      if (species[i].driver)
+        probabilities.setProbability(Move::Types::PairSwap, 1.0);
+      else if (!species[i].pair)
+        probabilities.setProbability(Move::Types::Swap, 1.0);
+      Component component(forceField, std::format("species{}", i), species[i].criticalTemperature,
+                          species[i].criticalPressure, species[i].acentricFactor,
+                          {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, static_cast<std::uint8_t>(i), 0, false, false)}, {}, {},
+                          5, 21, probabilities, std::nullopt);
+      component.swappable = true;
+      component.molFraction = species[i].fraction;
+      component.pairComponentId = species[i].pair;
+      components.push_back(component);
+    }
+    EquationOfState equationOfState;
+    equationOfState.computeComponentFluidProperties(EquationOfState::Type::PengRobinson,
+                                                    EquationOfState::MixingRules::VanDerWaals, temperature, pressure,
+                                                    SimulationBox(30.0, 30.0, 30.0), 1.0, components);
+    return components;
+  };
+
+  const double tc = methaneCriticalTemperature, pc = methaneCriticalPressure, omega = methaneAcentricFactor;
+  const std::vector<Component> alone = fluidOf(300.0, 5.0e6, {{tc, pc, omega, 1.0}});
+  ASSERT_NEAR(alone[0].compressibility, 0.90183, 1.0e-4);
+  ASSERT_NEAR(alone[0].fugacityCoefficient.value(), 0.90137, 1.0e-4);
+  for (const std::size_t driver : {0uz, 1uz})
+  {
+    SCOPED_TRACE(driver);
+    const std::vector<Component> salt =
+        fluidOf(300.0, 5.0e6, {{tc, pc, omega, 1.0, 1uz, driver == 0uz}, {tc, pc, omega, 1.0, 0uz, driver == 1uz}});
+    for (const Component& ion : salt)
+    {
+      EXPECT_NEAR(ion.compressibility, alone[0].compressibility, 1.0e-10);
+      EXPECT_NEAR(ion.fugacityCoefficient.value(), alone[0].fugacityCoefficient.value(), 1.0e-10);
+    }
+    // the constants of the partner play no part, given or not
+    const std::vector<Component> other =
+        fluidOf(300.0, 5.0e6, {{driver == 0uz ? tc : 500.0, driver == 0uz ? pc : 1.0e6, omega, 1.0, 1uz, driver == 0uz},
+                               {driver == 1uz ? tc : 0.0, driver == 1uz ? pc : 0.0, omega, 1.0, 0uz, driver == 1uz}});
+    for (const Component& ion : other)
+      EXPECT_NEAR(ion.fugacityCoefficient.value(), alone[0].fugacityCoefficient.value(), 1.0e-10);
+  }
+
+  // Carbon dioxide with a tenth of a salt without critical constants, at 240 K: a liquid at both pressures.
+  for (const auto& [pressure, coefficient] : {std::pair{2.4e6, 0.4764}, std::pair{2.8e6, 0.4114}})
+  {
+    const std::vector<Component> mixture =
+        fluidOf(240.0, pressure, {{0.0, 0.0, 0.0, 0.1, 1uz, true}, {0.0, 0.0, 0.0, 0.1, 0uz, false},
+                                  {304.1282, 7377300.0, 0.22394, 0.9}});
+    EXPECT_NEAR(mixture[2].fugacityCoefficient.value(), coefficient, 2.0e-4) << pressure;
+    EXPECT_EQ(mixture[0].fugacityCoefficient.value(), mixture[1].fugacityCoefficient.value());
+  }
+}
+
 TEST(EQUATION_OF_STATE, a_single_root_fluid_is_classified_as_a_whole)
 {
   auto state = [](double criticalTemperature, double criticalPressure, double temperature, double pressure)

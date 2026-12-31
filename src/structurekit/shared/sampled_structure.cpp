@@ -4,6 +4,7 @@ module sampled_structure;
 
 import std;
 
+import finite_value;
 import double3;
 import int3;
 import double3x3;
@@ -118,12 +119,17 @@ double ensureNeighborGrid(const SampledStructure &structure)
   // approximately metrically cubic (same construction as PoreAccessibility / SKVoronoi).
   const double targetBinSize =
       std::cbrt(volume / std::max(1.0, static_cast<double>(atomCount) / 4.0));
-  grid.gridSize = int3(std::max(1, static_cast<int>(perpendicularWidths.x / targetBinSize)),
-                       std::max(1, static_cast<int>(perpendicularWidths.y / targetBinSize)),
-                       std::max(1, static_cast<int>(perpendicularWidths.z / targetBinSize)));
+  // (and no more bins than atoms, see 'UnitCell::binCounts')
+  grid.gridSize = unitCell.binCounts(targetBinSize, atomCount);
   grid.minimumBinWidth = std::min({perpendicularWidths.x / static_cast<double>(grid.gridSize.x),
                                    perpendicularWidths.y / static_cast<double>(grid.gridSize.y),
                                    perpendicularWidths.z / static_cast<double>(grid.gridSize.z)});
+  // (the searches go outward shell by shell, each as many of these widths away, until what they look for cannot be
+  // further off: with a width that is nought or no number they never get there)
+  if (!isFiniteValue(grid.minimumBinWidth) || !(grid.minimumBinWidth > 0.0))
+  {
+    throw std::invalid_argument("SampledStructure: the unit cell is too flat or too large to bin\n");
+  }
 
   const int3 gridSize = grid.gridSize;
   grid.wrappedPositions.resize(structure.positions.size());
@@ -135,7 +141,7 @@ double ensureNeighborGrid(const SampledStructure &structure)
     double3 fractional = double3::fract(unitCell.inverseCell * structure.positions[i]);
     grid.wrappedPositions[i] = cell * fractional;
     int3 bin = binOfFractional(fractional, gridSize);
-    grid.bins[static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x)].push_back(i);
+    grid.bins[UnitCell::binIndex(bin.x, bin.y, bin.z, gridSize)].push_back(i);
   }
 
   // The next number, passing over the one that stands for nothing.
@@ -219,7 +225,7 @@ bool SampledStructure::overlaps(const double3 &position, std::size_t skip) const
 
           double3 translation = cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz));
 
-          for (std::size_t j : grid.bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : grid.bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 atomImage = grid.wrappedPositions[j] + translation;
             const double3 delta = position - atomImage;
@@ -312,7 +318,7 @@ static double clearanceWalk(const SampledStructure &structure, const double3 &po
 
           double3 translation = cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz));
 
-          for (std::size_t j : grid.bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : grid.bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 delta = position - (grid.wrappedPositions[j] + translation);
             smallest = std::min(smallest, std::sqrt(double3::dot(delta, delta)) - structure.radii[j]);
@@ -379,7 +385,7 @@ SegmentBottleneck SampledStructure::segmentBottleneck(const double3 &position, c
 
           double3 translation = cell * double3(static_cast<double>(lx), static_cast<double>(ly), static_cast<double>(lz));
 
-          for (std::size_t j : grid.bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+          for (std::size_t j : grid.bins[UnitCell::binIndex(bx, by, bz, gridSize)])
           {
             double3 atomImage = grid.wrappedPositions[j] + translation;
             double3 toAtom = atomImage - position;

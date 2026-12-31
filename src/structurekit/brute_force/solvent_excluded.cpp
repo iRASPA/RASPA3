@@ -266,24 +266,43 @@ double sweptAcrossArc(double circleRadius, double probeRadius, double from, doub
 
 namespace
 {
-// The least of m . u over the arc of the great circle from p to q, all three unit vectors. Along the arc
-// u(t) = p cos t + n sin t with n the unit vector across from p towards q, so m . u is a cos t + b sin t, which
-// is least at the angle opposite (a, b) if the arc reaches it and at an end of the arc if not.
-double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
+// The least of m . u over the directions u in front of every one of the planes through the centre of the sphere,
+// which is how far from 'm' the patch they bound reaches. It is found where the patch holds the direction opposite
+// 'm', and is -1 there, or on its boundary: at the lowest point of one of the great circles, or where two of them
+// cross, whichever of those points are in front of the other planes. It is asked of the planes, which are what a
+// sample is held against, and not of the arcs between the contacts: a plane that is left out of the hull of the
+// contacts, that of two of them all but in one direction or all but opposite, leaves the arcs an open chain, and
+// the patch goes on past its ends.
+double lowestInFrontOf(const double3 &m, const std::vector<double3> &normals)
 {
-  double along = std::clamp(double3::dot(p, q), -1.0, 1.0);
-  double3 across = q - along * p;
-  double acrossLength = across.length();
-  if (acrossLength < 1.0e-12) return std::min(double3::dot(m, p), double3::dot(m, q));
-  across = (1.0 / acrossLength) * across;
+  // (a point that belongs to the patch but for the rounding makes the reach no smaller than it is)
+  constexpr double rounding = 1.0e-9;
+  double lowest = 1.0;
+  const auto consider = [&](const double3 &direction)
+  {
+    const double length = direction.length();
+    if (!(length > 1.0e-12)) return;
+    const double3 u = (1.0 / length) * direction;
+    if (std::ranges::all_of(normals, [&](const double3 &normal) { return double3::dot(normal, u) >= -rounding; }))
+    {
+      lowest = std::min(lowest, double3::dot(m, u));
+    }
+  };
 
-  double a = double3::dot(m, p);
-  double b = double3::dot(m, across);
-  double lowest = std::min(a, double3::dot(m, q));
-
-  double opposite = std::atan2(-b, -a);
-  if (opposite < 0.0) opposite += 2.0 * std::numbers::pi;
-  if (opposite <= std::acos(along)) lowest = std::min(lowest, -std::sqrt(a * a + b * b));
+  consider(-m);
+  for (std::size_t a = 0; a < normals.size(); ++a)
+  {
+    const double3 opposite = double3::dot(m, normals[a]) * normals[a] - m;
+    // (all of a circle that 'm' is the axis of is at a right angle from it, and has no lowest point)
+    if (opposite.length() < rounding) lowest = std::min(lowest, 0.0);
+    consider(opposite);
+    for (std::size_t b = a + 1; b < normals.size(); ++b)
+    {
+      const double3 crossing = double3::cross(normals[a], normals[b]);
+      consider(crossing);
+      consider(-crossing);
+    }
+  }
   return lowest;
 }
 // The convex hull of contact directions that are all in front of one plane through the centre of the probe, the
@@ -558,6 +577,7 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     // the corners of a sliver only where their heights are convex along the arc: with heights that go up and down
     // the plane through two contacts next to each other is a diagonal of the sliver, with contacts on both sides
     // of it. Its sides are the edges of the convex hull of the contacts, which is found below.
+    double3 around = pole;  // the direction the contacts go round counter-clockwise in the order they are taken in
     {
       // (an angle is known to the rounding of 'atan2': a gap of half a turn is one within this of it)
       constexpr double rounding = 1.0e-9;
@@ -678,7 +698,11 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
         }
         sense = double3::dot(planes, contacts);
       }
-      if (sense < 0.0) std::ranges::reverse(order);
+      if (sense < 0.0)
+      {
+        std::ranges::reverse(order);
+        around = -pole;
+      }
     }
 
     // The contacts that go all the way round, in the order of their angles, are the corners of a polygon around
@@ -688,6 +712,19 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     // before it, itself and the one after it is negative, as in the hull of an open arc above) and is taken out,
     // until none is left: a polygon around a point inside it that has no such corner is the convex hull of its
     // corners. Corners in one plane with those next to them stay, their turn being nought.
+    //
+    // The turn of a corner can only be a wrong one where the way from the one before it to the one after it is less
+    // than half a turn round the ring. With more than that the triple product is the sum of the three leans, each
+    // times a sine that is not negative, and for corners of no lean, a ring that is in one plane to the last digits,
+    // it is the rounding of nought and of either sign. Four of five contacts in one plane and the fifth 1e-7 above
+    // it lost the fifth, as they should, and then one of the four to a rounding: the three that were left were
+    // within less than half a circle, and the plane that closed them faced the other hemisphere than the two others.
+    const auto withinHalfATurn = [&](std::size_t before, std::size_t after)
+    {
+      const double across = double3::dot(double3::cross(t[before], t[after]), around);
+      // (two at one angle are no way apart, to the rounding of it)
+      return across > (double3::dot(t[before], t[after]) > 0.0 ? -1.0e-9 : 0.0);
+    };
     std::vector<std::size_t> corners(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(touching));
     for (bool removed = true; removed && corners.size() > 3;)
     {
@@ -696,7 +733,8 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
       {
         const std::size_t before = corners[(i + corners.size() - 1) % corners.size()];
         const std::size_t after = corners[(i + 1) % corners.size()];
-        if (double3::dot(t[before], double3::cross(t[corners[i]], t[after])) < 0.0)
+        if (withinHalfATurn(before, after) &&
+            double3::dot(t[before], double3::cross(t[corners[i]], t[after])) < 0.0)
         {
           corners.erase(corners.begin() + static_cast<std::ptrdiff_t>(i));
           removed = true;
@@ -923,6 +961,41 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
   return normals.empty() || normals.size() >= 3;
 }
 
+// Whether the contacts are a ring round the probe: all within 'tolerance' of one plane through its centre, and all
+// the way round it. 'normals' are the planes of the patch they bound ('hullOfManyContacts'), which face one way for a
+// ring that leans to one side, and are none where some of its contacts are above the plane and others below it so
+// that they lie in no hemisphere; contacts along an arc have a plane that closes their sliver from the other side.
+// 'axis' is the normal of the plane of the ring, to the side the patch faces.
+//
+// A ring of atoms that the probe all but fits through has two places for it, one on either side of the plane of the
+// ring and each the mirror image of the other. The patch of each is half its sphere, on the side the other one is on,
+// and the other covers it but for a band as wide as the two are apart: as the ring opens their area goes to nothing,
+// and it is nothing for a ring the probe goes through.
+bool contactsAreARing(const std::vector<double3> &contacts, const std::vector<double3> &normals, double tolerance,
+                      double3 &axis)
+{
+  axis = double3(0.0, 0.0, 0.0);
+  for (const double3 &normal : normals) axis = axis + normal;
+  if (normals.empty())
+  {
+    // (the plane of the two contacts furthest from parallel)
+    for (std::size_t a = 0; a + 1 < contacts.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < contacts.size(); ++b)
+      {
+        const double3 normal = double3::cross(contacts[a], contacts[b]);
+        if (normal.length() > axis.length()) axis = normal;
+      }
+    }
+  }
+  const double length = axis.length();
+  if (!(length > tolerance)) return false;
+  axis = axis * (1.0 / length);
+  return std::ranges::all_of(normals, [&](const double3 &normal) { return double3::dot(normal, axis) > 0.0; }) &&
+         std::ranges::all_of(contacts, [&](const double3 &contact)
+                             { return std::abs(double3::dot(contact, axis)) <= tolerance; });
+}
+
 }  // namespace
 
 bool BruteForceSolventExcluded::planesOfManyContacts(const std::vector<double3> &contacts, double contactTolerance,
@@ -1015,7 +1088,11 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
   {
     double3 centre;
     std::vector<double3> contact;
+    double reach{0.0};  // the largest of the distances to the atoms it touches
   };
+
+  // Corners closer together than this are one, see 'seen' below.
+  constexpr double sameCorner = 1.0e-5;
 
   std::vector<Corner> corners;
   if (probeRadius > 0.0)
@@ -1071,7 +1148,7 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
 
             // The same corner is reached from each of its atoms and from each triple of them, so it is kept
             // once, by where it is rather than by any rounding of where it is.
-            if (!seen.isNew(structure, centre, 1.0e-5)) continue;
+            if (!seen.isNew(structure, centre, sameCorner)) continue;
 
             // Everything the probe is touching there, not only the three that placed it. Missing a fourth
             // would leave the patch bounded by too few great circles and so too large.
@@ -1083,12 +1160,14 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
               double3 to = touching.centre - centre;
               if (std::abs(to.length() - touching.radius) > contactTolerance) continue;
               corner.contact.push_back((1.0 / touching.radius) * to);
+              corner.reach = std::max(corner.reach, touching.radius);
             }
             {
               double3 to = first - centre;
               if (std::abs(to.length() - firstRadius) <= contactTolerance)
               {
                 corner.contact.push_back((1.0 / firstRadius) * to);
+                corner.reach = std::max(corner.reach, firstRadius);
               }
             }
 
@@ -1480,40 +1559,46 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                    {
                      return;
                    }
-                   // (no plane at all with four contacts or more: they lie in no hemisphere and the patch is the
-                   // whole sphere)
-                   const bool wholeSphere = edges.empty() && corner.contact.size() > 3;
-                   if (edges.size() < 3 && !wholeSphere) return;
+                   // Three contacts bound a patch with three planes. Four or more can bound one with fewer: of
+                   // contacts all but in one plane and all the way round, a side between two of them that are all
+                   // but opposite is left out, and the one or two planes that are left are those of the
+                   // hemisphere ('hullOfManyContacts'). Such a corner was passed over. With no plane at all the
+                   // contacts lie in no hemisphere and the patch is the whole sphere.
+                   if (corner.contact.size() == 3 && edges.size() < 3) return;
+
+                   // The two corners of a ring ('contactsAreARing') that are closer together than 'sameCorner' are
+                   // found as one, and that one had half its sphere, or all of it, with nothing to cover it: an area
+                   // of 2 pi r^2 or 4 pi r^2 that is not there. It stands for both of them. A probe that is moved by
+                   // that distance along the axis of the ring clears all of its atoms, the contacts being that close
+                   // to one plane, and covers what the patch has on that side, unless another atom is in its way: the
+                   // ring is closed on that side then, there is one corner, and its patch is part of the surface.
+                   double3 axis;
+                   const bool isRing =
+                       contactsAreARing(corner.contact, edges, 0.5 * sameCorner / corner.reach, axis);
+                   const bool coveredAbove = isRing && freeProbeCentre(corner.centre + sameCorner * axis);
+                   const bool coveredBelow = isRing && freeProbeCentre(corner.centre - sameCorner * axis);
 
                    // Drawing over the whole sphere to find a small patch is mostly waste, so the draw is confined to a
                    // cap that holds it and the cap's own area is what the fraction is taken of. The cap is about the
                    // mean contact direction and has to reach the farthest point of the patch from there, which is not
                    // always a contact: the sides of the patch are arcs of great circles, and an arc between two
                    // contacts that both lie beyond a right angle from the middle swings further out than either of
-                   // them, the chord between them passing nearer the centre of the sphere than its ends do. So each
-                   // side is measured along its length, and where the patch holds the direction opposite the middle
-                   // outright, the draw is over the whole sphere.
+                   // them, the chord between them passing nearer the centre of the sphere than its ends do
+                   // ('lowestInFrontOf'). Contacts that lean nowhere, those of a regular ring in one plane, have no
+                   // mean direction, and their corner was passed over: the cap is then about the way the planes face.
                    double3 middle(0.0, 0.0, 0.0);
                    for (const double3 &contact : corner.contact) middle += contact;
 
                    double middleLength = middle.length();
-                   if (middleLength <= 1.0e-12 && !wholeSphere) return;
+                   if (!(middleLength > 1.0e-12))
+                   {
+                     middle = double3(0.0, 0.0, 0.0);
+                     for (const double3 &normal : edges) middle += normal;
+                     middleLength = middle.length();
+                   }
                    middle = middleLength > 1.0e-12 ? (1.0 / middleLength) * middle : double3(0.0, 0.0, 1.0);
 
-                   double cosine = 1.0;
-                   for (const double3 &contact : corner.contact)
-                   {
-                     cosine = std::min(cosine, double3::dot(middle, contact));
-                   }
-                   for (const auto &[a, b] : edgePairs)
-                   {
-                     cosine = std::min(cosine, lowestAlongArc(middle, corner.contact[a], corner.contact[b]));
-                   }
-                   if (std::ranges::all_of(edges, [&](const double3 &normal) { return double3::dot(normal, middle) <= 0.0; }))
-                   {
-                     cosine = -1.0;
-                   }
-                   cosine = std::clamp(cosine - 1.0e-6, -1.0, 1.0);
+                   const double cosine = std::clamp(lowestInFrontOf(middle, edges) - 1.0e-6, -1.0, 1.0);
 
                    double capArea = 2.0 * std::numbers::pi * probeRadius * probeRadius * (1.0 - cosine);
 
@@ -1538,7 +1623,8 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                          edges, [&](const double3 &normal) { return double3::dot(normal, direction) >= 0.0; });
                      if (!inside) continue;
 
-                     if (buried(corner.centre + probeRadius * direction))
+                     if ((double3::dot(direction, axis) >= 0.0 ? coveredAbove : coveredBelow) ||
+                         buried(corner.centre + probeRadius * direction))
                        ++lost;
                      else
                        ++kept;

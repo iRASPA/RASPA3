@@ -1585,8 +1585,9 @@ std::string System::mbxPressureEstimator() const
   if (mbx.gpuFlexibleWaterPressureVirial || mbx.gpuRigidWaterPressureVirial)
     return "isotropic molecular virial: central dU/dlnV on fixed GPU PME grids, with a native analytic "
            "central-cell virial at mesh or cutoff boundaries and for explicit grids";
-  if (framework.has_value() && framework->rigid)
-    return "not computed: no pressure is reported with a rigid framework";
+  // (with any framework, see 'hasMolecularPressure': MBX has no gradient on the charges of its host. A flexible one
+  // was described by the estimator below, while no pressure was reported.)
+  if (framework.has_value()) return "not computed: no pressure is reported with a framework";
   return mbx.mutualInduction || MBXEngine::gradientsWithoutMutualInduction()
              ? "molecular virial of the sampled energy (MBX gradients and virial)"
              : "not computed: the linked MBX lacks direct polarization gradients";
@@ -2506,19 +2507,11 @@ void System::writeMBXArchive(Archive<std::ofstream>& archive) const
 // version number per release).
 void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, bool forMinimization)
 {
-  // Everything that is not in the file starts from its default, also in a system that was in use.
-  mbx.acceleration = {};
-  mbx.frameworkPermanentEnergyValid = false;
-  mbx.frameworkPermanentEnergyDeferred = false;
-  mbx.frameworkEnergyHostCell = {};
-  mbx.frameworkEnergyHostXYZ.clear();
-  mbx.blockSurrogate = false;
-  mbx.blockGuestEwald.reset();
-  mbx.blockGuestEwaldActive = false;
-  mbx.blockClassicalActive = false;
-  mbx.settingOverrides = {};
-  mbx.minimizationBoundarySpecified = false;
-  mbx.minimizationGPUWaterTrimerCalls.reset();
+  // Everything that is not in the file starts from its default, also in a system that was in use: what the input of
+  // the run that is replaced asked for, its statistics, its choices for the minimization and its caches. (The fields
+  // were named one by one here, and those that were not kept their values: the requests of the old input, the
+  // accepted moves and pressure samples of the old run, the optimizer.)
+  mbx = MBXState{};
   retainedCacheCheckpointWrites = 0;
 
   if (inArchive)
@@ -2527,25 +2520,7 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, boo
   }
   else
   {
-    mbx.settings.clear();
-    mbx.frameworkPermanentEnergy = 0.0;
-    mbx.settingsFilePath.clear();
-    mbx.flexibleWater = false;
-    mbx.mutualInduction = true;
-    mbx.useGPUPME = false;
-    mbx.gpuFlexibleWaterElectrostatics = false;
-    mbx.minimizationCluster = false;
-    mbx.cacheFrameworkField.reset();
-    mbx.reuseStateEnergy.reset();
-    mbx.reuseFrameworkSiteFields.reset();
-    mbx.delayedAcceptance = true;
-    mbx.volumeDelayedAcceptance.reset();
-    mbx.cbmcBlockLength.reset();
-    mbx.blockDuringEquilibration.reset();
-    mbx.blockClassicalReference.reset();
-    mbx.currentIsotropicExcessPressure.reset();
-    mbx.gpuFlexibleWaterPressureVirial = false;
-    mbx.gpuRigidWaterPressureVirial = false;
+    // (the fields of the archive that are not in 'mbx')
     forceField.mbxCBMC.gpuBufferedTransfers = false;
     forceField.mbxCBMC.gpuTrialEnergies = false;
   }
@@ -2573,7 +2548,6 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, boo
   forceField.mbxCBMC.gpuFrameworkPairDifference = mc.gpuFrameworkPairDifference;
   forceField.mbxCBMC.gpuReusePacking = mc.gpuCBMCReusePacking;
   forceField.mbxCBMC.profile = mc.profileCBMC;
-  // the kept MBX systems and energies belong to the state that was replaced
+  // (and what the library keeps of the state that was replaced, which is not in 'mbx')
   mbx.engine.clear();
-  mbx.pressureProbes = {};
 }

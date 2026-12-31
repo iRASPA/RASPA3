@@ -287,6 +287,32 @@ double3 UnitCell::perpendicularWidths() const
                  v / std::sqrt(double3::dot(c1, c1)));
 }
 
+int3 UnitCell::binCounts(double width, std::size_t most) const
+{
+  // The number of bins was as many as the cell is long, whatever is put in them: a cell that is long along one axis and
+  // thinner than a bin along the others (1e9 by 0.01 by 0.01 Angstrom, with four atoms in it) had 21 million of them,
+  // a list each, and one longer still had more than an integer counts, where the conversion is not defined. The bins
+  // are made wider, along the axis that has the most of them, until there are no more of them than there are things.
+  constexpr double largest = 1048576.0;
+  const double3 widths = perpendicularWidths();
+  const auto along = [&](double extent)
+  {
+    const double bins = extent / width;
+    return isFiniteValue(bins) ? static_cast<std::int32_t>(std::clamp(bins, 1.0, largest)) : 1;
+  };
+  int3 counts(along(widths.x), along(widths.y), along(widths.z));
+  while (static_cast<std::size_t>(counts.x) * static_cast<std::size_t>(counts.y) * static_cast<std::size_t>(counts.z) >
+         std::max(most, 1uz))
+  {
+    std::int32_t &widest = counts.x >= counts.y && counts.x >= counts.z
+                               ? counts.x
+                               : (counts.y >= counts.z ? counts.y : counts.z);
+    if (widest <= 1) break;
+    widest = (widest + 1) / 2;
+  }
+  return counts;
+}
+
 double UnitCell::longestDiagonal(double3 fractions) const
 {
   double longest = 0.0;

@@ -297,6 +297,7 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     if (options.minimizationGPUWaterTrimer || options.minimizationGPUWater)
       system.mbx.minimizationGPUWaterTrimerCalls = std::make_shared<std::atomic_size_t>(0);
   }
+  const bool storedDevice = system.mbx.useGPUPME;
   const bool storedPCG = system.mbx.acceleration.gpuInductionMolecularPCG;
   const bool nativeCM590CG =
       !storedPCG &&
@@ -394,7 +395,23 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   system.mbx.acceleration.gpuMixedDipoleField = stored.gpuMixedDipoleField;
   system.mbx.acceleration.generatedPIPs = stored.generatedPIPs;
   system.mbx.acceleration.generatedPIPGradients = stored.generatedPIPGradients;
-  if (stored.genericElectrostatics || stored.mixedMolecularPCG) system.mbx.acceleration.genericElectrostatics = true;
+  // A run that stays on the device keeps the electrostatics it had there, the dedicated kernels as well as the generic
+  // ones: the remembered energies and the statistics are those of that solver. Only the generic ones were kept, and a
+  // continuation on the dedicated ones went over to the generic ones without a word where its own plan chose them,
+  // as it does when the input leaves the device to the checkpoint or the environment of the first run is not set. A run
+  // that comes from the CPU or goes there had no kernels of the device, and has what the plan of its input says.
+  // (The environment is not asked for here: a run without a plan leaves the flag off as well, also where MBX itself
+  // does the electrostatics. What needs the full CUDA path refuses to go on without MBX_GPU_ELECTROSTATICS=1 by itself:
+  // the molecular PCG in the engine, bulk CO2, flexible water and the isotropic pressure in System::validateMBX.)
+  const bool storedGeneric = stored.genericElectrostatics || stored.mixedMolecularPCG;
+  if (storedGeneric || stored.gpuBulkCO2Electrostatics || (storedDevice && system.mbx.useGPUPME))
+  {
+    if (options.mc.genericElectrostatics && !storedGeneric)
+      system.mbx.acceleration.planNotes.emplace_back(
+          "The dedicated CUDA electrostatics of the binary restart is kept; the plan of this input is the generic one. "
+          "Set the environment of the first run (MBX_GPU_ELECTROSTATICS, MBX_GPU_FRAMEWORK_FIELD) for the full CUDA path");
+    system.mbx.acceleration.genericElectrostatics = storedGeneric;
+  }
   // (the stored value either way: only a stored 'true' was taken over, and a run that had switched the cache off
   // continued with the default of the plan, which is on for a guest that MBX does not know)
   if (!options.mc.requested.contains("MBXMixtureClusterCache"))
@@ -424,8 +441,6 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   if (!options.mc.overlapPolicySpecified)
     system.mbx.acceleration.overlapPolicySpecified = stored.overlapPolicySpecified;
   system.mbx.acceleration.gpuBulkCO2Electrostatics = stored.gpuBulkCO2Electrostatics;
-  if (stored.gpuBulkCO2Electrostatics && !stored.genericElectrostatics && !stored.mixedMolecularPCG)
-    system.mbx.acceleration.genericElectrostatics = false;
   system.mbx.acceleration.validateDimerSearch(system.mbx.useGPUPME || system.mbx.flexibleWater);
   system.forceField.mbxCBMC.profile = system.mbx.acceleration.profileCBMC;
   system.mbx.acceleration.gpuInductionMolecularPCG = storedPCG;

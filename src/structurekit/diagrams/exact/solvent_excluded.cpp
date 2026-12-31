@@ -412,7 +412,7 @@ std::vector<SasVertex> distinctCorners(const PoreAccessibility& accessibility,
     int3 bin(std::min(gridSize.x - 1, static_cast<int>(fractional.x * static_cast<double>(gridSize.x))),
              std::min(gridSize.y - 1, static_cast<int>(fractional.y * static_cast<double>(gridSize.y))),
              std::min(gridSize.z - 1, static_cast<int>(fractional.z * static_cast<double>(gridSize.z))));
-    return std::make_pair(bin, static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x));
+    return std::make_pair(bin, UnitCell::binIndex(bin.x, bin.y, bin.z, gridSize));
   };
 
   const std::size_t numberOfBins =
@@ -448,7 +448,7 @@ std::vector<SasVertex> distinctCorners(const PoreAccessibility& accessibility,
               int bx = (bin.x + ox + gridSize.x) % gridSize.x;
               int by = (bin.y + oy + gridSize.y) % gridSize.y;
               int bz = (bin.z + oz + gridSize.z) % gridSize.z;
-              for (std::size_t other : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+              for (std::size_t other : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
               {
                 double3 delta = unitCell.applyPeriodicBoundaryConditions(folded - wrapped[other]);
                 if (delta.length() < vertexTolerance)
@@ -776,6 +776,7 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     // the corners of a sliver only where their heights are convex along the arc: with heights that go up and down
     // the plane through two contacts next to each other is a diagonal of the sliver, with contacts on both sides
     // of it. Its sides are the edges of the convex hull of the contacts, which is found below.
+    double3 around = pole;  // the direction the contacts go round counter-clockwise in the order they are taken in
     {
       // (an angle is known to the rounding of 'atan2': a gap of half a turn is one within this of it)
       constexpr double rounding = 1.0e-9;
@@ -896,7 +897,11 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
         }
         sense = double3::dot(planes, contacts);
       }
-      if (sense < 0.0) std::ranges::reverse(order);
+      if (sense < 0.0)
+      {
+        std::ranges::reverse(order);
+        around = -pole;
+      }
     }
 
     // The contacts that go all the way round, in the order of their angles, are the corners of a polygon around
@@ -906,6 +911,19 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     // before it, itself and the one after it is negative, as in the hull of an open arc above) and is taken out,
     // until none is left: a polygon around a point inside it that has no such corner is the convex hull of its
     // corners. Corners in one plane with those next to them stay, their turn being nought.
+    //
+    // The turn of a corner can only be a wrong one where the way from the one before it to the one after it is less
+    // than half a turn round the ring. With more than that the triple product is the sum of the three leans, each
+    // times a sine that is not negative, and for corners of no lean, a ring that is in one plane to the last digits,
+    // it is the rounding of nought and of either sign. Four of five contacts in one plane and the fifth 1e-7 above
+    // it lost the fifth, as they should, and then one of the four to a rounding: the three that were left were
+    // within less than half a circle, and the plane that closed them faced the other hemisphere than the two others.
+    const auto withinHalfATurn = [&](std::size_t before, std::size_t after)
+    {
+      const double across = double3::dot(double3::cross(t[before], t[after]), around);
+      // (two at one angle are no way apart, to the rounding of it)
+      return across > (double3::dot(t[before], t[after]) > 0.0 ? -1.0e-9 : 0.0);
+    };
     std::vector<std::size_t> corners(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(touching));
     for (bool removed = true; removed && corners.size() > 3;)
     {
@@ -914,7 +932,8 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
       {
         const std::size_t before = corners[(i + corners.size() - 1) % corners.size()];
         const std::size_t after = corners[(i + 1) % corners.size()];
-        if (double3::dot(t[before], double3::cross(t[corners[i]], t[after])) < 0.0)
+        if (withinHalfATurn(before, after) &&
+            double3::dot(t[before], double3::cross(t[corners[i]], t[after])) < 0.0)
         {
           corners.erase(corners.begin() + static_cast<std::ptrdiff_t>(i));
           removed = true;
@@ -1142,6 +1161,42 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
 }
 
 
+// Whether the contacts are a ring round the probe: all within 'tolerance' of one plane through its centre, and all
+// the way round it. 'normals' are the planes of the patch they bound ('hullOfManyContacts'), which face one way for a
+// ring that leans to one side, and are none where some of its contacts are above the plane and others below it so
+// that they lie in no hemisphere; contacts along an arc have a plane that closes their sliver from the other side.
+// 'axis' is the normal of the plane of the ring, to the side the patch faces.
+//
+// A ring of atoms that the probe all but fits through has two places for it, one on either side of the plane of the
+// ring and each the mirror image of the other. The patch of each is half its sphere, on the side the other one is on,
+// and the other covers it but for a band as wide as the two are apart: as the ring opens their area goes to nothing,
+// and it is nothing for a ring the probe goes through.
+bool contactsAreARing(const std::vector<double3>& contacts, const std::vector<double3>& normals, double tolerance,
+                      double3& axis)
+{
+  axis = double3(0.0, 0.0, 0.0);
+  for (const double3& normal : normals) axis = axis + normal;
+  if (normals.empty())
+  {
+    // (the plane of the two contacts furthest from parallel)
+    for (std::size_t a = 0; a + 1 < contacts.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < contacts.size(); ++b)
+      {
+        const double3 normal = double3::cross(contacts[a], contacts[b]);
+        if (normal.length() > axis.length()) axis = normal;
+      }
+    }
+  }
+  const double length = axis.length();
+  if (!(length > tolerance)) return false;
+  axis = axis * (1.0 / length);
+  return std::ranges::all_of(normals, [&](const double3& normal) { return double3::dot(normal, axis) > 0.0; }) &&
+         std::ranges::all_of(contacts, [&](const double3& contact)
+                             { return std::abs(double3::dot(contact, axis)) <= tolerance; });
+}
+
+
 // The planes bounding the concave patch on the probe's sphere. It is bounded by the great circles through
 // pairs of tangent directions, and for more than three of them by those pairs that are edges of their
 // spherical convex hull: the pair whose plane leaves every other direction on one side. False where the
@@ -1174,7 +1229,18 @@ bool gatherHullNormals(SasVertex& vertex)
   }
 
   std::vector<std::pair<std::size_t, std::size_t>> pairs;
-  return hullOfManyContacts(vertex.tangents, touchTolerance, vertex.hullNormals, pairs);
+  if (!hullOfManyContacts(vertex.tangents, touchTolerance, vertex.hullNormals, pairs)) return false;
+
+  // The two vertices of a ring ('contactsAreARing') are not told apart where they are within the tolerance the
+  // contacts are gathered at, or one of them is found and the other is not, and the one that was left had half its
+  // sphere, or all of it, with nothing to cover it: an area of 2 pi r^2 or 4 pi r^2 that is not there, and an
+  // excluded volume short by as much as a ball of the probe. Of three contacts such a pair is told by how it moves
+  // ('solveVertexVelocity'), and so it was of more; but the best of their triples can be one that is tilted by an
+  // atom 2e-7 Angstrom out of the plane of the others, which passed. There is no patch here. (The tolerance is the
+  // one that contacts are in one plane to in 'hullOfManyContacts'. An atom that closes the ring on one side is a
+  // contact, and out of the plane; one further off than a contact is has vertices of its own with the ring.)
+  double3 axis;
+  return !contactsAreARing(vertex.tangents, vertex.hullNormals, 4.0 * touchTolerance, axis);
 }
 
 
@@ -1358,7 +1424,7 @@ struct VertexGrid
                                                                static_cast<double>(lz)) -
                                  wrappedPoint;
 
-            for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
+            for (std::size_t j : bins[UnitCell::binIndex(bx, by, bz, gridSize)])
             {
               double3 delta = folded[j] + imageShift;
               double distance = delta.length();
@@ -1391,7 +1457,7 @@ VertexGrid buildVertexGrid(const PoreAccessibility& accessibility, const std::ve
     int3 bin(std::min(grid.gridSize.x - 1, static_cast<int>(fractional.x * static_cast<double>(grid.gridSize.x))),
              std::min(grid.gridSize.y - 1, static_cast<int>(fractional.y * static_cast<double>(grid.gridSize.y))),
              std::min(grid.gridSize.z - 1, static_cast<int>(fractional.z * static_cast<double>(grid.gridSize.z))));
-    grid.bins[static_cast<std::size_t>((bin.z * grid.gridSize.y + bin.y) * grid.gridSize.x + bin.x)].push_back(i);
+    grid.bins[UnitCell::binIndex(bin.x, bin.y, bin.z, grid.gridSize)].push_back(i);
   }
   return grid;
 }

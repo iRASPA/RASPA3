@@ -242,6 +242,81 @@ TEST(BINARY_RESTART_ROUND_TRIP, batched_convergence_checks_keep_the_continuation
   EXPECT_FALSE(plain.mbx.useGPUPME);
 }
 
+// A run that stays on the device keeps the electrostatics it had there. A checkpoint of the dedicated kernels went on
+// with the generic ones where the plan of the input chose those, with other remembered energies and without a word.
+TEST(BINARY_RESTART_ROUND_TRIP, a_continuation_on_the_device_keeps_its_electrostatics)
+{
+  const auto resumed = [](bool stored, bool planned, std::optional<bool> device)
+  {
+    System input{};
+    System checkpoint{};
+    input.mbx.settings = checkpoint.mbx.settings = "{}";
+    checkpoint.mbx.useGPUPME = true;
+    // (an option of the device, for which a continuation that does not name the device stays on it)
+    checkpoint.mbx.acceleration.gpuInductionBatchedChecks = true;
+    checkpoint.mbx.acceleration.genericElectrostatics = stored;
+    input.mbx.acceleration.genericElectrostatics = planned;
+    if (device) input.mbx.acceleration.requested["MBXUseGPUPME"] = input.mbx.useGPUPME = *device;
+    MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+    return checkpoint;
+  };
+  for (const bool stored : {false, true})
+  {
+    for (const bool planned : {false, true})
+    {
+      SCOPED_TRACE(std::format("stored {}, planned {}", stored, planned));
+      const System kept = resumed(stored, planned, std::nullopt);
+      ASSERT_TRUE(kept.mbx.useGPUPME);
+      EXPECT_EQ(kept.mbx.acceleration.genericElectrostatics, stored);
+      // it is said where the plan of the input is not followed
+      EXPECT_EQ(std::ranges::any_of(kept.mbx.acceleration.planNotes, [](const std::string& note)
+                                    { return note.contains("dedicated CUDA electrostatics"); }),
+                planned && !stored);
+    }
+  }
+  // Taken to the CPU by its input there are no kernels to keep, and the plan of the input decides.
+  EXPECT_TRUE(resumed(false, true, false).mbx.acceleration.genericElectrostatics);
+}
+
+// What is not in a restart file starts from its default, also in a system that was in use: the requests of the old
+// input, the statistics of the old run and its choices for the minimization were left as they were.
+TEST(BINARY_RESTART_ROUND_TRIP, a_system_that_is_read_keeps_nothing_of_the_mbx_run_before)
+{
+  const std::filesystem::path path = std::filesystem::temp_directory_path() / "raspa3_mbx_state.bin";
+  // (without settings: a file with them can be read only where MBX is there)
+  System written{};
+  written.mbx.frameworkPermanentEnergy = -12.5;
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    written.writeMBXArchive(archive);
+  }
+  for (const bool inArchive : {true, false})
+  {
+    SCOPED_TRACE(inArchive);
+    System read{};
+    read.mbx.settings = "{\"old\": 1}";
+    read.mbx.frameworkPermanentEnergy = 3.0;
+    read.mbx.acceleration.requested["MBXUseGPUPME"] = true;
+    read.mbx.minimizationLBFGS = read.mbx.numericalShear = read.mbx.minimizationGPUWater = true;
+    read.mbx.mutualInductionInput = read.mbx.delayedAcceptanceInput = false;
+    read.mbx.lastFlexiblePressureBackend = "old";
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    read.readMBXArchive(archive, inArchive, false);
+    EXPECT_EQ(read.mbx.frameworkPermanentEnergy, inArchive ? -12.5 : 0.0);
+    EXPECT_TRUE(read.mbx.settings.empty());
+    EXPECT_TRUE(read.mbx.acceleration.requested.empty());
+    EXPECT_FALSE(read.mbx.minimizationLBFGS || read.mbx.numericalShear || read.mbx.minimizationGPUWater);
+    EXPECT_FALSE(read.mbx.mutualInductionInput.has_value());
+    EXPECT_FALSE(read.mbx.delayedAcceptanceInput.has_value());
+    EXPECT_TRUE(read.mbx.lastFlexiblePressureBackend.empty());
+    EXPECT_TRUE(read.mbx.mutualInduction);
+    EXPECT_TRUE(read.mbx.delayedAcceptance);
+  }
+  std::filesystem::remove(path);
+}
+
 // Resident guests of the GPU CBMC need the trial energies on the device. The input checks that where it names both;
 // a continuation that leaves the trial energies to the checkpoint is checked once they are known.
 TEST(BINARY_RESTART_ROUND_TRIP, resident_gpu_cbmc_guests_of_a_continuation_need_the_trial_energies)

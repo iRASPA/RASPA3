@@ -5250,3 +5250,37 @@ void Component::setNumberOfBlocks(std::size_t blocks)
   averageRosenbluthWeights = PropertyWidom(blocks);
   averageGibbsRosenbluthWeights = PropertyGibbsWidom(blocks);
 }
+
+std::vector<std::optional<std::size_t>> Component::pairSwapDriverOf(std::span<const Component> components)
+{
+  // The partner ion of a pair swap is one species with its driver (the salt): the pair moves use the product
+  // f_A f_B, and both carry the salt's fraction. The partner therefore takes the driver's fraction and does
+  // not count in the normalization (counting it halved both fugacities of a salt inserted alone).
+  std::vector<std::optional<std::size_t>> pairDriverOf(components.size());
+  auto drivesPairSwap = [](const Component& component)
+  {
+    return component.mc_moves_probabilities.getProbability(Move::Types::PairSwap) > 0.0 ||
+           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCBMC) > 0.0 ||
+           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCFCMC) > 0.0 ||
+           component.mc_moves_probabilities.getProbability(Move::Types::PairSwapCBCFCMC) > 0.0;
+  };
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const Component& component = components[componentId];
+    if (!component.pairComponentId.has_value() || !drivesPairSwap(component)) continue;
+    const std::size_t partner = component.pairComponentId.value();
+    if (partner < components.size() && partner != componentId && !drivesPairSwap(components[partner]))
+    {
+      // one fraction per salt: a partner of two drivers took the fraction of whichever was listed last
+      if (pairDriverOf[partner].has_value() && pairDriverOf[partner].value() != componentId)
+      {
+        throw std::runtime_error(std::format(
+            "[System]: component '{}' is the pair-swap partner of both '{}' and '{}'; it can carry the mole "
+            "fraction of one salt only. Give each pair a component of its own (the same molecule defined twice).\n",
+            components[partner].name, components[pairDriverOf[partner].value()].name, component.name));
+      }
+      pairDriverOf[partner] = componentId;
+    }
+  }
+  return pairDriverOf;
+}
