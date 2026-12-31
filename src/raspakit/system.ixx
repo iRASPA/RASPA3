@@ -2821,6 +2821,14 @@ export struct System
   void createFrameworkInterpolationGrids(std::ostream& stream);
   void createEnergyBiasGrids(std::ostream& stream, bool verbose = true);
   void maybeRebuildEnergyBiasGridsAfterFrameworkMove();
+  /// Whether the maps of the energy bias are kept a function of the current host ('EnergyBiasRebuildEvery' 1).
+  [[nodiscard]] bool energyBiasGridsFollowHost() const;
+  /// Whether this system and 'reference' would make the same maps of the energy bias from the same host.
+  [[nodiscard]] bool makesSameEnergyBiasGridsAs(const System& reference) const;
+  /// Whether the maps of 'holder' were made from the host and the box that this system has now.
+  [[nodiscard]] bool hasHostOfEnergyBiasGrids(const System& holder) const;
+  /// Makes maps that follow the host again when the host or the box is no longer the one they were made from.
+  void synchronizeEnergyBiasGridsWithHost();
   /// Ends the adaptation of the maps to a moving host: one last rebuild from the current host, after which
   /// 'maybeRebuildEnergyBiasGridsAfterFrameworkMove' rebuilds only with 'EnergyBiasRebuildEvery' 1.
   void fixEnergyBiasGridsForProduction();

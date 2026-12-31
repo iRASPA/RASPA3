@@ -124,7 +124,7 @@ std::string System::writePreInitializationStatusReport(std::size_t currentCycle,
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
+                                    averageLoadings.excessMolecules(c, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -249,7 +249,7 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
+                                    averageLoadings.excessMolecules(c, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -339,7 +339,7 @@ std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle,
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
+                                    averageLoadings.excessMolecules(c, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -533,7 +533,7 @@ std::string System::writeEquilibrationStatusReportMD(std::size_t currentCycle, s
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
+                                    averageLoadings.excessMolecules(c, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -885,13 +885,12 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
+                                    averageLoadings.excessMolecules(c, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
                                     averageLoadings.averageMoleFraction(componentId),
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings),
-                                    averageLoadings.averageExcessLoadingNumberOfMolecules(
-                                        componentId, c.amountOfExcessMolecules)));
+                                    averageLoadings.excessMolecules(c, loadings),
+                                    averageLoadings.averageExcessLoadingNumberOfMolecules(componentId, c)));
     ++componentId;
   }
   if (crossLinks.enabled()) std::print(stream, "Number of cross-links: {}\n", crossLinks.links.size());
@@ -1244,13 +1243,12 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
   {
     std::print(stream, "{}",
                loadings.printStatus(componentId, c.name, c.totalMass,
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
+                                    averageLoadings.excessMolecules(c, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
                                     averageLoadings.averageMoleFraction(componentId),
-                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings),
-                                    averageLoadings.averageExcessLoadingNumberOfMolecules(
-                                        componentId, c.amountOfExcessMolecules)));
+                                    averageLoadings.excessMolecules(c, loadings),
+                                    averageLoadings.averageExcessLoadingNumberOfMolecules(componentId, c)));
     ++componentId;
   }
   if (crossLinks.enabled()) std::print(stream, "Number of cross-links: {}\n", crossLinks.links.size());

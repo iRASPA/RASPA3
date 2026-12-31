@@ -14,6 +14,7 @@ import atom;
 import molecule;
 import forcefield;
 import component;
+import equation_of_states;
 import connectivity_table;
 import intra_molecular_potentials;
 import simulationbox;
@@ -376,6 +377,59 @@ TEST(PROPERTY_OUTPUT_FIXES, the_excess_loading_error_is_that_of_the_block_excess
   fixed.addSample(2, LoadingData(1, {4}, box), 1.0);
   EXPECT_NEAR(fixed.averageExcessLoadingNumberOfMolecules(0, amountOfExcessMolecules).second,
               fixed.averageLoadingNumberOfMolecules(0).second, 1e-9);
+}
+
+// An equation of state that is evaluated anew computes the excess molecules for the box as it is by then, while the
+// loadings of the system were scaled from the volume of its first box: the excess was off by the ratio of the two. A
+// component holds the volume with its excess molecules, also in a restart file.
+TEST(PROPERTY_OUTPUT_FIXES, the_excess_of_a_component_scales_from_the_volume_it_was_computed_for)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  std::vector<Component> components{Component::makeCO2(forceField, 0, true)};
+  components[0].swappable = true;
+  EXPECT_EQ(components[0].excessReferenceVolume, 0.0);
+
+  PropertyLoading loading(3, 1);
+  loading.excessReferenceVolume = 8000.0;
+  const SimulationBox grown(20.0, 20.0, 25.0);
+  for (std::size_t block = 0; block != 3; ++block) loading.addSample(block, LoadingData(1, {10}, grown), 1.0);
+
+  const EquationOfState first(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals, 300.0,
+                              1.0e6, SimulationBox(20.0, 20.0, 20.0), 1.0, components);
+  const double amount = components[0].amountOfExcessMolecules;
+  ASSERT_GT(amount, 0.0);
+  EXPECT_EQ(components[0].excessReferenceVolume, 8000.0);
+  const double expected = 10.0 - amount * 10000.0 / 8000.0;
+  EXPECT_NEAR(loading.averageExcessLoadingNumberOfMolecules(0, components[0]).first, expected, 1e-12);
+
+  // the same fluid, computed for the box that has grown: the same excess loading
+  const EquationOfState again(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals, 300.0,
+                              1.0e6, grown, 1.0, components);
+  EXPECT_NEAR(components[0].amountOfExcessMolecules, amount * 10000.0 / 8000.0, 1e-12 * amount);
+  EXPECT_NEAR(loading.averageExcessLoadingNumberOfMolecules(0, components[0]).first, expected, 1e-12);
+  EXPECT_NEAR(loading.excessMolecules(components[0], loading.average().first), 10.0 - expected, 1e-12);
+
+  Component restored;
+  const std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                     std::format("raspa3_component_{}.bin", std::random_device{}());
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << components[0];
+  }
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  std::filesystem::remove(path);
+  EXPECT_EQ(restored.excessReferenceVolume, 10000.0);
+  EXPECT_NEAR(loading.averageExcessLoadingNumberOfMolecules(0, restored).first, expected, 1e-12);
+
+  // a component that does not hold the volume (a restart file of an earlier version) takes that of the system
+  restored.excessReferenceVolume = 0.0;
+  restored.amountOfExcessMolecules = amount;
+  EXPECT_NEAR(loading.averageExcessLoadingNumberOfMolecules(0, restored).first, expected, 1e-12);
 }
 
 // The electrostatic potential at a site is that of the other sites: the exclusion part of a pair carries the scaling

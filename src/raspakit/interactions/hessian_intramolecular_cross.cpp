@@ -565,7 +565,8 @@ RunningEnergy Interactions::computeIntraMolecularBondTorsionHessian(
         {
           const Dual<2> temp = qr - p[3];
           const Dual<2> c2 = qc * qc;
-          U = p[0] * temp * qc + p[1] * temp * (2.0 * c2 - 1.0) + p[2] * temp * ((4.0 * c2 * qc) - 3.0 * qc);
+          // (the form of 'BondTorsionPotential::calculateEnergy')
+          U = 0.5 * temp * (p[0] * (qc + 1.0) + 2.0 * p[1] * c2 + p[2] * ((4.0 * c2 * qc) - 3.0 * qc + 1.0));
           break;
         }
       }

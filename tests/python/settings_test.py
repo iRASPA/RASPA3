@@ -885,6 +885,49 @@ class FugacityCoefficients(unittest.TestCase):
         for value, reference in zip(excess_molecules(changed), expected):
             self.assertAlmostEqual(value, reference, places=8)
 
+    def test_the_excess_loading_follows_the_volume_when_the_fluid_is_computed_again(self):
+        # The excess molecules are those of a box of the fluid, and scale with the volume from that box. Computed
+        # again after a run had changed the volume, they were scaled from the box the system was made with.
+        def excess_loading(system: raspalib.System) -> float:
+            text = system.average_loadings.write_averages_statistics(system.components, 1000.0, None)
+            return float(re.search(r"Excess loading average\s+(\S+) .*\[molecules/cell\]", text).group(1))
+
+        moves = raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5)
+        system = raspalib.System(
+            force_field=methane_force_field(),
+            simulation_box=raspalib.SimulationBox(a=30.0, b=30.0, c=30.0),
+            has_external_field=False,
+            external_temperature=300.0,
+            external_pressure=5.0e6,
+            helium_void_fraction=1.0,
+            framework_components=None,
+            components=[methane(methane_force_field(), "CH4", moves)],
+            initial_number_of_molecules=[30],
+            number_of_blocks=5,
+            system_probabilities=raspalib.MCMoveProbabilities(volume_change_probability=0.5),
+        )
+        raspalib.MonteCarlo(number_of_cycles=100, systems=[system], random_seed=12).run()
+        volume = system.simulation_box.volume
+        self.assertGreater(abs(volume / 27000.0 - 1.0), 0.01)
+        expected = excess_loading(system)
+
+        # (the pressure it had, so the same fluid in the box as it is now)
+        system.external_pressure_diagonal = (5.0e6, 5.0e6, 5.0e6)
+        self.assertAlmostEqual(excess_loading(system), expected, delta=1.0e-5 * abs(expected))
+
+        eos = raspalib.EquationOfState
+        for edge in (30.0, 45.0):
+            eos(
+                eos.EquationOfStateType.PENG_ROBINSON,
+                eos.MixingRules.VAN_DER_WAALS,
+                300.0,
+                5.0e6,
+                raspalib.SimulationBox(a=edge, b=edge, c=edge),
+                1.0,
+                system.components,
+            )
+            self.assertAlmostEqual(excess_loading(system), expected, delta=1.0e-5 * abs(expected))
+
     def test_a_coefficient_of_another_equation_of_state_is_kept_for_the_run(self):
         # 'EquationOfState' computes the coefficients of the components of a system with the equation asked for: a
         # driver takes them as they are, as long as nothing they were computed from is changed on the components

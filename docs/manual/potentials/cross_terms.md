@@ -112,7 +112,11 @@ length of its central bond.
 | `"MM3"` | \f$\frac{1}{2}(r - p_3)\left[p_0(1 + \cos\phi) + p_1(1 + \cos 2\phi) + p_2(1 + \cos 3\phi)\right]\f$ |
 
 The central bond is longer in the eclipsed conformation than in the staggered
-one; this term reproduces that.
+one; this term reproduces that. The amplitudes \f$p_0\f$, \f$p_1\f$ and
+\f$p_2\f$ are in kcal/mol/Å and the bond length \f$p_3\f$ is in Å. RASPA 3.1.0
+and earlier, and RASPA2 before 2.1.0, computed
+\f$(r - p_3)\left[p_0\cos\phi + p_1\cos 2\phi + p_2\cos 3\phi\right]\f$ for this
+type: parameters that were fitted with those versions do not carry over.
 
 ## Bend-torsion
 

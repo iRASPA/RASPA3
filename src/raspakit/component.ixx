@@ -209,6 +209,10 @@ export struct Component
   double totalMass{0.0};                        ///< Total mass of the component [kg].
   std::optional<double> fugacityCoefficient{};  ///< Optional fugacity coefficient [-].
   double amountOfExcessMolecules{0.0};          ///< Amount of excess molecules [-].
+  /// The volume [A^3] of the box that the excess molecules were computed for, set with them by the equation of state.
+  /// The excess of an average is scaled from this volume to its own. Zero: not known (a component of which the
+  /// excess was not computed, or one of a restart file of RASPA 3.1.0), the reference volume of the system is used.
+  double excessReferenceVolume{0.0};
   double bulkFluidDensity{0.0};                 ///< Bulk fluid density [kg/m³].
   double compressibility{0.0};                  ///< Compressibility of the component [-].
 

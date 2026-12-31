@@ -5,6 +5,9 @@ import std;
 import int3;
 import uint3;
 import double3;
+import atom;
+import randomnumbers;
+import mc_moves_parallel_tempering_swap;
 import simulationbox;
 import forcefield;
 import framework;
@@ -49,7 +52,148 @@ class ScopedCurrentPath
 
 double fromBits(std::uint64_t bits) { return std::bit_cast<double>(bits); }
 
+// A framework of a fixed pair and a mobile pair of atoms with two molecules, with maps of the energy bias made from
+// the host as it is here: the mobile pair is moved by 'displacement'.
+System systemWithMobileHost(double temperature, double3 displacement, std::optional<std::size_t> rebuildEvery)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(10.0, true, false, true);
+  const auto type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+  const std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.25, 1.0, 0, type, 0, 0, true),
+                                  Atom({0.04, 0.54, 0.5}, -0.25, 1.0, 0, type, 0, 0, true),
+                                  Atom({0.17, 0.54, 0.55}, 0.23, 1.0, 0, type, 0, 0, true),
+                                  Atom({0.28, 0.52, 0.57}, -0.23, 1.0, 0, type, 0, 0, true)};
+  Framework host(forceField, "live", SimulationBox(26.0, 28.0, 30.0), 1, unit, unit, {1, 1, 1});
+  host.rigid = false;
+  host.mixed = true;
+  host.fixedAtomCount = 2;
+  host.flexibleAtomCount = 2;
+  host.groups = {{FrameworkGroupType::Fixed, {0, 1}}, {FrameworkGroupType::Flexible, {2, 3}}};
+  host.atomGroupIds = {0, 0, 1, 1};
+  host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.08}, {2, 3, 0.16}});
+  const Component co2 = Component::makeCO2(forceField, 0, true);
+  System system(forceField, std::nullopt, false, temperature, 1.0e4, 1.0, {host}, {co2}, {}, {2}, 5);
+  system.energyBiasSettings.enabled = true;
+  system.energyBiasSettings.gridSize = uint3(8, 8, 8);
+  system.energyBiasSettings.rebuildEveryFrameworkMoves = rebuildEvery;
+  for (Atom& atom : system.spanOfFrameworkAtoms().subspan(2)) atom.position += displacement;
+  system.invalidateFrameworkCellList();
+  system.rebuildConfigurationDerivedState();
+  std::ostringstream discard;
+  system.createEnergyBiasGrids(discard, false);
+  return system;
+}
+
+std::vector<double> weightsOfMap(const System& system)
+{
+  const EnergyBiasGrid* map = system.energyBiasGridForComponent(0);
+  return map ? map->logWeights : std::vector<double>{};
+}
+
+// The map that is made from the host that the system has now.
+std::vector<double> weightsOfHost(const System& system)
+{
+  System copy = system;
+  copy.invalidateFrameworkCellList();
+  std::ostringstream discard;
+  copy.createEnergyBiasGrids(discard, false);
+  return weightsOfMap(copy);
+}
+
+const double3 shifted{0.0, 4.0, -3.0};
+
 }  // namespace
+
+// A map that follows the host ('EnergyBiasRebuildEvery' 1) is a function of the current host only. An exchange of
+// replicas gives a system another host, and left it the map of the host that had gone: the insertions until the next
+// accepted move of the framework were then proposed from a map that depends on the exchange, and so on the guests.
+TEST(ENERGY_BIAS_GRIDS_AND_BIAS_RANGE_FIXES, a_map_that_follows_the_host_goes_with_it_in_an_exchange)
+{
+  // (one temperature, where the maps are exchanged, and two, where each system makes its own again)
+  for (const double temperature : {300.0, 310.0})
+  {
+    SCOPED_TRACE(temperature);
+    bool accepted = false;
+    for (std::size_t seed = 1; seed <= 50 && !accepted; ++seed)
+    {
+      System a = systemWithMobileHost(300.0, double3(0.0, 0.0, 0.0), 1uz);
+      System b = systemWithMobileHost(temperature, shifted, 1uz);
+      const std::vector<double> before = weightsOfMap(a);
+      ASSERT_FALSE(before.empty());
+      ASSERT_EQ(before, weightsOfHost(a));
+      ASSERT_NE(before, weightsOfMap(b));
+      const double3 arriving = b.spanOfFrameworkAtoms()[2].position;
+
+      RandomNumber random(seed);
+      accepted = MC_Moves::ParallelTemperingSwap(random, a, b, true).has_value();
+      if (!accepted) continue;
+      ASSERT_EQ(a.spanOfFrameworkAtoms()[2].position, arriving);
+      EXPECT_EQ(weightsOfMap(a), weightsOfHost(a));
+      EXPECT_EQ(weightsOfMap(b), weightsOfHost(b));
+      EXPECT_NE(weightsOfMap(a), before);
+      const std::size_t made = temperature == 300.0 ? 0uz : 1uz;
+      EXPECT_EQ(a.energyBiasRebuildCount, made);
+      EXPECT_EQ(b.energyBiasRebuildCount, made);
+    }
+    EXPECT_TRUE(accepted);
+  }
+}
+
+// A map that does not follow the host is part of the moves of a system: it stays the one the run started with.
+TEST(ENERGY_BIAS_GRIDS_AND_BIAS_RANGE_FIXES, a_map_that_is_kept_for_the_run_stays_in_an_exchange)
+{
+  for (const std::optional<std::size_t> rebuildEvery : {std::optional<std::size_t>{}, std::optional(0uz)})
+  {
+    System a = systemWithMobileHost(300.0, double3(0.0, 0.0, 0.0), rebuildEvery);
+    System b = systemWithMobileHost(300.0, shifted, rebuildEvery);
+    const std::vector<double> ofA = weightsOfMap(a), ofB = weightsOfMap(b);
+    a.exchangeConfiguration(b);
+    a.rebuildConfigurationDerivedState();
+    b.rebuildConfigurationDerivedState();
+    EXPECT_EQ(weightsOfMap(a), ofA);
+    EXPECT_EQ(weightsOfMap(b), ofB);
+    EXPECT_NE(weightsOfMap(a), weightsOfHost(a));
+  }
+}
+
+// A helper of a TMMC window starts from the configuration of a neighbour, which is recorded without its maps.
+TEST(ENERGY_BIAS_GRIDS_AND_BIAS_RANGE_FIXES, a_configuration_that_is_taken_over_without_maps_gets_the_map_of_its_host)
+{
+  System helper = systemWithMobileHost(300.0, double3(0.0, 0.0, 0.0), 1uz);
+  System recorded = systemWithMobileHost(300.0, shifted, 1uz);
+  const std::vector<double> ofRecorded = weightsOfMap(recorded);
+  recorded.energyBiasGrids.clear();
+  helper.exchangeConfiguration(recorded);
+  helper.rebuildConfigurationDerivedState();
+  EXPECT_EQ(weightsOfMap(helper), ofRecorded);
+  // a state that is made again for the same host does not make the map again
+  const std::size_t made = helper.energyBiasRebuildCount;
+  helper.rebuildConfigurationDerivedState();
+  EXPECT_EQ(helper.energyBiasRebuildCount, made);
+}
+
+// The replicas of a run that continues from a restart file have each their own host. The map of the first one was
+// copied to all of them.
+TEST(ENERGY_BIAS_GRIDS_AND_BIAS_RANGE_FIXES, replicas_with_other_hosts_do_not_share_a_map_that_follows_the_host)
+{
+  for (const std::size_t rebuildEvery : {1uz, 0uz})
+  {
+    SCOPED_TRACE(rebuildEvery);
+    const System first = systemWithMobileHost(300.0, double3(0.0, 0.0, 0.0), rebuildEvery);
+    System same = systemWithMobileHost(300.0, double3(0.0, 0.0, 0.0), rebuildEvery);
+    System other = systemWithMobileHost(300.0, shifted, rebuildEvery);
+    for (System* system : {&same, &other})
+    {
+      system->energyBiasGrids.assign(1, std::nullopt);
+      std::ostringstream discard;
+      system->shareOrCreateInterpolationGrids(first, discard);
+    }
+    EXPECT_EQ(weightsOfMap(same), weightsOfMap(first));
+    if (rebuildEvery == 1uz)
+      EXPECT_EQ(weightsOfMap(other), weightsOfHost(other));
+    else
+      EXPECT_EQ(weightsOfMap(other), weightsOfMap(first));
+  }
+}
 
 // The replicas of a driver are copies of one system, and the first one builds the grids: the interpolation grids
 // were copied to the others by hand, the maps of the energy bias were not. Every replica has its map.

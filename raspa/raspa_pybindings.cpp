@@ -1862,7 +1862,9 @@ EXPAND_MODULE(MODULE_NAME)
               continue;
             }
             component.fugacityCoefficient = components[index].fugacityCoefficient;
+            // (with the volume of the box that was given here: the excess loadings of a system are scaled from it)
             component.amountOfExcessMolecules = components[index].amountOfExcessMolecules;
+            component.excessReferenceVolume = components[index].excessReferenceVolume;
             component.bulkFluidDensity = components[index].bulkFluidDensity;
             component.compressibility = components[index].compressibility;
             ++index;
@@ -3440,6 +3442,7 @@ EXPAND_MODULE(MODULE_NAME)
               // of the system that the component is of ('renewReservoir').
               if (!c.fugacityCoefficientGiven) c.fugacityCoefficient = std::nullopt;
               c.amountOfExcessMolecules = 0.0;
+              c.excessReferenceVolume = 0.0;
               c.bulkFluidDensity = 0.0;
               c.compressibility = 0.0;
             },
@@ -4742,6 +4745,8 @@ EXPAND_MODULE(MODULE_NAME)
                                                     EquationOfState::MixingRules::VanDerWaals, s.temperature,
                                                     s.input_pressure, s.simulationBox, s.heliumVoidFraction,
                                                     s.components);
+                // (the excess molecules are those of the box as it is, which a run may have changed)
+                s.averageLoadings.excessReferenceVolume = s.simulationBox.volume;
               }
             }
           },

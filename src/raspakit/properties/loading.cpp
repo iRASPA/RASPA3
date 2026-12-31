@@ -42,7 +42,7 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
     {
       const double toMgPerG = 1000.0 * components[i].totalMass / frameworkMass.value();
       const std::pair<double, double> excessLoading =
-          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
+          averageExcessLoadingNumberOfMolecules(i, components[i]);
 
       std::print(stream, "Component {} ({})\n", i, components[i].name);
 
@@ -81,7 +81,7 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
         LoadingData blockAverage = averaged(j);
         std::print(stream, "    Block[ {:2d}] {: .6e}\n", j,
                    blockAverage.numberOfMolecules[i] -
-                       excessMolecules(components[i].amountOfExcessMolecules, blockAverage));
+                       excessMolecules(components[i], blockAverage));
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
 
@@ -221,7 +221,7 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
     if (frameworkMass.has_value())
     {
       const std::pair<double, double> excessLoading =
-          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
+          averageExcessLoadingNumberOfMolecules(i, components[i]);
       component["excess"]["mean"]["[molecules/cell]"] = excessLoading.first;
       component["excess"]["confidence"]["[molecules/cell]"] = excessLoading.second;
       if (!reduced)
@@ -268,12 +268,25 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
 std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules(std::size_t comp,
                                                                                 double amountOfExcessMolecules) const
 {
+  return averageExcessLoading(comp, amountOfExcessMolecules, excessReferenceVolume);
+}
+
+std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules(std::size_t comp,
+                                                                                const Component &component) const
+{
+  return averageExcessLoading(comp, component.amountOfExcessMolecules, referenceVolumeOf(component));
+}
+
+std::pair<double, double> PropertyLoading::averageExcessLoading(std::size_t comp, double amountOfExcessMolecules,
+                                                                double referenceVolume) const
+{
   if (comp >= zeroSample.numberOfMolecules.size())
   {
     throw std::out_of_range("PropertyLoading: no such component\n");
   }
-  return statistics([this, comp, amountOfExcessMolecules](const LoadingData &data)
-                    { return data.numberOfMolecules[comp] - excessMolecules(amountOfExcessMolecules, data); });
+  return statistics(
+      [comp, amountOfExcessMolecules, referenceVolume](const LoadingData &data)
+      { return data.numberOfMolecules[comp] - scaledExcessMolecules(amountOfExcessMolecules, referenceVolume, data); });
 }
 
 std::pair<double, double> PropertyLoading::averageLoadingNumberOfMolecules(std::size_t comp) const

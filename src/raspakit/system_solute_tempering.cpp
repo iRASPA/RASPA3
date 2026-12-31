@@ -153,9 +153,12 @@ void System::shareOrCreateInterpolationGrids(const System& reference, std::ostre
   if (canShareInterpolationGridsWith(reference))
   {
     copyInterpolationGridsFrom(reference);
-    if (beta == reference.beta && soluteTemperingLambda == reference.soluteTemperingLambda &&
-        energyBiasSettings == reference.energyBiasSettings &&
-        componentEnergyBiasEnabled == reference.componentEnergyBiasEnabled)
+    // (Maps that follow the host are those of the host they were made from. The replicas of a run that continues
+    // from a restart file have each their own: with the maps of the first one, a replica proposed its insertions
+    // from the host of another until its next accepted move of the framework. Maps that do not follow the host are
+    // shared, whatever the hosts are.)
+    if (makesSameEnergyBiasGridsAs(reference) &&
+        (energyBiasSettings.rebuildEveryFrameworkMoves != 1uz || hasHostOfEnergyBiasGrids(reference)))
     {
       energyBiasGrids = reference.energyBiasGrids;
       energyBiasReferenceBox = reference.energyBiasReferenceBox;
@@ -206,6 +209,12 @@ void System::rebuildConfigurationDerivedState()
   CoulombicFourierEnergySingleIon = Interactions::computeEwaldFourierEnergySingleIon(
       eik_x, eik_y, eik_z, eik_xy, forceField, simulationBox, double3(0.0, 0.0, 0.0), 1.0);
   loadings = LoadingData(components.size(), numberOfIntegerMoleculesPerComponent, simulationBox);
+  // The host may have arrived with the configuration (an exchange of replicas, a split of the windows, a helper that
+  // starts from another walker), and maps of the energy bias that follow the host are then made from this one. Left
+  // as they were, the maps in use depended on the configuration that had gone, and so on the guests that came with it
+  // through the acceptance of the exchange: a choice among exact insertions that depends on the state does not keep
+  // the distribution (see 'maybeRebuildEnergyBiasGridsAfterFrameworkMove').
+  synchronizeEnergyBiasGridsWithHost();
   checkMoleculeIds();
   if (tmmc.doTMMC && !components.empty())
   {

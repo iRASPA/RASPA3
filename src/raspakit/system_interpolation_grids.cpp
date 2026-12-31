@@ -969,6 +969,35 @@ void System::createEnergyBiasGrids(std::ostream& stream, bool verbose)
   }
 }
 
+bool System::energyBiasGridsFollowHost() const
+{
+  return framework.has_value() && energyBiasSettings.rebuildEveryFrameworkMoves == 1uz &&
+         std::ranges::any_of(energyBiasGrids,
+                             [](const std::optional<EnergyBiasGrid>& g) { return g.has_value() && !g->empty(); });
+}
+
+bool System::makesSameEnergyBiasGridsAs(const System& reference) const
+{
+  return beta == reference.beta && soluteTemperingLambda == reference.soluteTemperingLambda &&
+         energyBiasSettings == reference.energyBiasSettings &&
+         componentEnergyBiasEnabled == reference.componentEnergyBiasEnabled;
+}
+
+bool System::hasHostOfEnergyBiasGrids(const System& holder) const
+{
+  return !(simulationBox != holder.energyBiasReferenceBox) &&
+         std::ranges::equal(spanOfFrameworkAtoms(), holder.energyBiasReferenceFrameworkPositions, {},
+                            [](const Atom& atom) { return atom.position; });
+}
+
+void System::synchronizeEnergyBiasGridsWithHost()
+{
+  if (!energyBiasGridsFollowHost() || hasHostOfEnergyBiasGrids(*this)) return;
+  std::ostringstream discard;
+  createEnergyBiasGrids(discard, false);
+  ++energyBiasRebuildCount;
+}
+
 void System::maybeRebuildEnergyBiasGridsAfterFrameworkMove()
 {
   const bool anyActive = std::ranges::any_of(

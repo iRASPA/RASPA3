@@ -61,7 +61,7 @@ std::string BondTorsionPotential::print() const
       // p_3     [A]
       return std::format(
           "{} - {} - {} - {} : MM3 p_0={:g} [kcal/A mole], p_1={:g} [kcal/A mole], p_2={:g} [kcal/A mole], "
-          "p_3/k_B={:g} [A]\n",
+          "p_3={:g} [A]\n",
           identifiers[0], identifiers[1], identifiers[2], identifiers[3], parameters[0] * Units::EnergyToKCalPerMol,
           parameters[1] * Units::EnergyToKCalPerMol, parameters[2] * Units::EnergyToKCalPerMol, parameters[3]);
       break;
@@ -104,9 +104,13 @@ double BondTorsionPotential::calculateEnergy(const double3 &posA, const double3 
       // p_1     [kcal/A mole]
       // p_2     [kcal/A mole]
       // p_3     [A]
+      // The half and the ones belong to the potential: the ones are multiplied by (r-p_3), so they are no constant that
+      // can be left out, but a force on the bond. (r-p_3)[p_0 cos(phi)+p_1 cos(2phi)+p_2 cos(3phi)], which was computed
+      // here as in RASPA2 before 2.1.0, has twice the coupling and another bond length at the minimum.
       temp = (r_bc - parameters[3]);
-      return parameters[0] * temp * cos_phi + parameters[1] * temp * (2.0 * cos_phi2 - 1.0) +
-             parameters[2] * temp * (4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi);
+      return 0.5 * temp *
+             (parameters[0] * (1.0 + cos_phi) + parameters[1] * (2.0 * cos_phi2) +
+              parameters[2] * (1.0 + 4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi));
     default:
       std::unreachable();
   }
@@ -150,14 +154,15 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   {
     case BondTorsionType::MM3:
     {
+      // (the form of 'calculateEnergy')
       const double temp = (rbc - parameters[3]);
-      U = parameters[0] * temp * cos_phi + parameters[1] * temp * (2.0 * cos_phi2 - 1.0) +
-          parameters[2] * temp * (4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi);
-      DCos = parameters[0] * temp + 4.0 * parameters[1] * temp * cos_phi +
-             parameters[2] * temp * (12.0 * cos_phi2 - 3.0);
+      const double angular = parameters[0] * (1.0 + cos_phi) + parameters[1] * (2.0 * cos_phi2) +
+                             parameters[2] * (1.0 + 4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi);
+      U = 0.5 * temp * angular;
+      DCos = 0.5 * temp *
+             (parameters[0] + 4.0 * parameters[1] * cos_phi + parameters[2] * (12.0 * cos_phi2 - 3.0));
       gamsa = 0.0;
-      gamsb = -(parameters[0] * cos_phi + parameters[1] * (2.0 * cos_phi2 - 1.0) +
-                parameters[2] * (4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi));
+      gamsb = -0.5 * angular;
       gamsc = 0.0;
       break;
     }

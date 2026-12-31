@@ -203,19 +203,24 @@ export struct PropertyLoading : BlockAverage<LoadingData>
   bool operator==(PropertyLoading const &) const = default;
 
   /// The volume of the box the excess molecules of the components were computed for (the helium void volume of
-  /// that box filled with the bulk fluid). Where the volume fluctuates (an isobaric ensemble, a breathing
-  /// framework) the excess of an average scales with its average volume: the excess of the first box was taken off
-  /// at every volume. Zero: not set, the excess is taken as computed.
+  /// that box filled with the bulk fluid), for a component that does not hold that volume itself. Where the volume
+  /// fluctuates (an isobaric ensemble, a breathing framework) the excess of an average scales with its average
+  /// volume: the excess of the first box was taken off at every volume. Zero: not set, the excess is taken as
+  /// computed.
   double excessReferenceVolume{0.0};
 
   /// The excess molecules of a component for an average (a block, the run) or a sample of the loading.
   double excessMolecules(double amountOfExcessMolecules, const LoadingData &average) const
   {
-    if (!(excessReferenceVolume > 0.0)) return amountOfExcessMolecules;
-    // (an average without samples has no volume and no fluid in it: its excess loading is zero, not minus the
-    // excess of the reference volume)
-    if (!(average.volume > 0.0)) return 0.0;
-    return amountOfExcessMolecules * average.volume / excessReferenceVolume;
+    return scaledExcessMolecules(amountOfExcessMolecules, excessReferenceVolume, average);
+  }
+
+  /// The same with the volume that the component holds with its excess molecules. An equation of state that is
+  /// evaluated anew (another pressure, another equation) computes them for the box as it is by then: scaled from the
+  /// box the system started with, they were off by the ratio of the two volumes once a run had changed the volume.
+  double excessMolecules(const Component &component, const LoadingData &average) const
+  {
+    return scaledExcessMolecules(component.amountOfExcessMolecules, referenceVolumeOf(component), average);
   }
 
   std::pair<double, double> averageLoadingNumberOfMolecules(std::size_t comp) const;
@@ -225,6 +230,9 @@ export struct PropertyLoading : BlockAverage<LoadingData>
   /// excess (zero at a fixed number of molecules, whatever the spread of the volume).
   std::pair<double, double> averageExcessLoadingNumberOfMolecules(std::size_t comp,
                                                                   double amountOfExcessMolecules) const;
+
+  /// The same with the volume that the component holds with its excess molecules.
+  std::pair<double, double> averageExcessLoadingNumberOfMolecules(std::size_t comp, const Component &component) const;
 
   /// The mole fraction of a component in the fluid, <N_i> / <N>, with the error of that ratio over the blocks.
   std::pair<double, double> averageMoleFraction(std::size_t comp) const;
@@ -245,6 +253,25 @@ export struct PropertyLoading : BlockAverage<LoadingData>
    * \return A string representing the PropertyLoading.
    */
   std::string repr() const;
+
+ private:
+  static double scaledExcessMolecules(double amountOfExcessMolecules, double referenceVolume,
+                                      const LoadingData &average)
+  {
+    if (!(referenceVolume > 0.0)) return amountOfExcessMolecules;
+    // (an average without samples has no volume and no fluid in it: its excess loading is zero, not minus the
+    // excess of the reference volume)
+    if (!(average.volume > 0.0)) return 0.0;
+    return amountOfExcessMolecules * average.volume / referenceVolume;
+  }
+
+  double referenceVolumeOf(const Component &component) const
+  {
+    return component.excessReferenceVolume > 0.0 ? component.excessReferenceVolume : excessReferenceVolume;
+  }
+
+  std::pair<double, double> averageExcessLoading(std::size_t comp, double amountOfExcessMolecules,
+                                                 double referenceVolume) const;
 };
 // The archive of the property with its reference volume. The archive of a block average holds the blocks alone, and
 // that is what a PropertyLoading was written with: the volume its excess loadings scale by was left out, and came

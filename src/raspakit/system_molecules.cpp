@@ -621,6 +621,16 @@ void System::exchangeConfiguration(System& other)
     exchangeHost(atomData, other.atomData);
     exchangeHost(atomDynamics, other.atomDynamics);
     std::swap(frameworkGroupData, other.frameworkGroupData);
+    // Maps of the energy bias that follow the host go with it where the other system would make the same ones. The
+    // systems that would not (another temperature), or of which one holds no maps (a recorded configuration), make
+    // them again from the host that arrived, in 'rebuildConfigurationDerivedState'. Maps that do not follow the host
+    // stay where they are: they are part of the moves of a system, not of its configuration.
+    if (energyBiasGridsFollowHost() && other.energyBiasGridsFollowHost() && makesSameEnergyBiasGridsAs(other))
+    {
+      std::swap(energyBiasGrids, other.energyBiasGrids);
+      std::swap(energyBiasReferenceBox, other.energyBiasReferenceBox);
+      std::swap(energyBiasReferenceFrameworkPositions, other.energyBiasReferenceFrameworkPositions);
+    }
     for (auto* replica : {this, &other})
     {
       replica->invalidateFrameworkCellList();

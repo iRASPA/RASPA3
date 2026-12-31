@@ -436,7 +436,7 @@ class BondTorsionPotential:
     """A bond-torsion cross term between 4 atoms of a molecule.
 
     The types and their parameters:
-      MM3: p_0 [kcal/A mole], p_1 [kcal/A mole], p_2 [kcal/A mole], p_3/k_B [A]
+      MM3: p_0 [kcal/A mole], p_1 [kcal/A mole], p_2 [kcal/A mole], p_3 [A]
     """
 
     def __init__(

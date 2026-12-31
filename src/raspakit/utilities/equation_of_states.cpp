@@ -464,6 +464,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           components[i].fugacityCoefficient = fugacityCoefficients[i][0];
         }
         components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[0]);
+        components[i].excessReferenceVolume = simulationBox.volume;
         components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[0]);
         components[i].compressibility = compressibility[0];
         fluidState = singleRootState;
@@ -480,6 +481,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
             components[i].fugacityCoefficient = fugacityCoefficients[i][root];
           }
           components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[root]);
+          components[i].excessReferenceVolume = simulationBox.volume;
           components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[root]);
           components[i].compressibility = compressibility[root];
         }
@@ -490,6 +492,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
             components[i].fugacityCoefficient = fugacityCoefficients[i][0];
           }
           components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[0]);
+          components[i].excessReferenceVolume = simulationBox.volume;
           components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[0]);
           components[i].compressibility = compressibility[0];
           fluidState = singleRootState;

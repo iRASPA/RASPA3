@@ -603,19 +603,30 @@ TEST(internal_potentials, bond_torsion_forms_match_RASPA2)
   double r_bc = distance(posC, posB);
   double phi = dihedralAngle(posA, posB, posC, posD);
   double cos_phi = std::cos(phi);
-  double cos_phi2 = cos_phi * cos_phi;
   double tol = 1e-8;
 
-  // MM3: p0*(rbc-p3)*cos(phi)+p1*(rbc-p3)*cos(2phi)+p2*(rbc-p3)*cos(3phi), p_i in kcal/mol
+  // MM3: (1/2)*(rbc-p3)*[p0*(1+cos(phi))+p1*(1+cos(2phi))+p2*(1+cos(3phi))], p_i in kcal/mol/A. (RASPA2 before
+  // 2.1.0 had p0*(rbc-p3)*cos(phi)+..., without the half and the ones, and this test held it to be the right one.)
   {
     BondTorsionPotential bondTorsion({0, 1, 2, 3}, BondTorsionType::MM3, {0.1, 0.2, 0.3, 1.5});
     double temp = r_bc - 1.5;
     double p0 = 0.1 * Units::KCalPerMolToEnergy;
     double p1 = 0.2 * Units::KCalPerMolToEnergy;
     double p2 = 0.3 * Units::KCalPerMolToEnergy;
-    double ref = p0 * temp * cos_phi + p1 * temp * (2.0 * cos_phi2 - 1.0) +
-                 p2 * temp * (4.0 * cos_phi2 * cos_phi - 3.0 * cos_phi);
+    double ref = 0.5 * temp *
+                 (p0 * (1.0 + cos_phi) + p1 * (1.0 + std::cos(2.0 * phi)) + p2 * (1.0 + std::cos(3.0 * phi)));
     EXPECT_NEAR(bondTorsion.calculateEnergy(posA, posB, posC, posD), ref, tol * std::abs(ref));
+    EXPECT_NEAR(std::get<0>(bondTorsion.potentialEnergyGradientStrain(posA, posB, posC, posD)), ref,
+                tol * std::abs(ref));
+
+    // the coupling of MM3 itself is the threefold term: nothing in a staggered conformation, whatever the length of
+    // the bond, and the whole of p2 (r - p3) in the eclipsed one
+    BondTorsionPotential threefold({0, 1, 2, 3}, BondTorsionType::MM3, {0.0, 0.0, 0.3, 1.5});
+    const double3 a(1.0, 0.0, 0.0), b(0.0, 0.0, 0.0), c(0.0, 0.0, 1.6);
+    EXPECT_NEAR(threefold.calculateEnergy(a, b, c, double3(-1.0, 0.0, 1.6)), 0.0, 1e-12 * p2);
+    EXPECT_NEAR(threefold.calculateEnergy(a, b, c, double3(1.0, 0.0, 1.6)), 0.1 * p2, 1e-10 * p2);
+
+    EXPECT_NE(bondTorsion.print().find("p_3=1.5 [A]"), std::string::npos) << bondTorsion.print();
   }
 }
 
