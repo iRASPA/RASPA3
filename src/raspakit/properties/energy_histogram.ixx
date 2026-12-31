@@ -9,6 +9,7 @@ import averages;
 import simulationbox;
 import average_energy_type;
 import units;
+import finite_value;
 export import property_block_average;
 
 export struct PropertyEnergyHistogram
@@ -17,8 +18,13 @@ export struct PropertyEnergyHistogram
 
   /// The range [first, second) in Kelvin: a reversed or empty range is refused (the bins were laid out from 'first'
   /// over |second - first|, so a reversed range binned the interval above 'first' instead of the one below it).
+  /// The limits are finite numbers: an infinite upper limit lies above every lower one and gave bins of an infinite
+  /// width. That is read off the bits, since with -ffast-math a comparison says nothing of a NaN or an infinity.
   static std::pair<double, double> checkedValueRange(std::pair<double, double> range)
   {
+    if (!isFiniteValue(range.first) || !isFiniteValue(range.second))
+      throw std::invalid_argument(std::format(
+          "PropertyEnergyHistogram: the limits ({} and {}) must be finite", range.first, range.second));
     if (!(range.second > range.first))
       throw std::invalid_argument(std::format(
           "PropertyEnergyHistogram: the upper limit ({}) must lie above the lower limit ({})", range.second,

@@ -1067,6 +1067,20 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       if (grid.size() == 6uz && vdwOnlyProbe(templateSystem))
         for (std::size_t k = 1; k < 5uz; ++k)
           grid[k] = lambdaForVDW(0.90 * static_cast<double>(k) / 4.0);
+      // A template can come with its fractional molecule part of the way in (a system that was sampled before it
+      // was handed over). Its atoms then carry the coupling of that bin on the uniform grid, and the bin now stands
+      // for another coupling: the walkers sampled the bin, and measured their first hops out of it, at a coupling
+      // that is not on their grid. The molecule goes to the coupling of its bin, as wherever else a grid is set.
+      const auto tracked = templateSystem.tmmcComponent();
+      if (!grid.empty() && component.hasFractionalMolecule && templateSystem.usesGCLambda(tracked) &&
+          templateSystem.gcFractionalMoleculeIsActive(tracked))
+      {
+        const auto molecule = templateSystem.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, tracked);
+        for (auto& atom : templateSystem.spanOfMolecule(tracked, molecule))
+          atom.setScaling(grid.at(component.lambdaGC.currentBin));
+        templateSystem.computeTailCorrectionCounts();
+        templateSystem.invalidateCellList();
+      }
     }
   }
 
@@ -4531,7 +4545,13 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           accelerate = std::min(forward, reverse) == 0.0 && trials >= 1000.0;
           correct = completedCycles >= test.stabilityCycle + qualificationInterval &&
                     (accelerate || (checkCoverage && trials > 0.0));
-          recent = std::log1p(forward) - std::log1p(reverse);
+          // The totals of a step shrink when a window that shared it has left the pool, or has started its counts
+          // anew, since the snapshot. A difference below nought is no number of trials: how many of the trials are
+          // new is not known then, and such a step is not accelerated. (The snapshot is discarded at this barrier,
+          // see 'refinementReady'.) Only a step that is accelerated reads the logarithms, and neither of its
+          // differences is below nought. They were taken of every blocked step, also of a difference below minus
+          // one, of which there is no logarithm.
+          if (accelerate) recent = std::log1p(forward) - std::log1p(reverse);
         }
         const bool reopened = test.recoveryLink == j;
         const bool uncovered = few < 64.0 && many >= 64.0;
@@ -5631,7 +5651,14 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
         if (hybridTM && timeForContraction)
           if (const auto needed = neededCeilingProposal(*this, stats, pooled, tests, tail, bins, anchor, loadingLimit,
                                                         completedCycles))
+          {
             confirmShortening(*needed, true);
+            return;
+          }
+        // A check that asks for no shorter range ends the series, as everywhere else: two checks in a row have to
+        // agree. The proposal of an earlier check stayed here, and the next check that asked for a shorter range,
+        // however much later, counted as the second one and made that range final.
+        previousCeilingProposal = 0uz;
         return;
       }
       const bool sameCut = !checks.empty() && checks.back().at("maximum") == upper &&
@@ -7307,17 +7334,42 @@ static std::vector<double> monolayerPointLogAreaGradient(const std::vector<doubl
                                                          const BETSurfaceArea::MonolayerPoint& reference)
 {
   std::vector<double> gradient(logPi.size() - 1uz), probabilities(logPi.size());
-  // The pressures in order, as the fit read them.
+  // The pressures in order, as the fit read them: those that 'nitrogenBETIsotherm' hands to it, which leaves out a
+  // pressure within 1e-12 of saturation. A point there (the end of a pressure range at P0) was kept here, and made a
+  // candidate of the pressure below it, which the fit does not have.
   std::vector<std::size_t> order;
   for (std::size_t i = 0; i < points.size(); ++i)
   {
     const double x = points[i].pressure / saturationPressure;
-    if (x > 0.0 && x < 1.0 && points[i].moleculesPerCell > 0.0) order.push_back(i);
+    if (x > 0.0 && x < 1.0 - 1.e-12) order.push_back(i);
   }
   std::ranges::stable_sort(order, {}, [&](std::size_t i) { return points[i].pressure; });
-  std::vector<IsothermPoint> sorted;
+  std::vector<IsothermPoint> given;
   for (const auto index : order)
-    sorted.push_back({points[index].pressure / saturationPressure, points[index].moleculesPerCell});
+    given.push_back({points[index].pressure / saturationPressure, points[index].moleculesPerCell});
+  // One loading per pressure, the mean of those that were given for it, as the fit takes them before it looks for the
+  // point (BETSurfaceArea::fromIsothermMonolayerPoint). 'members' holds where in 'order' the loadings of each of these
+  // pressures are. Two loadings at one pressure were read here as two pressures: the point between three of them does
+  // not exist, and the derivatives were those of a lower maximum, or all nought.
+  std::vector<IsothermPoint> sorted;
+  std::vector<std::pair<std::size_t, std::size_t>> members;
+  for (std::size_t begin = 0; begin < given.size();)
+  {
+    const double x = given[begin].relativePressure;
+    double loading = 0.0;
+    std::size_t end = begin;
+    do
+    {
+      loading += (given[end].moleculesPerCell - loading) / static_cast<double>(end - begin + 1uz);
+      ++end;
+    } while (end < given.size() && given[end].relativePressure == x);
+    if (loading > 0.0 && isFiniteValue(loading))
+    {
+      sorted.push_back({x, loading});
+      members.emplace_back(begin, end);
+    }
+    begin = end;
+  }
   // The maximum that a refit takes.
   const auto centre = BETSurfaceArea::monolayerPointIndex(sorted, reference.searchLow, reference.searchHigh);
   if (!centre) return gradient;
@@ -7328,14 +7380,22 @@ static std::vector<double> monolayerPointLogAreaGradient(const std::vector<doubl
   const auto& weights = point->weights;
   for (std::size_t j = 0; j < 3uz; ++j)
   {
-    const std::size_t index = order[i + j - 1uz];
-    const double mean = meanAndCeiling(logPi, logFugacityShifts[index], lowest, probabilities).first;
-    if (!(mean > 0.0)) continue;
-    double tail = 0.0;
-    for (auto k = logPi.size() - 1uz; k > 0uz; --k)
+    // The logarithm of a mean follows that of each of its loadings by the share of the loading in their sum: all of
+    // it for a pressure that was given once.
+    const auto [begin, end] = members[i + j - 1uz];
+    const double sum = static_cast<double>(end - begin) * sorted[i + j - 1uz].moleculesPerCell;
+    for (auto member = begin; member < end; ++member)
     {
-      tail += (static_cast<double>(lowest + k) - mean) * probabilities[k];
-      gradient[k - 1uz] += weights[j] * tail / mean;
+      const std::size_t index = order[member];
+      const double weight = weights[j] * (given[member].moleculesPerCell / sum);
+      const double mean = meanAndCeiling(logPi, logFugacityShifts[index], lowest, probabilities).first;
+      if (!(mean > 0.0)) continue;
+      double tail = 0.0;
+      for (auto k = logPi.size() - 1uz; k > 0uz; --k)
+      {
+        tail += (static_cast<double>(lowest + k) - mean) * probabilities[k];
+        gradient[k - 1uz] += weight * tail / mean;
+      }
     }
   }
   return gradient;
@@ -10382,7 +10442,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           writeNitrogenBETTable(table, bet, probe);
           nlohmann::json entry = nitrogenBETJson(bet, probe);
           entry["file"] = betFile;
-          entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent;
+          // How the fits with one block left out were made (see 'refitNitrogenBET'): the monolayer point found again
+          // in each, or the line through the window of the full fit. The first flag was set for both, also where no
+          // window had been held fixed.
+          entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent && !bet.monolayerPoint.has_value();
+          entry["monolayerPointJackknifeErrors"] = bet.monolayerPressureConsistent && bet.monolayerPoint.has_value();
           entry["betBlocksUsed"] = betBlocksUsed;
           entry["betBlocksFailed"] = betBlocksFailed;
           entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);

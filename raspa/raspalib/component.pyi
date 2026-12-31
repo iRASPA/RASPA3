@@ -165,7 +165,11 @@ class Component:
     def type(self, value: "Component.Type") -> None: ...
     @property
     def mol_fraction(self) -> float:
-        """The mole fraction of the component in the reservoir [-]."""
+        """The mole fraction of the component in the reservoir [-].
+
+        A driver normalizes the mole fractions of its systems. Setting
+        another one takes away the fugacity coefficient that was computed
+        for the old one: it is computed again for the run."""
         ...
 
     @mol_fraction.setter

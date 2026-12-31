@@ -31,6 +31,8 @@ import mc_moves_move_types;
 import mc_moves_probabilities;
 import mc_moves;
 import mc_moves_widom;
+import mbx_engine;
+import mbx_input;
 
 namespace
 {
@@ -724,4 +726,28 @@ TEST(mbx_input, ExecutionOptionsReportExplicitFalseAndRejectGPUWithoutPME)
     EXPECT_THROW((InputReader("simulation.json")), std::invalid_argument);
     box[key] = false;
   }
+}
+
+// The number of unit cells of a run is chosen such that the cell is at least twice this value wide, and MBX asks for
+// a cell of more than twice its largest cut-off. The value is therefore the first double above that cut-off: also
+// for a cut-off of 12 A, where the step once went down.
+TEST(mbx_input, the_minimum_image_cut_off_is_the_first_double_above_the_largest_cut_off)
+{
+  nlohmann::json settings = mbxSettings;
+  settings["MBX"]["twobody_cutoff"] = 12.0;
+  TemporaryDirectory workspace;
+  workspace.write("mbx.json", settings.dump());
+  MBXEngine engine{};
+  const double largest = engine.largestCutOff(settings.dump());
+  ASSERT_GE(largest, 12.0);
+
+  MBXSystemInput input;
+  input.enabled = true;
+  input.settingsPath = (workspace.path() / "mbx.json").string();
+  const double cutOff = input.minimumImageCutOff();
+  EXPECT_GT(cutOff, largest);
+  EXPECT_EQ(cutOff, std::nextafter(largest, 2.0 * largest));
+
+  input.enabled = false;
+  EXPECT_EQ(input.minimumImageCutOff(), 0.0);
 }

@@ -18,8 +18,8 @@ namespace
 // point is again the ordinary case, and left alone it would leave arcs of no length between them.
 constexpr double angleTolerance = 1.0e-9;
 
-// How far in from an edge a patch is represented. Far enough that the point is strictly inside and the
-// arithmetic below has a margin, near enough that it cannot have left the patch.
+// How far in from an edge a patch is represented, where the patch is wide enough for it. Far enough that the point
+// is strictly inside and the arithmetic below has a margin, and near enough to be next to that edge.
 constexpr double insetAngle = 1.0e-6;
 
 
@@ -35,12 +35,47 @@ bool coveredDirection(const std::vector<SphereCircle>& circles, const double3& d
 }
 
 
-// A little way into the exposed region from the point of `circle` at angle `t`: the same point rotated
-// away from the circle's axis, which is the direction the region lies in.
-double3 insetFromCircle(const SphereCircle& circle, double t)
+// A little way into the exposed region from the point of circle `c` at angle `t`, where that circle is exposed:
+// the same point rotated away from the circle's axis, which is the direction the region lies in.
+//
+// By the inset above, or by half the width of the region there where that is less. The way out from the circle is
+// a great circle, exposed up to where it enters the cap of another circle, or comes round to this same one from the
+// other side: the region goes no further, and halfway there is the point of it with the most room to either side.
+// The inset was taken whatever the width. On a sliver narrower than it (two caps that all but cover the sphere
+// between them, or the corner of a patch) the point was then inside the cap across the sliver: a patch was
+// represented by a point it does not hold, inside an atom, from which no path over the patch could start and which
+// no pore could be found for.
+double3 insetFromCircle(const std::vector<SphereCircle>& circles, std::size_t c, double t)
 {
-  double3 outward = circle.first * std::cos(t) + circle.second * std::sin(t);
-  double angle = std::min(circle.halfAngle + insetAngle, std::numbers::pi);
+  const SphereCircle& circle = circles[c];
+  const double3 outward = circle.first * std::cos(t) + circle.second * std::sin(t);
+  const double3 edge = circle.direction(t);
+  const double3 across = outward * circle.cosineHalfAngle - circle.axis * circle.sineHalfAngle;
+
+  double width = 2.0 * (std::numbers::pi - circle.halfAngle);
+  for (std::size_t k = 0; k < circles.size(); ++k)
+  {
+    if (k == c) continue;
+
+    // The height above another axis changes along the way by no more than the angle gone, so a cap that stands
+    // off by more than two insets is entered past the point where the width still matters.
+    const double atEdge = double3::dot(edge, circles[k].axis);
+    if (atEdge + 2.0 * insetAngle < circles[k].cosineHalfAngle) continue;
+
+    // That height is `atEdge cos s + rise sin s`, one sinusoid, and the cap is entered where it comes up to the
+    // height of the circle. Where it never does the cap is not entered at all.
+    const double rise = double3::dot(across, circles[k].axis);
+    const double amplitude = std::hypot(atEdge, rise);
+    if (amplitude <= std::abs(circles[k].cosineHalfAngle)) continue;
+    double entered = std::atan2(rise, atEdge) - std::acos(circles[k].cosineHalfAngle / amplitude);
+
+    // Behind the start: the next time round, unless the way leads into the cap at once. The edge is then in that
+    // cap already, by no more than the tolerance it was found exposed with, and there is no way into the region.
+    if (entered < 0.0) entered = (rise > 0.0) ? 0.0 : entered + 2.0 * std::numbers::pi;
+    width = std::min(width, entered);
+  }
+
+  const double angle = circle.halfAngle + std::min(insetAngle, 0.5 * width);
   return circle.axis * std::cos(angle) + outward * std::sin(angle);
 }
 
@@ -442,7 +477,8 @@ std::int32_t BoundaryComponents::patchOfCirclePoint(std::size_t atomIndex, const
 
   // Which circle the point is on. Several may pass through it, so they are tried nearest first: the point
   // comes from the sweep's own arithmetic rather than from the circle's, and agrees with it only to
-  // rounding.
+  // rounding, for which this is the allowance, in parts of the radius of the sphere.
+  constexpr double onCircleTolerance = 1.0e-6;
   // (one circle, two at a corner; a per-thread buffer, cleared, so the many calls of a sweep allocate nothing)
   thread_local std::vector<std::pair<double, std::size_t>> onCircle;
   onCircle.clear();
@@ -450,7 +486,7 @@ std::int32_t BoundaryComponents::patchOfCirclePoint(std::size_t atomIndex, const
   {
     double residual = std::abs(double3::dot(unitDirection, boundary.circles[c].axis) -
                                boundary.circles[c].cosineHalfAngle);
-    if (residual < 1.0e-6) onCircle.emplace_back(residual, c);
+    if (residual < onCircleTolerance) onCircle.emplace_back(residual, c);
   }
   std::sort(onCircle.begin(), onCircle.end());
 
@@ -467,37 +503,42 @@ std::int32_t BoundaryComponents::patchOfCirclePoint(std::size_t atomIndex, const
     if (circle.arcPatch[arc] >= 0) return circle.arcPatch[arc];
   }
 
+  // Every circle through the point has it on a buried arc. The point is then a corner of the exposed region that
+  // rounding has carried past the end of the exposed arcs that meet there, and it belongs to the exposed arc whose
+  // end is nearest to it, the two on either side of a buried arc being able to bound different patches.
+  //
+  // Nearest over all of the circles, and no further along a circle than the point may be off it: rounding carries
+  // it no further one way than the other. The arcs next to the buried one were taken as they came instead, of the
+  // first circle that had an exposed one, however far off that was. Where a third circle passes through a corner
+  // of two others and is buried on both sides of it, its next exposed arc can be half the sphere away on the edge
+  // of another patch, and with that circle the nearest to the point by a rounding error the point was put there,
+  // the two circles the corner is of not being looked at. A point with no exposed arc within the allowance is on
+  // no edge known here, and that is the answer: a caller can ask in another way, or leave the point on no surface.
+  double nearest = onCircleTolerance;
+  std::int32_t patch = -1;
   for (const auto& [residual, c] : onCircle)
   {
     const SphereCircle& circle = boundary.circles[c];
-    if (circle.arcPatch.empty()) continue;
+    if (circle.cornerAngles.empty()) continue;  // (one arc all the way round, which would have held the point)
     const double t = circle.angleOf(unitDirection);
-    const std::size_t arc = arcHolding(circle, t);
-    if (circle.arcPatch[arc] >= 0) return circle.arcPatch[arc];
-    if (circle.cornerAngles.empty()) continue;
-
-    // The point is a corner of the exposed region as often as not, and rounding decides which of the two arcs
-    // meeting there is found holding it. Found on a buried arc, it is the exposed arc across the nearer of
-    // the arc's two corners that holds it; the two exposed arcs on either side of a buried arc can bound
-    // different patches, so the side matters. Across a covered crossing the next arc is buried as well, and
-    // the other side is tried then.
     const std::size_t count = circle.arcPatch.size();
-    auto distanceTo = [&](double corner)
+    for (std::size_t arc = 0; arc < count; ++arc)
     {
-      double difference = std::abs(t - corner);
-      return std::min(difference, 2.0 * std::numbers::pi - difference);
-    };
-    const double toBegin = distanceTo(circle.cornerAngles[arc]);
-    const double toEnd = distanceTo(circle.cornerAngles[(arc + 1) % count]);
-    const std::size_t previous = (arc + count - 1) % count;
-    const std::size_t next = (arc + 1) % count;
-    for (std::size_t k : (toEnd < toBegin) ? std::array<std::size_t, 2>{next, previous}
-                                            : std::array<std::size_t, 2>{previous, next})
-    {
-      if (circle.arcPatch[k] >= 0) return circle.arcPatch[k];
+      if (circle.arcPatch[arc] < 0) continue;
+      for (const double corner : {circle.cornerAngles[arc], circle.cornerAngles[(arc + 1) % count]})
+      {
+        double difference = std::abs(t - corner);
+        difference = std::min(difference, 2.0 * std::numbers::pi - difference);
+        const double distance = difference * circle.sineHalfAngle;
+        if (distance < nearest)
+        {
+          nearest = distance;
+          patch = circle.arcPatch[arc];
+        }
+      }
     }
   }
-  return -1;
+  return patch;
 }
 
 
@@ -626,7 +667,7 @@ struct SphereDecomposition
   double3 insetOfArc(std::size_t arc) const
   {
     const std::size_t c = circleOfArc(arc);
-    return insetFromCircle(boundary.circles[c], arcMidAngle(boundary.circles[c], arc - arcBase[c]));
+    return insetFromCircle(boundary.circles, c, arcMidAngle(boundary.circles[c], arc - arcBase[c]));
   }
 
   void cutCirclesAtCrossings();

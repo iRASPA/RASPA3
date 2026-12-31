@@ -199,7 +199,22 @@ QuadraticFit fitQuadratic(std::span<const double> t, std::span<const double> y, 
   const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
                      m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
                      m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-  if (std::abs(det) < 1e-300) return fit;
+  // Whether the system is regular is asked of the determinant relative to the product of the diagonal, which it
+  // equals at most (the matrix of the moments is positive semi-definite) and which has its units: both scale with
+  // the cube of the weights and the sixth power of the unit of t. Each of the six products of the expansion is at
+  // most that product in size (|m_ij| <= sqrt(m_ii m_jj)), and each moment is a sum over the n points, so the
+  // determinant comes out with a rounding error of some 18 (n + 1) machine epsilons of it: 4e-13 for the hundred
+  // bins of a fit range. At 1e-10 of it the determinant, and with it the three quotients below, are known to a few
+  // parts in a thousand; below that they are lost in the rounding. (Bins of equal weight on both sides of the
+  // plane give 0.4 of it.) Below it is where fewer than three points carry the weight: one poorly sampled bin
+  // between two well sampled ones, with errors 1e8 apart, leaves a determinant of 1e-16 of the diagonal, which is
+  // rounding noise, and far above the absolute bound of 1e-300 that was asked for. The quotients were then taken,
+  // and the parabola through the noise was reported as the fit of the barrier top.
+  const double scale = std::abs(m[0][0] * m[1][1] * m[2][2]);
+  if (!isFiniteValue(det) || !isFiniteValue(scale) || !(std::abs(det) > 1e-10 * std::max(scale, 1e-300)))
+  {
+    return fit;
+  }
   auto solveColumn = [&](std::size_t column)
   {
     double mc[3][3];
@@ -210,9 +225,14 @@ QuadraticFit fitQuadratic(std::span<const double> t, std::span<const double> y, 
             mc[0][2] * (mc[1][0] * mc[2][1] - mc[1][1] * mc[2][0])) /
            det;
   };
-  fit.a = solveColumn(0);
-  fit.b = solveColumn(1);
-  fit.c = solveColumn(2);
+  const double a = solveColumn(0);
+  const double b = solveColumn(1);
+  const double c = solveColumn(2);
+  // (values that are not finite, or products of them beyond the range of a double: no fit, as for a singular system)
+  if (!isFiniteValue(a) || !isFiniteValue(b) || !isFiniteValue(c)) return fit;
+  fit.a = a;
+  fit.b = b;
+  fit.c = c;
   fit.valid = true;
   return fit;
 }
@@ -264,11 +284,26 @@ void rethrowWorkerException(const std::vector<std::exception_ptr>& errors)
   }
 }
 
+// The one system of the input, the template of the replicas. The input reader refuses any other number for this
+// driver; a reader filled in or emptied by a program had the first element of an empty list taken, or all systems
+// but the first dropped without a word.
+System takeTemplateSystem(InputReader& reader)
+{
+  if (reader.systems.size() != 1uz)
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: 'DynamicallyCorrectedTSTFreeEnergy' requires exactly one system (it is replicated into the "
+        "replicas), {} were given\n",
+        reader.systems.size()));
+  }
+  return std::move(reader.systems.front());
+}
+
 }  // namespace
 
 DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(InputReader& reader)
     : DynamicallyCorrectedTSTFreeEnergy(
-          std::move(reader.systems.front()), reader.dctstFreeEnergySettings,
+          takeTemplateSystem(reader), reader.dctstFreeEnergySettings,
           DcTSTFreeEnergyParameters{.numberOfInitializationCycles = reader.numberOfInitializationCycles,
                                     .printEvery = reader.printEvery,
                                     .optimizeMCMovesEvery = reader.optimizeMCMovesEvery,
@@ -2082,7 +2117,9 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       if (solution.fit.valid && !solution.barrierDefined && !(below && above)) solution.fit.valid = false;
       if (solution.fit.valid)
       {
-        solution.barrierProbability = std::exp(solution.fit.a);
+        // (held to the range of a double, as the density of a bin is: the exponential of a larger value is not a
+        // number that the mean and the error over the blocks can be taken of; ln P(q*) is kept as it is)
+        solution.barrierProbability = std::exp(std::min(700.0, solution.fit.a));
         solution.logBarrierProbability = solution.fit.a;
         solution.barrierDefined = true;
         // ln P = a + b t + c t^2 has its minimum (the maximum of beta F) at t = -b / (2c) when c > 0
@@ -2494,7 +2531,10 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     {
       if (pilotNorm <= 0.0 || !full.defined[b]) continue;
       if (pilotHistogram[b] < ProfileResult::pilotConsistencyMinimumCounts) continue;
-      differences.push_back(-std::log(pilotHistogram[b] / pilotNorm) + std::log(full.density[b]));
+      // (ln P of the reweighted profile as it is kept, not the logarithm of the density made from it: that one is
+      // held to exp(700) and is zero below exp(-745), where a bias table that is wrong by that much puts a bin the
+      // pilot sampled well, and the mismatch this is to report was then minus infinity in place of its size)
+      differences.push_back(-std::log(pilotHistogram[b] / pilotNorm) + full.logDensity[b]);
     }
     if (!differences.empty())
     {
@@ -2571,20 +2611,44 @@ DynamicallyCorrectedTSTFreeEnergy::OccupancyDistribution DynamicallyCorrectedTST
   // plane the distribution is asked for counted least, and since the weight did not know of the number of
   // samples, a bin at the edge with one sample in it (a bin that the slab covers only in part, too) counted as
   // much as or more than a bin with thousands, which made the estimate as noisy as that one sample.
+  //
+  // The distribution is the same over the slab to the order of its width only. Without a mirror plane it has a
+  // slope at the plane: with the tagged bead a little towards the cage ahead there is less room in that cage and
+  // more in the one behind. Added up over the whole slab, the counts gave the distribution at the mean position of
+  // the samples, which lies on the side of the plane that the windows sampled more, by the difference of the
+  // numbers of samples of the two sides: what was reported for the plane depended on the populations of the
+  // windows. As for the thermal speed on the plane ('beadThermalSpeed'), the two sides are therefore added up
+  // separately, each with the bins weighted by their numbers of samples as above, and the plane is the mean of the
+  // two conditional distributions, whatever the numbers of samples of the sides are; with samples on one side only
+  // it is that side. With 'MirrorSymmetry' a sample is counted for both directions and the counts of a bin are
+  // those of its mirror image too, so that there is no slope: the counts are added up over the slab as before.
   const std::size_t pairs = result.size * result.size;
   result.jointAtBarrier.assign(pairs, 0.0);
-  const std::size_t slabBins = barrierSlabEnd() - barrierSlabBegin();
+  const std::size_t slabBegin = barrierSlabBegin();
+  const std::size_t slabBins = barrierSlabEnd() - slabBegin;
   double norm{0.0};
+  // [0] behind the plane, [1] ahead of it
+  std::array<std::vector<double>, 2> sideCounts{std::vector<double>(pairs, 0.0), std::vector<double>(pairs, 0.0)};
+  std::array<double, 2> sideNorm{};
   for (const DcTSTWindowAccumulator& accumulator : windowData)
   {
     if (accumulator.barrierOccupancyPairs.size() != slabBins * pairs) continue;
     for (std::size_t b = 0; b < slabBins; ++b)
     {
+      // The centers of the bins are whole or half bin widths from the plane, so a quarter of a width tells the bin
+      // that has the plane in its middle (with an odd number of bins) from the bins on either side: that bin is
+      // its own mirror image and counts for both sides, half each.
+      const double offset = grid.center(slabBegin + b) - grid.barrier;
+      const double ahead = (offset > 0.25 * grid.width) ? 1.0 : ((offset < -0.25 * grid.width) ? 0.0 : 0.5);
       for (std::size_t i = 0; i < pairs; ++i)
       {
         const double count = accumulator.barrierOccupancyPairs[b * pairs + i];
         result.jointAtBarrier[i] += count;
         norm += count;
+        sideCounts[0][i] += (1.0 - ahead) * count;
+        sideCounts[1][i] += ahead * count;
+        sideNorm[0] += (1.0 - ahead) * count;
+        sideNorm[1] += ahead * count;
       }
     }
     result.totalAtBarrier += accumulator.barrierOccupancySamples;
@@ -2592,7 +2656,17 @@ DynamicallyCorrectedTSTFreeEnergy::OccupancyDistribution DynamicallyCorrectedTST
   if (norm > 0.0)
   {
     result.availableAtBarrier = true;
-    for (double& p : result.jointAtBarrier) p /= norm;
+    if (!settings.mirrorSymmetry && sideNorm[0] > 0.0 && sideNorm[1] > 0.0)
+    {
+      for (std::size_t i = 0; i < pairs; ++i)
+      {
+        result.jointAtBarrier[i] = 0.5 * (sideCounts[0][i] / sideNorm[0] + sideCounts[1][i] / sideNorm[1]);
+      }
+    }
+    else
+    {
+      for (double& p : result.jointAtBarrier) p /= norm;
+    }
   }
   return result;
 }

@@ -17,6 +17,7 @@ import std;
 import double3;
 import float4;
 import double3x3;
+import finite_value;
 import randomnumbers;
 import sampled_structure;
 import opencl;
@@ -33,6 +34,14 @@ struct ReleasedOnExit
   ReleasedOnExit &operator=(const ReleasedOnExit &) = delete;
   ~ReleasedOnExit() { clReleaseMemObject(memory); }
 };
+
+// The context a kernel was made in, as the kernel itself has it.
+cl_context contextOf(cl_kernel kernel)
+{
+  cl_context context = nullptr;
+  clGetKernelInfo(kernel, CL_KERNEL_CONTEXT, sizeof(context), &context, nullptr);
+  return context;
+}
 }  // namespace
 
 MC_OpenCL_PoreSizeDistribution::MC_OpenCL_PoreSizeDistribution(std::size_t numberOfBins) : numberOfBins(numberOfBins),
@@ -93,8 +102,32 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
                                          std::optional<std::size_t> numberOfInnerSteps,
                                          std::optional<double> maximumRange)
 {
+  // A range below nought is no range (nought itself is an empty one, which draws nothing). It gave bins of a width
+  // below nought: every point was still sampled, none was drawn, and the curve was written against diameters below
+  // nought. A range that is not a number, or without end, has no bins either.
+  if (maximumRange.has_value() && (!isFiniteValue(maximumRange.value()) || maximumRange.value() < 0.0))
+  {
+    throw std::invalid_argument(
+        "MC_OpenCL_PoreSizeDistribution: the maximum range must be a number that is not negative\n");
+  }
+
   RandomNumber random{std::nullopt};
-  // A route made where there was no device has no kernel to run.
+
+  // The program and the kernel belong to the context they were made in, which is the one there was when the route
+  // was made. Where OpenCL has been set up again since, the buffers of this run are of another context than the
+  // kernel, and the device refused the one with the other (CL_INVALID_CONTEXT); where there was no device then and
+  // there is one now, there was no kernel at all. Both are made again in the context there is now, and the route
+  // made here for that takes the old ones away with it.
+  if (OpenCL::clContext.has_value() && OpenCL::clDeviceId.has_value() &&
+      (poreSizeDistributionKernel == nullptr || contextOf(poreSizeDistributionKernel) != OpenCL::clContext.value()))
+  {
+    MC_OpenCL_PoreSizeDistribution remade(0);
+    std::swap(poreSizeDistributionProgram, remade.poreSizeDistributionProgram);
+    std::swap(poreSizeDistributionKernel, remade.poreSizeDistributionKernel);
+    std::swap(poreSizeDistributionWorkGroupSize, remade.poreSizeDistributionWorkGroupSize);
+  }
+
+  // Where there is no device there is no kernel to run.
   if (!OpenCL::clContext.has_value() || !OpenCL::clCommandQueue.has_value() || poreSizeDistributionKernel == nullptr ||
       poreSizeDistributionWorkGroupSize == 0)
   {

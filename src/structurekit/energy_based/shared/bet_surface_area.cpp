@@ -136,7 +136,11 @@ struct LineSums
     LinearFit fit;
     fit.slope = xy / xx;
     fit.intercept = meanY - fit.slope * meanX;
-    if (yy > 0.0) fit.rSquared = std::clamp(fit.slope * (xy / yy), 0.0, 1.0);
+    // Points that all have the same y (the sum of their squares about the mean is then exactly nought, and so is
+    // the slope) lie on their line: r² is one, as it is for the t-plot and the finite-layer fit below. It was left
+    // at nought, so that the level BET line of an isotherm with C = 1 was reported, and weighed in the search for a
+    // window, as the worst of all lines.
+    fit.rSquared = yy > 0.0 ? std::clamp(fit.slope * (xy / yy), 0.0, 1.0) : 1.0;
     fit.ok = isBoundedValue(fit.slope) && isBoundedValue(fit.intercept) && isBoundedValue(fit.rSquared);
     return fit;
   }
@@ -425,14 +429,26 @@ std::vector<IsothermPoint> onePerPressure(std::span<const IsothermPoint> points)
 
 std::vector<MonolayerMaximum> monolayerMaxima(std::span<const IsothermPoint> means)
 {
-  const auto product = [](const IsothermPoint &point)
-  { return point.moleculesPerCell * (1.0 - point.relativePressure) * (1.0 - point.relativePressure); };
+  // (each product is computed once and kept, so that all comparisons below are between the same rounded numbers)
+  std::vector<double> product(means.size());
+  for (std::size_t i = 0; i < means.size(); ++i)
+  {
+    product[i] = means[i].moleculesPerCell * (1.0 - means[i].relativePressure) * (1.0 - means[i].relativePressure);
+  }
   std::vector<MonolayerMaximum> maxima;
   for (std::size_t i = 1; i + 1 < means.size(); ++i)
   {
-    if (!(product(means[i]) > product(means[i - 1])) || !(product(means[i]) >= product(means[i + 1]))) continue;
+    if (!(product[i] > product[i - 1]) || !(product[i] >= product[i + 1])) continue;
+    // A product that the next pressures repeat is a maximum if it falls after them: a level top, counted once, at
+    // the first of its pressures. If it rises after them it is a step on the way up, and if they run to the last
+    // pressure it has not been seen to turn, like a product that still rises there (and like a level stretch from
+    // the first pressure on, which gives none either). Equal products alone were taken for a maximum, so that a
+    // curve that never falls had a monolayer point at such a step.
+    std::size_t after = i + 1;
+    while (after < means.size() && product[after] == product[i]) ++after;
+    if (after == means.size() || !(product[after] < product[i])) continue;
     const auto point = BETSurfaceArea::monolayerPointThrough(means[i - 1], means[i], means[i + 1]);
-    if (point) maxima.push_back({i, product(means[i]), point->relativePressure, point->capacity});
+    if (point) maxima.push_back({i, product[i], point->relativePressure, point->capacity});
   }
   return maxima;
 }
@@ -443,9 +459,32 @@ std::vector<MonolayerMaximum> monolayerMaxima(std::span<const IsothermPoint> mea
 std::span<const IsothermPoint> risingWithPlateau(std::span<const IsothermPoint> points, std::size_t count)
 {
   if (count == 0) return {};
-  const double threshold = (1.0 - sampledFallTolerance) * ordinate(points[count - 1]);
-  while (count < points.size() && points[count].relativePressure <= 0.30 && ordinate(points[count]) >= threshold)
-    ++count;
+  // The fall is measured from the peak: the largest n(1-x) at the pressure that the rise ends at. Of several
+  // loadings that were given for that pressure it is that of the highest, wherever it stands among them. Measured
+  // from the last of them, the limit followed the order in which they came: with a lower one last, a fall of more
+  // than the tolerance from the peak still counted as its level top, and the windows reached across it.
+  const double peakPressure = points[count - 1].relativePressure;
+  double peak = ordinate(points[count - 1]);
+  for (std::size_t index = count - 1; index > 0 && points[index - 1].relativePressure == peakPressure; --index)
+  {
+    peak = std::max(peak, ordinate(points[index - 1]));
+  }
+  const double threshold = (1.0 - sampledFallTolerance) * peak;
+  // A pressure of the level top is taken with all the loadings that were given for it, or not at all when one of
+  // them is below the limit. Taken one by one, those that came before the first low one were in and the others out:
+  // a window could end on some of the loadings of a pressure, and on which of them was a matter of their order.
+  while (count < points.size() && points[count].relativePressure <= 0.30)
+  {
+    std::size_t end = count;
+    bool level = true;
+    do
+    {
+      level = level && ordinate(points[end]) >= threshold;
+      ++end;
+    } while (end < points.size() && points[end].relativePressure == points[count].relativePressure);
+    if (!level) break;
+    count = end;
+  }
   return points.first(count);
 }
 
@@ -847,10 +886,14 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 
   // Stop at the maximum of n(1-x) in the BET region. Include one point
   // beyond 0.30 to detect a continued rise, but ignore later mesopore steps.
+  // (One pressure, with all the loadings that were given for it: with only the first of them, whether the rise
+  // continues followed the order in which they came.)
   const std::span<const IsothermPoint> points(result.isotherm);
   std::size_t count = 0;
   while (count < points.size() && points[count].relativePressure <= 0.30) ++count;
-  const auto region = points.first(std::min(count + 1, points.size()));
+  std::size_t beyond = std::min(count + 1, points.size());
+  while (beyond < points.size() && points[beyond].relativePressure == points[count].relativePressure) ++beyond;
+  const auto region = points.first(beyond);
   const auto peak = std::ranges::max_element(region, {}, ordinate);
   double xCap = onCurve ? maximumOnCurve(region) : peak->relativePressure;
   if (reading == WindowReading::Model)
@@ -899,6 +942,11 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     xLow = lowestPositive != result.isotherm.end() ? lowestPositive->relativePressure
                                                    : result.isotherm.front().relativePressure;
     xHigh = xCap;
+    // (An isotherm that begins above the ceiling, with every pressure above 0.30, has no pressure in this window. Its
+    // window has no width and stands at the ceiling, like that of an isotherm whose n(1-x) falls from its first
+    // pressure on. It was written as one that begins at the lowest pressure and ends below it; so was that of an
+    // isotherm with nothing adsorbed that is given with its origin, where the ceiling is at a pressure of nought.)
+    xLow = std::min(xLow, xHigh);
     chosen = onCurve ? fitLineOnCurve(result.isotherm, xLow, xHigh) : fitLine(rising, xLow, xHigh);
   }
 
@@ -976,8 +1024,10 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
                            ? lowest.moleculesPerCell / (lowest.relativePressure * result.saturationLoading)
                            : 0.0;
     result.plateauReading = true;
-    xLow = lowest.relativePressure;
+    // (from the lowest pressure up to the ceiling, or at the ceiling without a width if the isotherm begins above it,
+    // as for the sparse isotherm above)
     xHigh = xCap;
+    xLow = std::min(lowest.relativePressure, xHigh);
     chosen.rSquared = 0.0;
   }
 
@@ -1022,8 +1072,15 @@ double solveOccupancyBranch(double lo, double hi, double t, double W, double kT)
 }
 
 // The equilibrium occupancy of one site: the global minimiser of the grand potential. Below the mean-field
-// critical temperature (|W| > 4 kT) the stationarity condition has a dilute and a filled branch; the
+// critical temperature (an attraction W < -4 kT) the stationarity condition has a dilute and a filled branch; the
 // Maxwell construction keeps whichever has the lower potential, which is the condensation approximation.
+//
+// Only an attraction has the two branches. The left side of the condition has the slope kT / (theta (1 - theta)) + W,
+// at least 4 kT + W, so with any other coupling, a repulsion of whatever strength among them, it rises all the way
+// and has the one root. The branches were taken wherever |W| > 4 kT: under a repulsion that strong the root between
+// the two occupancies that are spinodals only of the attraction (theta = 1/2 at t = W/2, for one) was looked for
+// below the lower of them, and the occupancy stayed at that one, 0.11 for W = 10 kT, until the root had passed the
+// upper.
 double latticeOccupancy(double t, double W, double kT)
 {
   constexpr double edge = 1.0e-18;
@@ -1036,7 +1093,7 @@ double latticeOccupancy(double t, double W, double kT)
   // the last digit of t and 1 - theta is one, so the root is the ideal one, exp(t / kT).
   auto diluteRoot = [&](double hi)
   { return g(edge) >= 0.0 ? std::exp(t / kT) : solveOccupancyBranch(edge, hi, t, W, kT); };
-  if (!(std::fabs(W) > 4.0 * kT))
+  if (!(W < -4.0 * kT))
   {
     return diluteRoot(top);
   }
@@ -1158,6 +1215,7 @@ GeometricSites geometricAdsorptionSites(std::span<const SheetPatch> patches,
     const double capacityPerBin = result.filamentCapacity / static_cast<double>(numberOfFilamentEnergyBins);
     double binCapacity = 0.0;
     double binEnergySum = 0.0;
+    std::size_t numberOfBins = 0;  // (that have gone out as sites)
     for (std::size_t index = 0; index < contributions.size(); ++index)
     {
       double remaining = contributions[index].capacity;
@@ -1167,8 +1225,17 @@ GeometricSites geometricAdsorptionSites(std::span<const SheetPatch> patches,
       {
         // A voxel that straddles a boundary is split between the two bins, so the bins hold equal capacity
         // however the voxel capacities happen to fall.
+        //
+        // The last voxel, the shallowest, closes the filament: what it holds past the bin that is being filled is
+        // all at its own energy and goes out as one site, which is to an isotherm what that many equal bins at one
+        // energy are. It first fills up that bin, though. All of it was put into the bin with the deeper voxels
+        // that the bin already held, a site of several bins' capacity at an energy between theirs and its own:
+        // a twentieth of the filament at an energy of -20 and the rest at -5 came out as the one site at -5.75.
+        // Only in the last bin is there nothing to split: by the sum of the capacities the voxel holds what that
+        // bin has room for, and where the two differ it is by the rounding of that sum.
         const double room = capacityPerBin - binCapacity;
-        const double taken = (!last && remaining > room) ? room : remaining;
+        const bool closes = last && (binCapacity == 0.0 || numberOfBins + 1 >= numberOfFilamentEnergyBins);
+        const double taken = (!closes && remaining > room) ? room : remaining;
         binCapacity += taken;
         binEnergySum += taken * energy;
         remaining -= taken;
@@ -1178,6 +1245,7 @@ GeometricSites geometricAdsorptionSites(std::span<const SheetPatch> patches,
           site.capacity = binCapacity;
           site.energy = binEnergySum / binCapacity;
           result.sites.push_back(site);
+          ++numberOfBins;
           binCapacity = 0.0;
           binEnergySum = 0.0;
         }
@@ -1594,8 +1662,14 @@ std::optional<BETSurfaceArea::ThreePointMonolayer> BETSurfaceArea::monolayerPoin
   // stays positive there, and its loading lies between theirs. Otherwise the middle one is the point: three loadings
   // that scatter bend the parabola, and its point held up to 7% more than any of them.
   ThreePointMonolayer middle{x[1], loading[1], {0.0, 1.0, 0.0}};
-  // (a parabola that is nought at a pressure of nought has no ratio to take)
-  if (h(atZero) == 0.0) return middle;
+  // The slope of x (1 - x) / h has the sign of h(0) (1 - x)² - h(1) x². It goes from positive to negative, at the
+  // pressure that is computed below, only if h is positive at a pressure of nought and at a pressure of one. A
+  // parabola through three positive values that is negative at both (the middle one of the three well above the two
+  // others) has the same positive ratio, and that pressure is then where n (1 - x)² is smallest between the three:
+  // it was given as the monolayer point. (That the middle product is the largest rules such a parabola out, so the
+  // isotherms that are read here did not come to it; a caller with any three points did. A parabola that is
+  // nought at a pressure of nought has no ratio to take.)
+  if (!(h(atZero) > 0.0) || !(h(atOne) > 0.0)) return middle;
   const double ratio = h(atOne) / h(atZero);
   if (!(ratio > 0.0) || !isBoundedValue(ratio)) return middle;
   const double pressure = 1.0 / (1.0 + std::sqrt(ratio));

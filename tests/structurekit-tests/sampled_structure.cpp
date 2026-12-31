@@ -304,3 +304,38 @@ TEST(sampled_structure, a_cell_without_volume_has_no_perpendicular_widths)
   EXPECT_NEAR(widths.x, 10.0, 1.0e-12);
   EXPECT_NEAR(widths.z, 30.0, 1.0e-12);
 }
+
+// Two atoms on one centre, to within a rounding, are one sphere, whose points are counted on the copy with the lower
+// index: a point of the other copy is covered. The copies here are 7e-7 Angstrom apart on either side of the face of a
+// bin, and the point is as far from it as the shell of bins of the other copy begins, 5e-7 more than the radius: the
+// search ended before that shell, and the sphere was counted twice there.
+TEST(sampled_structure, a_copy_of_the_sphere_beyond_the_face_of_a_bin_is_found)
+{
+  // 257 atoms in a cube of 10 have four bins along each axis
+  constexpr double width = 2.5;
+  SampledStructure structure;
+  structure.name = "copies";
+  structure.unitCell = UnitCell(10.0, 10.0, 10.0);
+  const double radius = width - 5.0e-7;
+  // the point a hair before the end of the first bin, the first centre before the end of the second one and the
+  // second centre at the start of the third
+  const double3 point(width - 1.0e-7, 1.0, 1.0);
+  const double3 sampled = point + double3(radius, 0.0, 0.0);
+  const double3 copy(2.0 * width + 1.0e-7, 1.0, 1.0);
+  ASSERT_LT(sampled.x, 2.0 * width);
+  ASSERT_LT((copy - sampled).length(), 1.0e-6);
+  structure.positions = {copy, sampled};
+  structure.radii = {radius, radius};
+  // and the atoms that make the bins as many as they are, without a radius
+  RandomNumber random{std::optional<std::size_t>(3)};
+  while (structure.positions.size() < 257)
+  {
+    structure.positions.push_back(10.0 * double3(random.uniform(), random.uniform(), random.uniform()));
+    structure.radii.push_back(0.0);
+  }
+
+  EXPECT_TRUE(structure.overlaps(point, 1));
+  EXPECT_EQ(structure.neighborGrid.gridSize.x, 4);
+  // on the copy that is counted the point is free
+  EXPECT_FALSE(structure.overlaps(point, 0));
+}

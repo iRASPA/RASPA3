@@ -83,6 +83,15 @@ export struct SKBandPath
 //
 // `withTimeReversal == false` together with a non-centrosymmetric point group augments the path with
 // the corresponding -k segments.
+//
+// `threshold` has no effect: the case of a lattice is chosen by the sharp conditions of the tables, and a
+// tolerance in them would give a cell next to a boundary the points of the other case (see
+// extendedBravaisSymbol in the implementation). It stands for the distance to a boundary below which an edge
+// case would be reported, which is not done here.
+//
+// Nothing is returned for a space-group number outside 1..230, for a cell that is not finite or has no volume,
+// for a triclinic cell whose reciprocal cell cannot be reduced, and for a cell whose path cannot be worked out
+// in finite numbers.
 export std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::size_t spaceGroupNumber,
                                                      bool hasInversionSymmetry, bool withTimeReversal = true,
                                                      double threshold = 1.0e-7);

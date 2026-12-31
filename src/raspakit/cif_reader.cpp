@@ -135,6 +135,19 @@ std::optional<std::string> consumeQuotedString(Scanner& scanner, const std::stri
   scanner.setScanLocation(text.cbegin() + static_cast<std::ptrdiff_t>(position));
   return text.substr(open + 1, position - open - 1);
 }
+
+/// The name in front of the digits of a label (Zn1, O12) and of the oxidation state of a type symbol in either
+/// notation (Zn2+, O2-, Na+, Cl-, Zn+2, O-2); empty when nothing is in front of them.
+std::string withoutDigitsAndOxidationState(std::string name)
+{
+  std::replace_if(
+      name.begin(), name.end(),
+      [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '+' || c == '-'; }, ' ');
+  std::istringstream stripped(name);
+  std::string token;
+  if (!(stripped >> token)) return {};
+  return token;
+}
 }  // namespace
 
 auto CIFReader::readCIFString(const std::string& content, const ForceField& forceField, CIFReader::UseChargesFrom useChargesFrom) ->
@@ -235,11 +248,31 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
 
   // The charges of a file that gives them per atom type (_atom_type_partial_charge) and not per site: taken for
   // the sites of that type. Without them 'UseChargesFrom' : 'CIF_File' left every charge at zero.
+  // The type of a site is its _atom_site_type_symbol, as written. A site without one is of the type that its label
+  // names (CIF core dictionary, _atom_site_label), in the order in which its pseudo-atom is looked up: the label as
+  // written, then the label without its digits and oxidation state (O12 is of type O). Such a site was looked up
+  // under an empty symbol, which no type has: a file with labels only and the charges per type had every charge
+  // left at zero.
   for (std::size_t i = 0; i < cif_reader.fractionalAtoms.size(); ++i)
   {
     if (cif_reader.fractionalAtomHasSiteCharge[i]) continue;
-    if (const auto typeCharge = cif_reader.atomTypeCharges.find(cif_reader.fractionalAtomTypeSymbols[i]);
-        typeCharge != cif_reader.atomTypeCharges.end())
+    const std::string& typeSymbol = cif_reader.fractionalAtomTypeSymbols[i];
+    auto typeCharge = cif_reader.atomTypeCharges.end();
+    if (typeSymbol.empty())
+    {
+      const std::string& siteLabel = cif_reader.fractionalAtomSiteLabels[i];
+      typeCharge = cif_reader.atomTypeCharges.find(siteLabel);
+      if (const std::string name = withoutDigitsAndOxidationState(siteLabel);
+          typeCharge == cif_reader.atomTypeCharges.end() && !name.empty())
+      {
+        typeCharge = cif_reader.atomTypeCharges.find(name);
+      }
+    }
+    else
+    {
+      typeCharge = cif_reader.atomTypeCharges.find(typeSymbol);
+    }
+    if (typeCharge != cif_reader.atomTypeCharges.end())
     {
       cif_reader.fractionalAtoms[i].charge = typeCharge->second;
     }
@@ -746,12 +779,8 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         {
           // the digits of a label (Zn1, O12) and the oxidation state of a type symbol in either notation (Zn2+,
           // O2-, Na+, Cl-, Zn+2, O-2) go; what is left in front is the name
-          std::replace_if(
-              name.begin(), name.end(),
-              [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '+' || c == '-'; }, ' ');
-          std::istringstream stripped(name);
-          std::string token;
-          if (!(stripped >> token) || token.empty()) return std::nullopt;
+          const std::string token = withoutDigitsAndOxidationState(std::move(name));
+          if (token.empty()) return std::nullopt;
           return forceField.findPseudoAtom(token);
         };
 
@@ -850,7 +879,9 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           if (atom_charge != dictionary.end() && atom_charge->second != "?" && atom_charge->second != ".") break;
           atom_charge = dictionary.end();
         }
+        // (the label is kept beside the type symbol: the charge of the type of a row without one is looked up under it)
         fractionalAtomTypeSymbols.push_back(chemicalElement);
+        fractionalAtomSiteLabels.push_back(siteLabel);
         fractionalAtomHasSiteCharge.push_back(atom_charge != dictionary.end() && atom_charge->second != "?" &&
                                               atom_charge->second != ".");
         if (atom_charge != dictionary.end())

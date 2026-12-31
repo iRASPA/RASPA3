@@ -108,7 +108,10 @@ DEVICE_FUNCTION float3 polymerMinimumImage(float3 dr, CONSTANT const PolymerPara
 // switching distance, the force field's potential or force switch beyond it (as the pair kernel).
 // Two sites within 0.01 A of each other are taken at 0.01 A, as the pair kernel ('minimumRR') and the 1-4 pairs
 // of the bonded kernel take them: this kernel replaces what the pair kernel counted, so both have to count the
-// same. Without it 1 / r^6 was beyond a float below ~1e-6 A, and the energy infinity minus infinity.
+// same. Without it 1 / r^6 was beyond a float below ~1e-6 A, and the energy infinity minus infinity. For the
+// same reason (sigma / r)^6 is held at the bound of those two kernels (lennardJonesBound): at 0.01 A the gradient
+// factor is beyond a float for ordinary parameters, and the infinity times a ramp factor or a component of the
+// separation that is zero is no number.
 DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float r, float invR, float invRRExact,
                                          CONSTANT const PolymerParameters* p, PRIVATE float* uVDW,
                                          PRIVATE float* factor)
@@ -127,10 +130,29 @@ DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float
     u = switched.x;
     f = switched.y;
   }
+  const float bound = lennardJonesBound(P[0]);
+  if (rri3 > bound)
+  {
+    const float2 held = lennardJonesAtBound(P[0], bound, invRR);
+    u = held.x - P[2];
+    f = held.y;
+  }
   *uVDW = u;
   *factor += f;
 }
 
+// Every treatment is evaluated at any separation, two sites on one point included (a core and its shell, a virtual
+// site, two atoms that a ramp brings together). The separation is held off zero the way the kernel does that counted
+// the pair, so that this kernel and that one count the same there as well:
+//   full:     at no less than 0.01 A, the Lennard-Jones and the real-space Ewald term alike, as the pair kernel
+//             ('rrSafe'), which counts both energies for a pair on one point;
+//   scaled:   the Lennard-Jones at no less than 0.01 A (polymerLennardJones) and the bare Coulomb term at no less than
+//             1e-10 A, as the scaled pairs of the bonded kernel ('pairTerm') and Potentials::intraMolecularCoulomb;
+//   excluded: at 1e-10 A too, where erf(alpha r) / r and its force factor have their limits at r = 0 to the last bit.
+// The force factors are finite, so the gradient factor times dr is zero for a pair on one point. Taken at the
+// separation as it is, 1 / r^3 was beyond a float below 1e-13 A (an infinite factor, and zero times it, no number,
+// for a scaled pair whose Coulomb factor is zero), and a pair on one point was left without the energies that the
+// pair kernel and the bonded kernel count for it.
 DEVICE_FUNCTION void polymerPairState(uint state, PRIVATE const float* P, float rr, float qq,
                                       CONSTANT const PolymerParameters* p, PRIVATE float* uVDW,
                                       PRIVATE float* uCoulomb, PRIVATE float* uExclusion, PRIVATE float* factor)
@@ -140,26 +162,8 @@ DEVICE_FUNCTION void polymerPairState(uint state, PRIVATE const float* P, float 
   *uExclusion = 0.0f;
   *factor = 0.0f;
   const bool charged = p->useCharge != 0u && qq != 0.0f;
-  if (!(rr > 0.0f))
-  {
-    // two sites on one point (a core and its shell): the excluded pair still has the finite limit of its Ewald
-    // exclusion energy, -C qq 2 alpha / sqrt(pi), which the early return left out, and so has a scaled pair whose
-    // Coulomb factor f_c is zero (its bare term is not there; the host books it with the Coulomb energy). Every
-    // other state has no separation to work with and no force along it.
-    const bool excluded = state != 0u && state != 1u;
-    if ((excluded || (state == 1u && P[3] == 0.0f)) && charged && p->fourier != 0u)
-    {
-      const float prefactor = p->coulombFactor * qq;
-      const float energy = -prefactor * p->alpha * (erfOverXMinusLimit(0.0f) + TWO_OVER_SQRT_PI);
-      if (excluded)
-        *uExclusion = energy;
-      else
-        *uCoulomb = energy;
-      *factor -= prefactor * p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(0.0f);
-    }
-    return;
-  }
-  const float r = sqrt(rr);
+  // (the least separation of the treatment, see above; the cutoffs below are tested on the separation as it is)
+  const float r = sqrt(fmax(rr, state == 0u ? 1.0e-4f : 1.0e-20f));
   const float invR = 1.0f / r;
   const float invRR = invR * invR;
   if (state == 0u)

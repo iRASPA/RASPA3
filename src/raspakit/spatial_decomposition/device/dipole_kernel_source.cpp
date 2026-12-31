@@ -904,10 +904,22 @@ KERNEL void frameworkPairs(GLOBAL const float4* RESTRICT position, GLOBAL const 
       const float4 param = lj[types[a]*typeCount + (uint)info.w];
       if (param.x != 0.0f)
       {
-        // (the closest distance of the pair kernel, and no direction for two sites on one point)
+        // (the closest distance of the pair kernel, and no direction for two sites on one point; (sigma / r)^6 at
+        // its bound, lennardJonesBound: at that distance the gradient factor is beyond a float for ordinary
+        // parameters, and the infinity times a zero component of a separation that is not zero is no number)
         const float rrSafe = fmax(rr, 1.0e-4f), s = param.y / rrSafe, s6 = s*s*s;
-        vdw += param.x*s6*(s6-1.0f) - param.z;
-        if (rr > 0.0f) grad += (12.0f*param.x*s6*(0.5f-s6)/rrSafe)*dr;
+        const float bound = lennardJonesBound(param.x);
+        if (s6 > bound)
+        {
+          const float2 held = lennardJonesAtBound(param.x, bound, 1.0f/rrSafe);
+          vdw += held.x - param.z;
+          if (rr > 0.0f) grad += held.y*dr;
+        }
+        else
+        {
+          vdw += param.x*s6*(s6-1.0f) - param.z;
+          if (rr > 0.0f) grad += (12.0f*param.x*s6*(0.5f-s6)/rrSafe)*dr;
+        }
       }
     }
     bool inside = rr < p->cutOffChargeSquared;

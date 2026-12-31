@@ -533,11 +533,13 @@ double checkedTemperature(double temperature)
   return temperature;
 }
 
+// (a probability that is not a finite number is read off its bits: the comparison alone took an infinity, which
+// made every normalized probability of the table not a number, and with -ffast-math it says nothing of a NaN)
 void setMoveProbability(MCMoveProbabilities& probabilities, Move::Types move, double probability)
 {
-  if (!(probability >= 0.0))
+  if (!isFiniteValue(probability) || !(probability >= 0.0))
   {
-    throw std::invalid_argument("MCMoveProbabilities: a probability can not be negative");
+    throw std::invalid_argument("MCMoveProbabilities: a probability must be finite and can not be negative");
   }
   probabilities.setProbability(move, probability);
 }
@@ -561,7 +563,9 @@ void defineFraction(nanobind::class_<Class>& bound, const char* name, double Cla
       name, [member](const Class& object) { return object.*member; },
       [member, name](Class& object, double value)
       {
-        if (!(value >= 0.0 && value <= 1.0)) throw std::invalid_argument(std::format("{} must be in [0, 1]", name));
+        // (finite first, read off the bits: with -ffast-math the comparisons say nothing of a NaN)
+        if (!isFiniteValue(value) || !(value >= 0.0 && value <= 1.0))
+          throw std::invalid_argument(std::format("{} must be in [0, 1]", name));
         object.*member = value;
       },
       doc);
@@ -659,6 +663,11 @@ void bindIntraMolecularPotential(nanobind::module_& m, const char* className, co
             {
               throw std::invalid_argument(std::format("{}: the type takes {} parameters, {} were given", name,
                                                       numberOfParameters[index], parameters.size()));
+            }
+            // (read off the bits: a value that is not a finite number went into every energy of the molecule)
+            if (!std::ranges::all_of(parameters, [](double parameter) { return isFiniteValue(parameter); }))
+            {
+              throw std::invalid_argument(std::format("{}: the parameters must be finite", name));
             }
             try
             {
@@ -1306,6 +1315,56 @@ void completeProperties(System& system, std::size_t systemId, std::size_t number
   }
 }
 
+// The reservoir of a system as its components are at this moment. The mole fractions are normalized and the
+// equation of state is computed when a system is constructed, and neither was done again when a component, a live
+// object, was changed afterwards: a mole fraction set on it was used as it is (not normalized, next to the fugacity
+// coefficients and excess molecules of the old composition), and a fugacity coefficient set to None stayed None,
+// which the swap moves take for one, an ideal gas, where the equation of state was asked for. For the system that a
+// driver takes both are done again when they are out of date: a component that is exchanged with the reservoir has
+// no coefficient, or its fluid was not computed since its mole fraction was set ('mol_fraction' takes the old one
+// away), or the mole fractions do not add up to one. The coefficients of a mixture depend on all of its mole
+// fractions, so all of them are computed, with the Peng-Robinson equation as the constructor and the pressure of the
+// system do it, except those that were given. A reservoir that is up to date is left as it is: its coefficients may
+// be those of another equation, which 'EquationOfState' computed for the components of the system.
+void renewReservoir(System& system)
+{
+  std::vector<double> fractions;
+  for (const Component& component : system.components) fractions.push_back(component.molFraction);
+  system.rescaleMolarFractions();
+
+  // (fractions that were normalized before add up to one to the rounding of each term and of the sum)
+  const double rounding = static_cast<double>(fractions.size() + 1) * std::numeric_limits<double>::epsilon();
+  bool upToDate = true;
+  for (std::size_t i = 0; i < fractions.size(); ++i)
+  {
+    const Component& component = system.components[i];
+    if (!component.swappable) continue;
+    if (!component.fugacityCoefficient.has_value() || !(component.compressibility > 0.0) ||
+        std::abs(component.molFraction - fractions[i]) > rounding * component.molFraction)
+    {
+      upToDate = false;
+    }
+  }
+  if (upToDate)
+  {
+    for (std::size_t i = 0; i < fractions.size(); ++i) system.components[i].molFraction = fractions[i];
+    return;
+  }
+
+  for (Component& component : system.components)
+  {
+    if (!component.fugacityCoefficientGiven) component.fugacityCoefficient = std::nullopt;
+  }
+  system.equationOfState =
+      EquationOfState(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals,
+                      system.temperature, system.input_pressure, system.simulationBox, system.heliumVoidFraction,
+                      system.components);
+  // The excess molecules are now those of the box as it is, and scale with the volume from there, as the
+  // constructor sets it for the box it has: a system that comes back from a run that changed its volume would
+  // otherwise have them scaled from the volume of its first box.
+  system.averageLoadings.excessReferenceVolume = system.simulationBox.volume;
+}
+
 template <typename Driver>
 void bindDriver(nanobind::module_& m, const char* name)
 {
@@ -1358,6 +1417,9 @@ void bindDriver(nanobind::module_& m, const char* name)
       {
         throw std::invalid_argument(*reason);
       }
+      // (what it derived from the mole fractions and the fugacity coefficients of the components is, when one of
+      // them was changed)
+      renewReservoir(copies.back());
       // the partition function of a species named after the system was built, at the temperature of the system
       for (Component& component : copies.back().components)
       {
@@ -1418,26 +1480,41 @@ void bindDriver(nanobind::module_& m, const char* name)
                nanobind::arg("output_to_files") = false);
   }
 
-  auto step = [&driver](const char* pythonName, void (Driver::*function)())
+  // The systems of the driver itself are live objects as well ('systems'): what was changed on their components since
+  // the driver was made, before a phase or in a call-back, is taken up as it is for the systems that it is given.
+  const auto renewReservoirs = [](Bound& d)
+  {
+    for (System& system : d.systems) renewReservoir(system);
+  };
+
+  auto step = [&driver, renewReservoirs](const char* pythonName, void (Driver::*function)())
   {
     const bool prepares = std::string_view(pythonName) != "tear_down";
-    driver.def(pythonName, [function, prepares](Bound& d)
+    driver.def(pythonName, [function, prepares, renewReservoirs](Bound& d)
                {
+                 if (prepares) renewReservoirs(d);
                  (d.*function)();
                  if (prepares) d.prepared = true;
                  d.copyOut();
                });
   };
-  auto phase = [&driver](const char* pythonName, void (Driver::*function)(CallBack, std::size_t))
+  auto phase = [&driver, renewReservoirs](const char* pythonName, void (Driver::*function)(CallBack, std::size_t))
   {
     driver.def(
         pythonName,
-        [function, pythonName](Bound& d, std::optional<CallBack> call_back_function, std::size_t call_back_every)
+        [function, pythonName, renewReservoirs](Bound& d, std::optional<CallBack> call_back_function,
+                                                std::size_t call_back_every)
         {
           d.requirePrepared(pythonName);
+          renewReservoirs(d);
           // None, as the type stubs advertise, is no callback (nanobind refused it for a plain std::function)
-          (d.*function)(call_back_function.has_value() ? std::move(call_back_function.value()) : CallBack([]() {}),
-                        call_back_every);
+          CallBack callBack = [&d, &call_back_function, renewReservoirs]()
+          {
+            if (!call_back_function.has_value()) return;
+            (*call_back_function)();
+            renewReservoirs(d);
+          };
+          (d.*function)(std::move(callBack), call_back_every);
           d.copyOut();
         },
         nanobind::arg("call_back_function").none() = nanobind::none(), nanobind::arg("call_back_every") = 100);
@@ -1595,6 +1672,96 @@ auto pythonSites(std::span<const BondDipoleSite> sites)
     result.emplace_back(d.a, d.b, d.position, Units::DebyeConversionFactor * d.moment, d.scaling);
   return result;
 }
+
+// The move table of a system as Python reads it. The moves of a system are drawn through the tables of its
+// components, which the constructor fills from this table, and what the constructor derives from it (the tables
+// of the components, the volume that fluctuates or not) is not derived again. Bound as the live member, a
+// probability written to it afterwards changed what the table says and not what is drawn: a volume move set to
+// zero was still made at its old rate, in a system that reported none. The table is handed out as a copy of this
+// type, which reads as any table of move probabilities and refuses to be changed.
+struct SystemMoveProbabilities : MCMoveProbabilities
+{
+  explicit SystemMoveProbabilities(const MCMoveProbabilities& probabilities) : MCMoveProbabilities(probabilities) {}
+};
+
+[[noreturn]] void refuseSystemMoveProbability()
+{
+  throw std::invalid_argument(
+      "System.mc_moves_probabilities can not be changed: the moves of a system are joined into the tables of its "
+      "components when the system is constructed, and are drawn from those; give the probabilities to the "
+      "constructor ('system_probabilities')");
+}
+
+// The settings of the statistics of a move that Python can set (its maximum change, the acceptance aimed at and
+// the limits of the maximum change), one value for a move and three for a move along x, y and z. A value that is
+// not a finite number was taken: the move is made with it, and the optimization of the maximum change compares
+// with it.
+bool isFiniteSetting(double value) { return isFiniteValue(value); }
+bool isFiniteSetting(const double3& value)
+{
+  return isFiniteValue(value.x) && isFiniteValue(value.y) && isFiniteValue(value.z);
+}
+
+template <typename T>
+auto moveSetting(T MoveStatistics<T>::* member)
+{
+  return [member](const MoveStatistics<T>& statistics) { return statistics.*member; };
+}
+
+template <typename T>
+auto finiteMoveSetting(const char* name, T MoveStatistics<T>::* member)
+{
+  return [name, member](MoveStatistics<T>& statistics, const T& value)
+  {
+    if (!isFiniteSetting(value)) throw std::invalid_argument(std::format("{} must be finite", name));
+    statistics.*member = value;
+  };
+}
+
+// The limits of an energy histogram are finite numbers: an infinite upper limit lies above every lower one, was
+// taken, and gave bins of an infinite width.
+std::pair<double, double> finiteEnergyRange(std::pair<double, double> range)
+{
+  if (!isFiniteValue(range.first) || !isFiniteValue(range.second))
+  {
+    throw std::invalid_argument("PropertyEnergyHistogram: the limits of value_range must be finite");
+  }
+  return range;
+}
+
+// What an equation of state is computed from, checked where Python hands it over: before anything is computed and,
+// for the components of the caller, before one of them is written to. A temperature that is not positive divided
+// by zero or took the root of a negative reduced temperature; a negative pressure or mole fraction gave a
+// co-volume that is not positive, which is taken for an ideal gas, of a negative density; and a value that is not
+// a finite number went through (a NaN ended in compressibilities that were read past the roots of the cubic).
+void requireFluidStatePoint(const char* owner, double temperature, double pressure)
+{
+  if (!isFiniteValue(temperature) || !(temperature > 0.0))
+  {
+    throw std::invalid_argument(std::format("{}: the temperature must be positive and finite", owner));
+  }
+  if (!isFiniteValue(pressure) || !(pressure >= 0.0))
+  {
+    throw std::invalid_argument(std::format("{}: the pressure must be finite and not negative", owner));
+  }
+}
+
+// (critical constants that are not positive are those of a component without an equation of state, an ideal gas,
+// and the acentric factor of a real fluid may be negative: of these only finiteness is asked)
+void requireFluidComponent(const char* owner, double criticalTemperature, double criticalPressure,
+                           double acentricFactor, double molFraction)
+{
+  if (!isFiniteValue(criticalTemperature) || !isFiniteValue(criticalPressure) || !isFiniteValue(acentricFactor))
+  {
+    throw std::invalid_argument(
+        std::format("{}: the critical temperature, the critical pressure and the acentric factor must be finite",
+                    owner));
+  }
+  if (!isFiniteValue(molFraction) || !(molFraction >= 0.0))
+  {
+    throw std::invalid_argument(std::format("{}: the mole fraction must be finite and not negative", owner));
+  }
+}
 }  // namespace
 
 #define EXPAND_MODULE(name) NB_MODULE(name, m)
@@ -1603,7 +1770,15 @@ EXPAND_MODULE(MODULE_NAME)
   nanobind::class_<EquationOfState> eos(m, "EquationOfState");
 
     nanobind::class_<EquationOfState::FluidInput>(eos, "FluidInput")
-        .def(nanobind::init<double, double, double, double, bool>(), 
+        .def("__init__",
+            [](EquationOfState::FluidInput* input, double critical_temperature, double critical_pressure,
+               double acentric_factor, double mol_fraction, bool swappable)
+            {
+              requireFluidComponent("FluidInput", critical_temperature, critical_pressure, acentric_factor,
+                                    mol_fraction);
+              new (input) EquationOfState::FluidInput{critical_temperature, critical_pressure, acentric_factor,
+                                                      mol_fraction, swappable};
+            },
             nanobind::arg("critical_temperature"), 
             nanobind::arg("critical_pressure"),
             nanobind::arg("acentric_factor"), 
@@ -1647,6 +1822,17 @@ EXPAND_MODULE(MODULE_NAME)
         {
           std::vector<Component> components;
           for (nanobind::handle item : given) components.push_back(nanobind::cast<const Component&>(item));
+          // (all of it before the equation of state is made, and so before a component of the caller is set)
+          requireFluidStatePoint("EquationOfState", temperature, pressure);
+          if (!isFiniteValue(heliumVoidFraction))
+          {
+            throw std::invalid_argument("EquationOfState: helium_void_fraction must be finite");
+          }
+          for (const Component& component : components)
+          {
+            requireFluidComponent("EquationOfState", component.criticalTemperature, component.criticalPressure,
+                                  component.acentricFactor, component.molFraction);
+          }
           // The fluid is made of the components that a move inserts, which a system decides and Python can not
           // set: components that are in no system are none of them swappable, and the equation of state then
           // skipped every one and took the coefficients they had away. Such a list is the fluid as it is given.
@@ -1687,8 +1873,24 @@ EXPAND_MODULE(MODULE_NAME)
         nanobind::arg("components"),
         "Computes the fugacity coefficients and excess molecules of the given components, and sets them on those "
         "components. The fluid is made of the swappable components of the list, or of all of them when none is "
-        "(components that are in no system). A coefficient given to a component is kept.")
-       .def_static("compute_fluid_properties", &EquationOfState::computeFluidProperties,
+        "(components that are in no system). A coefficient given to a component is kept. A run uses the coefficients "
+        "that are set here on the components of its system, unless a mole fraction of the system is changed or a "
+        "coefficient is set to None afterwards: those that were not given are then computed again, with the "
+        "Peng-Robinson equation.")
+       .def_static("compute_fluid_properties",
+         [](double temperature, double pressure, const std::vector<EquationOfState::FluidInput>& properties,
+            EquationOfState::Type type, EquationOfState::MixingRules mixing_rules, bool vapor_root)
+         {
+           // (the fields of a FluidInput can be set after it was made: they are checked here, where they are used)
+           requireFluidStatePoint("EquationOfState.compute_fluid_properties", temperature, pressure);
+           for (const EquationOfState::FluidInput& input : properties)
+           {
+             requireFluidComponent("EquationOfState.compute_fluid_properties", input.criticalTemperature,
+                                   input.criticalPressure, input.acentricFactor, input.molFraction);
+           }
+           return EquationOfState::computeFluidProperties(temperature, pressure, properties, type, mixing_rules,
+                                                          vapor_root);
+         },
          nanobind::arg("temperature"), 
          nanobind::arg("pressure"),
          nanobind::arg("properties"),
@@ -1714,6 +1916,11 @@ EXPAND_MODULE(MODULE_NAME)
               throw std::invalid_argument(std::format("Atom: group_id must be at most {} (0: no dU/dlambda group)",
                                                       maximumNumberOfDUDlambdaGroups));
             }
+            // (a coordinate, charge or scaling that is not a finite number went into every energy of the atom)
+            if (!isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z))
+              throw std::invalid_argument("Atom: the position must be finite");
+            if (!isFiniteValue(charge)) throw std::invalid_argument("Atom: the charge must be finite");
+            if (!isFiniteValue(scaling)) throw std::invalid_argument("Atom: the scaling must be finite");
             new (atom) Atom(position, charge, scaling, molecule_id, type, component_id, group_id,
                             static_cast<std::uint8_t>(is_fractional));
           },
@@ -1722,8 +1929,20 @@ EXPAND_MODULE(MODULE_NAME)
           nanobind::arg("group_id") = 0, nanobind::arg("is_fractional") = false)
       .def_prop_rw("position",
           [](const Atom &a) -> double3 { return a.position; },
-          [](Atom &a, const double3 &value) { a.position = value; })
-      .def_rw("charge", &Atom::charge, "The charge of the atom [e].")
+          [](Atom &a, const double3 &value)
+          {
+            if (!isFiniteValue(value.x) || !isFiniteValue(value.y) || !isFiniteValue(value.z))
+              throw std::invalid_argument("Atom: the position must be finite");
+            a.position = value;
+          })
+      .def_prop_rw(
+          "charge", [](const Atom& a) { return a.charge; },
+          [](Atom& a, double charge)
+          {
+            if (!isFiniteValue(charge)) throw std::invalid_argument("Atom: the charge must be finite");
+            a.charge = charge;
+          },
+          "The charge of the atom [e].")
       .def_prop_rw(
           "type", [](const Atom& a) { return static_cast<std::size_t>(a.type); },
           [](Atom& a, std::uint16_t type) { a.type = type; }, "The index of the pseudo-atom of the atom.")
@@ -1829,12 +2048,34 @@ EXPAND_MODULE(MODULE_NAME)
       .value("LENNARD_JONES_FORCE_SWITCHED", VDWParameters::Type::LennardJonesForceSwitched)
       .value("REPULSIVE_HARMONIC", VDWParameters::Type::RepulsiveHarmonic);
   vdwParameters
-      .def(nanobind::init<double, double>(), nanobind::arg("epsilon"), nanobind::arg("sigma"),
-           "A Lennard-Jones potential: epsilon [K] and sigma [Angstrom].")
+      .def(
+          "__init__",
+          [](VDWParameters* parameters, double epsilon, double sigma)
+          {
+            // As the potentials that are made from a list of values: finite, and not negative (the mixing rules
+            // take the root of the product of two epsilons). A zero is a site without an interaction.
+            if (!isFiniteValue(epsilon) || !isFiniteValue(sigma) || !(epsilon >= 0.0) || !(sigma >= 0.0))
+            {
+              throw std::invalid_argument("VDWParameters: epsilon and sigma must be finite and not negative");
+            }
+            new (parameters) VDWParameters(epsilon, sigma);
+          },
+          nanobind::arg("epsilon"), nanobind::arg("sigma"),
+          "A Lennard-Jones potential: epsilon [K] and sigma [Angstrom].")
       .def(
           "__init__",
           [](VDWParameters* parameters, VDWParameters::Type type, const std::vector<double>& values)
           {
+            // A list that is longer than the potential has parameters was taken, and its further entries were
+            // ignored: a value given to the wrong potential went unnoticed. NONE has no parameters and takes what
+            // a force-field file gives it (two zeros, in most).
+            const std::size_t count = VDWParameters::parameterMetadata(type).count;
+            if (type != VDWParameters::Type::None && values.size() > count)
+            {
+              throw std::invalid_argument(std::format("VDWParameters: potential '{}' takes {} parameters, but {} "
+                                                      "were given",
+                                                      VDWParameters::nameOfType(type), count, values.size()));
+            }
             try
             {
               new (parameters) VDWParameters(type, values);
@@ -1852,7 +2093,20 @@ EXPAND_MODULE(MODULE_NAME)
            { return std::format("VDWParameters({})", VDWParameters::nameOfType(parameters.type)); });
 
   nanobind::class_<PseudoAtom>(m, "PseudoAtom")
-      .def(nanobind::init<std::string, bool, double, double, double, std::size_t, bool, std::string>(),
+      .def("__init__",
+           [](PseudoAtom* pseudoAtom, std::string name, bool framework_type, double mass, double charge,
+              double polarizability, std::size_t atomic_number, bool print_to_pdb, std::string source)
+           {
+             // A negative mass or polarizability, and a value that is not a finite number, went into every kinetic
+             // energy, charge sum and induced dipole of the atoms of this type. A mass of zero is a massless site.
+             if (!isFiniteValue(mass) || !(mass >= 0.0))
+               throw std::invalid_argument("PseudoAtom: the mass must be finite and not negative");
+             if (!isFiniteValue(charge)) throw std::invalid_argument("PseudoAtom: the charge must be finite");
+             if (!isFiniteValue(polarizability) || !(polarizability >= 0.0))
+               throw std::invalid_argument("PseudoAtom: the polarizability must be finite and not negative");
+             new (pseudoAtom) PseudoAtom(std::move(name), framework_type, mass, charge, polarizability,
+                                         atomic_number, print_to_pdb, std::move(source));
+           },
            nanobind::arg("name"), 
            nanobind::arg("framework_type"), 
            nanobind::arg("mass"), 
@@ -1995,8 +2249,21 @@ EXPAND_MODULE(MODULE_NAME)
                                                          const auto [a, b] = pairOf(std::get<0>(other), std::get<1>(other));
                                                          return (a == indexA && b == indexB) || (a == indexB && b == indexA);
                                                        });
-              const bool explicit14 = hasParameters14 && mixedVDW14[indexA * numberOfPseudoAtoms + indexB] &&
-                                      (parameters_14[indexA].has_value() || parameters_14[indexB].has_value());
+              // A mixed 1-4 pair that is none because one of the two has 1-4 parameters of no interaction (type
+              // NONE, or a zero epsilon or sigma, which the mixing turns into none for every 1-4 pair of that
+              // pseudo-atom) is the pair that was meant as well, as the reader of a force-field file takes it:
+              // such a pair was not told apart from one that is none for want of a regular interaction of the
+              // partner, and got the full regular interaction of the given pair.
+              auto noInteraction14 = [&](std::size_t index)
+              {
+                return parameters_14[index].has_value() &&
+                       ForceField::withoutInteractionIfZero(*parameters_14[index]).type == VDWParameters::Type::None;
+              };
+              const bool explicit14 =
+                  hasParameters14 &&
+                  ((mixedVDW14[indexA * numberOfPseudoAtoms + indexB] &&
+                    (parameters_14[indexA].has_value() || parameters_14[indexB].has_value())) ||
+                   noInteraction14(indexA) || noInteraction14(indexB));
               if (!forceField->data14.empty() && !given14 && !explicit14)
               {
                 forceField->data14[indexA * numberOfPseudoAtoms + indexB] = pair;
@@ -2430,6 +2697,14 @@ EXPAND_MODULE(MODULE_NAME)
       .def("join", &MCMoveProbabilities::join)
       .def("__repr__", &MCMoveProbabilities::repr);
 
+  // (the table of a system: every way of writing to it is refused, see 'SystemMoveProbabilities')
+  nanobind::class_<SystemMoveProbabilities, MCMoveProbabilities>(m, "_SystemMoveProbabilities")
+      .def("__setitem__", [](SystemMoveProbabilities&, Move::Types, double) { refuseSystemMoveProbability(); })
+      .def(
+          "set_probability", [](SystemMoveProbabilities&, Move::Types, double) { refuseSystemMoveProbability(); },
+          nanobind::arg("move"), nanobind::arg("probability"))
+      .def("join", [](SystemMoveProbabilities&, const MCMoveProbabilities&) { refuseSystemMoveProbability(); });
+
   nanobind::class_<PropertyLambdaProbabilityHistogram>(m, "PropertyLambdaProbabilityHistogram")
       .def(nanobind::init<>())
       .def(nanobind::init<std::size_t, std::size_t>(), nanobind::arg("number_of_blocks"),
@@ -2443,6 +2718,9 @@ EXPAND_MODULE(MODULE_NAME)
             if (value.size() != p.numberOfSamplePoints)
               throw std::invalid_argument(std::format("bias_factor needs {} values (one per lambda bin), got {}",
                                                       p.numberOfSamplePoints, value.size()));
+            // (a bias that is not a finite number went into the acceptance of every lambda move)
+            if (!std::ranges::all_of(value, [](double bias) { return isFiniteValue(bias); }))
+              throw std::invalid_argument("bias_factor: every value must be finite");
             p.biasFactor = value;
           })
       // dimensionless
@@ -2453,6 +2731,9 @@ EXPAND_MODULE(MODULE_NAME)
             if (value.size() != p.numberOfSamplePoints)
               throw std::invalid_argument(std::format("histogram needs {} values (one per lambda bin), got {}",
                                                       p.numberOfSamplePoints, value.size()));
+            // (the counts of the visits of the bins: the Wang-Landau flatness test and the bias are made of them)
+            if (!std::ranges::all_of(value, [](double count) { return isFiniteValue(count) && count >= 0.0; }))
+              throw std::invalid_argument("histogram: every value must be finite and not negative");
             p.histogram = value;
           })
       .def_ro("occupancy_total", &PropertyLambdaProbabilityHistogram::occupancyTotal)
@@ -2534,6 +2815,7 @@ EXPAND_MODULE(MODULE_NAME)
              double scaling)
           {
             requireDistinctAtoms(identifiers, "VanDerWaalsPotential");
+            if (!isFiniteValue(scaling)) throw std::invalid_argument("VanDerWaalsPotential: the scaling must be finite");
             new (potential) VanDerWaalsPotential(identifiers, parameters, scaling);
           },
           nanobind::arg("identifiers"), nanobind::arg("parameters"), nanobind::arg("scaling") = 1.0)
@@ -2547,6 +2829,8 @@ EXPAND_MODULE(MODULE_NAME)
              double scaling)
           {
             requireDistinctAtoms(identifiers, "CoulombPotential");
+            if (!isFiniteValue(charge_a) || !isFiniteValue(charge_b) || !isFiniteValue(scaling))
+              throw std::invalid_argument("CoulombPotential: the charges and the scaling must be finite");
             new (potential) CoulombPotential(identifiers, CoulombType::Coulomb, charge_a, charge_b, scaling);
           },
           nanobind::arg("identifiers"), nanobind::arg("charge_a"), nanobind::arg("charge_b"),
@@ -2561,6 +2845,8 @@ EXPAND_MODULE(MODULE_NAME)
           "__init__",
           [](CMAPMap* map, std::string name, std::size_t resolution, std::vector<double> energies)
           {
+            if (!std::ranges::all_of(energies, [](double energy) { return isFiniteValue(energy); }))
+              throw std::invalid_argument("CMAPMap: the energies must be finite");
             for (double& energy : energies) energy *= Units::KelvinToEnergy;
             try
             {
@@ -2668,10 +2954,14 @@ EXPAND_MODULE(MODULE_NAME)
     .def_ro("total_counts", &MoveStatistics<double>::totalCounts)
     .def_ro("total_constructed", &MoveStatistics<double>::totalConstructed)
     .def_ro("total_accepted", &MoveStatistics<double>::totalAccepted)
-    .def_rw("max_change", &MoveStatistics<double>::maxChange)
-    .def_rw("target_acceptance", &MoveStatistics<double>::targetAcceptance)
-    .def_rw("lower_limit", &MoveStatistics<double>::lowerLimit)
-    .def_rw("upper_limit", &MoveStatistics<double>::upperLimit)
+    .def_prop_rw("max_change", moveSetting(&MoveStatistics<double>::maxChange),
+                 finiteMoveSetting("max_change", &MoveStatistics<double>::maxChange))
+    .def_prop_rw("target_acceptance", moveSetting(&MoveStatistics<double>::targetAcceptance),
+                 finiteMoveSetting("target_acceptance", &MoveStatistics<double>::targetAcceptance))
+    .def_prop_rw("lower_limit", moveSetting(&MoveStatistics<double>::lowerLimit),
+                 finiteMoveSetting("lower_limit", &MoveStatistics<double>::lowerLimit))
+    .def_prop_rw("upper_limit", moveSetting(&MoveStatistics<double>::upperLimit),
+                 finiteMoveSetting("upper_limit", &MoveStatistics<double>::upperLimit))
     .def_rw("optimize", &MoveStatistics<double>::optimize);
 
   nanobind::class_<MoveStatistics<double3>>(m, "MoveStatisticsDouble3")
@@ -2682,10 +2972,14 @@ EXPAND_MODULE(MODULE_NAME)
     .def_ro("total_counts", &MoveStatistics<double3>::totalCounts)
     .def_ro("total_constructed", &MoveStatistics<double3>::totalConstructed)
     .def_ro("total_accepted", &MoveStatistics<double3>::totalAccepted)
-    .def_rw("max_change", &MoveStatistics<double3>::maxChange)
-    .def_rw("target_acceptance", &MoveStatistics<double3>::targetAcceptance)
-    .def_rw("lower_limit", &MoveStatistics<double3>::lowerLimit)
-    .def_rw("upper_limit", &MoveStatistics<double3>::upperLimit)
+    .def_prop_rw("max_change", moveSetting(&MoveStatistics<double3>::maxChange),
+                 finiteMoveSetting("max_change", &MoveStatistics<double3>::maxChange))
+    .def_prop_rw("target_acceptance", moveSetting(&MoveStatistics<double3>::targetAcceptance),
+                 finiteMoveSetting("target_acceptance", &MoveStatistics<double3>::targetAcceptance))
+    .def_prop_rw("lower_limit", moveSetting(&MoveStatistics<double3>::lowerLimit),
+                 finiteMoveSetting("lower_limit", &MoveStatistics<double3>::lowerLimit))
+    .def_prop_rw("upper_limit", moveSetting(&MoveStatistics<double3>::upperLimit),
+                 finiteMoveSetting("upper_limit", &MoveStatistics<double3>::upperLimit))
     .def_rw("optimize", &MoveStatistics<double3>::optimize);
 
   nanobind::class_<Move> move(m, "Move");
@@ -2996,6 +3290,19 @@ EXPAND_MODULE(MODULE_NAME)
                // (a lambda grid of no points has no first bin, and one of a single point no spacing)
                if (number_of_lambda_bins < 2)
                  throw std::invalid_argument("Component: number_of_lambda_bins must be at least 2");
+               // The constants of the equation of state and the scalings of the 1-4 pairs are finite numbers.
+               // (Critical constants that are not positive are taken: they are those of a component without an
+               // equation of state, an ideal gas.)
+               if (!isFiniteValue(critical_temperature) || !isFiniteValue(critical_pressure) ||
+                   !isFiniteValue(acentric_factor))
+               {
+                 throw std::invalid_argument(
+                     "Component: critical_temperature, critical_pressure and acentric_factor must be finite");
+               }
+               if (!isFiniteValue(intra_14_van_der_waals_scaling) || !isFiniteValue(intra_14_charge_charge_scaling))
+               {
+                 throw std::invalid_argument("Component: the scalings of the 1-4 pairs must be finite");
+               }
                const ConnectivityTable connectivity = connectivityOfComponent(
                    defined_atoms.size(), connectivity_table, intra_molecular_potentials, rigid_bodies);
                try
@@ -3122,10 +3429,23 @@ EXPAND_MODULE(MODULE_NAME)
             "mol_fraction", [](const Component& c) { return c.molFraction; },
             [](Component& c, double fraction)
             {
-              if (!(fraction >= 0.0)) throw std::invalid_argument("mol_fraction can not be negative");
+              // (finite first, read off the bits: the comparison alone took an infinity, which the normalization of
+              // the mole fractions of a system divides by itself, and with -ffast-math it says nothing of a NaN)
+              if (!isFiniteValue(fraction) || !(fraction >= 0.0))
+                throw std::invalid_argument("mol_fraction must be finite and can not be negative");
+              if (fraction == c.molFraction) return;
               c.molFraction = fraction;
+              // What an equation of state computed for the old mole fraction is taken away (a coefficient that was
+              // given is kept): it is computed again for the system that is made of the component, or for the run
+              // of the system that the component is of ('renewReservoir').
+              if (!c.fugacityCoefficientGiven) c.fugacityCoefficient = std::nullopt;
+              c.amountOfExcessMolecules = 0.0;
+              c.bulkFluidDensity = 0.0;
+              c.compressibility = 0.0;
             },
-            "The mole fraction of the component in the reservoir [-].")
+            "The mole fraction of the component in the reservoir [-]. A driver normalizes the mole fractions of its "
+            "systems. Setting another one takes away the fugacity coefficient that was computed for the old one: it "
+            "is computed again for the run.")
         .def_prop_rw(
             "fugacity_coefficient", [](const Component& c) { return c.fugacityCoefficient; },
             [](Component& c, std::optional<double> coefficient)
@@ -3145,6 +3465,8 @@ EXPAND_MODULE(MODULE_NAME)
             "ln_partition_function", [](const Component& c) { return c.lnPartitionFunction; },
             [](Component& c, double value)
             {
+              // (it is added to the exponent of the acceptance of every reaction move of the component)
+              if (!isFiniteValue(value)) throw std::invalid_argument("ln_partition_function must be finite");
               // a number that is given is not one of a species
               c.lnPartitionFunction = value;
               c.lnPartitionFunctionSpecies.reset();
@@ -3242,6 +3564,8 @@ EXPAND_MODULE(MODULE_NAME)
             },
             [](Component& c, std::optional<double> energy)
             {
+              if (energy.has_value() && !isFiniteValue(*energy))
+                throw std::invalid_argument("ideal_gas_energy must be finite (None to compute it)");
               c.idealGasEnergy = energy.has_value() ? std::optional<double>(Units::KelvinToEnergy * *energy) : std::nullopt;
             },
             nanobind::for_setter(nanobind::arg("value").none()),
@@ -3417,7 +3741,13 @@ EXPAND_MODULE(MODULE_NAME)
 
     nanobind::class_<PropertyEnergyHistogram> energy_histogram(m, "PropertyEnergyHistogram");
     energy_histogram
-      .def(nanobind::init<std::size_t, std::size_t, std::pair<double, double>, std::size_t, std::optional<std::size_t>>(),
+      .def("__init__",
+           [](PropertyEnergyHistogram* histogram, std::size_t number_of_blocks, std::size_t number_of_bins,
+              std::pair<double, double> value_range, std::size_t sample_every, std::optional<std::size_t> write_every)
+           {
+             new (histogram) PropertyEnergyHistogram(number_of_blocks, number_of_bins,
+                                                     finiteEnergyRange(value_range), sample_every, write_every);
+           },
                  nanobind::arg("number_of_blocks"), 
                  nanobind::arg("number_of_bins"), 
                  nanobind::arg("value_range"),
@@ -3429,7 +3759,8 @@ EXPAND_MODULE(MODULE_NAME)
               std::size_t sample_every, std::optional<std::size_t> write_every)
            {
              if (sample_every == 0) throw std::invalid_argument("PropertyEnergyHistogram: sample_every must be positive");
-             new (histogram) PropertyEnergyHistogram(1, number_of_bins, value_range, sample_every, write_every);
+             new (histogram)
+                 PropertyEnergyHistogram(1, number_of_bins, finiteEnergyRange(value_range), sample_every, write_every);
            },
            nanobind::arg("number_of_bins"), nanobind::arg("value_range"), nanobind::arg("sample_every") = 1,
            nanobind::arg("write_every") = nanobind::none())
@@ -3616,6 +3947,14 @@ EXPAND_MODULE(MODULE_NAME)
             {
               throw std::invalid_argument("Thermobarostat: the chain length and the numbers of steps must be positive");
             }
+            // The factorizations that exist, as Thermostat has them: any other number was taken here, and failed
+            // only where the system builds its barostat from these settings ('set_thermobarostat').
+            if (number_of_yoshida_suzuki_steps != 1 && number_of_yoshida_suzuki_steps != 3 &&
+                number_of_yoshida_suzuki_steps != 5 && number_of_yoshida_suzuki_steps != 7 &&
+                number_of_yoshida_suzuki_steps != 9)
+            {
+              throw std::invalid_argument("Thermobarostat: number_of_yoshida_suzuki_steps must be 1, 3, 5, 7 or 9");
+            }
             if (!isFiniteValue(time_scale_parameter) || !(time_scale_parameter > 0.0))
             {
               throw std::invalid_argument("Thermobarostat: time_scale_parameter must be positive and finite");
@@ -3673,7 +4012,10 @@ EXPAND_MODULE(MODULE_NAME)
             {
               throw std::invalid_argument("Reaction: a reaction takes at least one molecule and gives at least one");
             }
-            if (!(maximum_lambda_change > 0.0 && maximum_lambda_change <= 1.0) ||
+            // (finite first, read off the bits: with -ffast-math the comparisons say nothing of a NaN)
+            if (!isFiniteValue(maximum_lambda_change) || !isFiniteValue(maximum_lambda_change_products) ||
+                !isFiniteValue(lambda_switch_point) ||
+                !(maximum_lambda_change > 0.0 && maximum_lambda_change <= 1.0) ||
                 !(maximum_lambda_change_products > 0.0 && maximum_lambda_change_products <= 1.0) ||
                 !(lambda_switch_point >= 0.0 && lambda_switch_point <= 1.0))
             {
@@ -4164,6 +4506,9 @@ EXPAND_MODULE(MODULE_NAME)
              if (external_pressure.has_value() &&
                  (!isFiniteValue(external_pressure.value()) || !(external_pressure.value() >= 0.0)))
                throw std::invalid_argument("System: external_pressure must be finite and not negative");
+             // (the excess molecules of every component are counted in this fraction of the box)
+             if (!isFiniteValue(helium_void_fraction))
+               throw std::invalid_argument("System: helium_void_fraction must be finite");
              std::size_t number_of_blocks = blocks_given.value_or(5);
              if (!blocks_given.has_value() && !components.empty())
              {
@@ -4226,8 +4571,12 @@ EXPAND_MODULE(MODULE_NAME)
       .def_prop_ro(
           "number_of_blocks", [](const System& s) { return s.numberOfBlocks(); },
           "The number of blocks the averages of the system are kept in. A driver sizes its systems for its own.")
-      .def_ro("mc_moves_probabilities", &System::mc_moves_probabilities,
-              "The probabilities of the moves of the system (volume, Gibbs volume, reactions).")
+      .def_prop_ro(
+          "mc_moves_probabilities",
+          [](const System& s) { return SystemMoveProbabilities(s.mc_moves_probabilities); },
+          "The probabilities of the moves of the system (volume, Gibbs volume, reactions), as they were given to "
+          "the constructor. Read only: the moves are drawn through the tables of the components, which the "
+          "constructor fills; a write is refused.")
       // (the member takes a pointer to an overlap flag, which was bound as a boolean that had to be given)
       .def("compute_total_energies", [](System& system) { return system.computeTotalEnergies(); },
            "The energies of the configuration as it is, in internal units of 10 J/mol.")

@@ -30,7 +30,10 @@ struct JointBodies {
        throw std::runtime_error("Joint guide requires a single rigid species (1..32 sites)");
     const auto& c=s.components[0];ns=c.atoms.size();mass=c.totalMass;
     inertia=ns==1?1.0:std::max({c.inertiaVector.x,c.inertiaVector.y,c.inertiaVector.z});
-    if(!(mass>0. && inertia>0.))throw std::runtime_error("invalid HMC inertia");
+    // (off the bits first, and of each moment: the maximum passes over one that is not a number)
+    const bool finiteInertia=ns==1||(isFiniteDouble(c.inertiaVector.x)&&isFiniteDouble(c.inertiaVector.y)&&
+                                     isFiniteDouble(c.inertiaVector.z));
+    if(!isFiniteDouble(mass)||!finiteInertia||!(mass>0. && inertia>0.))throw std::runtime_error("invalid HMC inertia");
     ref.reserve(ns);refPacked.resize(3*ns);
     for(std::size_t j=0;j<ns;++j){
       ref.push_back(c.atoms[j].position);
@@ -68,7 +71,7 @@ struct JointBodies {
         // the acceptance test, or the proposal is not the reverse of its own reverse.
         const double3 atom=gas[ns*i+j].position;
         const auto d=uffMinImage(u.box,atom.x-pos.x,atom.y-pos.y,atom.z-pos.z);
-        if(!(d.dot(d)<1.e-12))
+        if(!uffBelow(d.dot(d),1.e-12))
           throw std::runtime_error("Joint HMC: guest atoms differ from their centre of mass and orientation");
         auto p=xyz.data()+3*(nh+ns*i+j);
         p[0]=pos.x;p[1]=pos.y;p[2]=pos.z;
@@ -118,8 +121,10 @@ struct JointBodies {
       };
       auto fd=[&](double h){return (local(-h)-local(h))/(2*h);};
       double a=fd(1e-5),b=fd(5e-6);
-      if(std::abs(a-b)*Units::EnergyToKCalPerMol>1.e-4)continue;
-      err=std::max(err,std::abs(frc[l]-b)*Units::EnergyToKCalPerMol);good++;
+      // (a difference quotient that is not finite, at an overlap, is no sample, like one whose two steps disagree;
+      // a force that is not finite fails the check)
+      if(!isFiniteDouble(a)||!isFiniteDouble(b)||std::abs(a-b)*Units::EnergyToKCalPerMol>1.e-4)continue;
+      uffWorst(err,(frc[l]-b)*Units::EnergyToKCalPerMol,"Nonfinite joint force in the FD check");good++;
     }
     if(good!=12||err>1.e-5)throw std::runtime_error(std::format("Joint force FD failure {} {}",good,err));
     return err;
@@ -283,7 +288,8 @@ UffHmcInfo uffProposal(const System::UffHost& u,RandomNumber& rng,double betaHos
     const double dk=std::abs((kinetic(v)-kinetic(refV)+g.kinetic()-refG.kinetic())*conv);
     std::println(std::cout,"JOINT_GPU_CHECK steps={} N={} dx_A={:.9g} dv={:.9g} dq={:.9g} df_kcal_A={:.9g} dK_kcal={:.9g} packed_doubles={}",
                  u.mdSteps,g.ng,dx,dv,dq,df,dk,g.xyz.size()+n+13*g.ng);
-    if(!(dx<1.e-9&&dv<1.e-7&&dq<1.e-10&&df<1.e-6&&dk<1.e-8))
+    // (dx, dv, dq and df are finite by 'compare'; the kinetic energy difference is asked here)
+    if(!(dx<1.e-9&&dv<1.e-7&&dq<1.e-10&&df<1.e-6&&uffBelow(dk,1.e-8)))
       throw std::runtime_error("Joint CPU vs GPU integration mismatch");
   }
   z.dKg=(g.kinetic()-Kg)*conv;
@@ -319,8 +325,8 @@ UffHmcInfo uffProposal(const System::UffHost& u,RandomNumber& rng,double betaHos
         b[j]=xyz[j]; return (em-ep)/(2.*h);
       };
       const double x=central(1.e-5), y=central(5.e-6);
-      if(std::abs(x-y)>1.e-4)continue;
-      z.fdError=std::max(z.fdError,std::abs(f[j]-y));++good;
+      if(!isFiniteDouble(x)||!isFiniteDouble(y)||std::abs(x-y)>1.e-4)continue;
+      uffWorst(z.fdError,f[j]-y,"Nonfinite HMC GPU force in the FD check");++good;
     }
     if(good<30 || z.fdError>1.e-5) throw std::runtime_error(std::format("HMC GPU vs CPU force mismatch: {} {}",good,z.fdError));
   }
@@ -331,14 +337,17 @@ UffHmcInfo uffProposal(const System::UffHost& u,RandomNumber& rng,double betaHos
     for(auto& c:g.omega)c=-1.*c;
     if(gpuIntegrate)devicePropagate(b,w,nullptr,nullptr);
     else propagate(b,w);
-    for(std::size_t i=g.nh*3;i<g.xyz.size();i++)z.revG=std::max(z.revG,std::abs(g.xyz[i]-firstG.xyz[i]));
+    // (a reversed trajectory that is not finite has not come back: each difference is asked before it enters its
+    // maximum, so that the tolerances below are held against finite numbers)
+    for(std::size_t i=g.nh*3;i<g.xyz.size();i++)uffWorst(z.revG,g.xyz[i]-firstG.xyz[i],"Nonfinite guest reversal");
     for(std::size_t i=0;i<g.ng;i++){
-      z.revGV=std::max({z.revGV,(g.omega[i]+firstG.omega[i]).length(),(g.vel[i]+firstG.vel[i]).length()});
+      uffWorst(z.revGV,(g.omega[i]+firstG.omega[i]).length(),"Nonfinite guest reversal");
+      uffWorst(z.revGV,(g.vel[i]+firstG.vel[i]).length(),"Nonfinite guest reversal");
     }
     if(!(z.revG<1.e-9 && z.revGV<1.e-7))throw std::runtime_error(std::format("Guest reversal failed {} {}",z.revG,z.revGV));
     for(std::size_t i=0;i<n;i++){
-      z.revX=std::max(z.revX,std::abs(b[i]-p0[i]));
-      z.revV=std::max(z.revV,std::abs(w[i]+v0[i]));
+      uffWorst(z.revX,b[i]-p0[i],"Nonfinite HMC reversal");
+      uffWorst(z.revV,w[i]+v0[i],"Nonfinite HMC reversal");
     }
     if(z.revX>1.e-9 || z.revV>1.e-7) throw std::runtime_error(std::format("HMC reversal failed: {} {}",z.revX,z.revV));
   }

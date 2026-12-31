@@ -397,7 +397,13 @@ void VoronoiPoreSizeDistribution::run(const PairInteractions& interactions, cons
   {
     throw std::runtime_error("VoronoiPoreSizeDistribution: Unknown probe-atom type\n");
   }
-  const double probeRadius = interactions.radius(probeType.value());
+  // The two radii as the sweeps take them, neither below nought, and the routes are divided by these. Divided by
+  // the radii as given, a floor below nought under a probe of no size was a floor short of the probe and went by
+  // the hybrid: the void was swept as the open network, the cavities shut in left out of it, and all of it
+  // struck out where nothing runs through the crystal. The report tells the hybrid by the radii of the curve,
+  // which were both nought, and described that curve as the whole void with the pockets not blocked.
+  const double probeRadius = std::max(0.0, interactions.radius(probeType.value()));
+  floorRadius = std::max(0.0, floorRadius);
 
   auto [fractionalPositions, radii] = frameworkSpheres(interactions, framework);
 

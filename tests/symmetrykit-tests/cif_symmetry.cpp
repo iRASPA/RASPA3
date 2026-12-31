@@ -147,7 +147,8 @@ TEST(CifSymmetry, RoundedTranslationsKeepTheSettingOfTheOperations)
   {
     for (std::size_t hallNumber = 1; hallNumber <= 530; ++hallNumber)
     {
-      const SKSpaceGroupSetting& setting = SKSpaceGroup(hallNumber).spaceGroupSetting();
+      // (a copy: the accessor returns a reference into the space group, which is a temporary here)
+      const SKSpaceGroupSetting setting = SKSpaceGroup(hallNumber).spaceGroupSetting();
       const std::optional<std::size_t> found = SKSpaceGroup::HallNumberFromSymmetryOperations(
           operationsOfSetting(hallNumber, noise), latticeOfSetting(setting.number()), setting.centring(),
           setting.number(), 1.0e-3);
@@ -249,4 +250,31 @@ TEST(CifSymmetry, SplitSitesInASmallCellHaveASpaceGroup)
                                                                        {double3(0.007, 0.0, 0.0), 2, 0.5}};
   const auto found = SKSpaceGroup::findSpaceGroupAtPrecision(lattice, atoms, true, 0.05);
   EXPECT_TRUE(found.has_value());
+}
+
+// A CIF file that names its setting by a Hermann-Mauguin symbol with 'e' for a double glide plane ("C m c e", the
+// symbol since 1992; the value comes in its quotes) and lists the operations: the symbol names a setting, its first
+// letter the centring of that setting, and the operations of the setting are read back as that setting.
+TEST(CifSymmetry, symbols_with_a_double_glide_plane_name_the_setting_of_their_operations)
+{
+  for (const char* symbol : {"'A e m 2'", "Aea2", "'C m c e'", "'Cmce'", "\"B m e b\"", "'C m m e'", "'C m m e :ba-c'",
+                             "'A e m m :-cba'", "'C c c e :1'", "'C c c e :2'", "'Ccce'", "'B b e b :2'"})
+  {
+    const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumberFromHMString(symbol);
+    ASSERT_TRUE(hallNumber.has_value()) << symbol;
+    const SKSpaceGroupSetting setting = SKSpaceGroup(*hallNumber).spaceGroupSetting();
+    const Centring centring = SKSpaceGroup::centringFromHMString(symbol);
+    EXPECT_EQ(centring, setting.centring()) << symbol;
+
+    const std::optional<std::size_t> found = SKSpaceGroup::HallNumberFromSymmetryOperations(
+        operationsOfSetting(*hallNumber, 0.0), latticeOfSetting(setting.number()), centring, setting.number(), 1.0e-3);
+    ASSERT_TRUE(found.has_value()) << symbol;
+    if (*found != *hallNumber)
+    {
+      // only another name for the same operations
+      EXPECT_TRUE(SKSpaceGroup(*found).spaceGroupSetting().fullSeitzMatrices().operations ==
+                  setting.fullSeitzMatrices().operations)
+          << symbol << " (Hall number " << *hallNumber << ") read as " << *found;
+    }
+  }
 }

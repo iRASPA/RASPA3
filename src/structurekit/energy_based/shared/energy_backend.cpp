@@ -41,6 +41,16 @@ std::size_t digestOf(const PairInteractions &interactions)
     stir(digest, pair.strengthParameter);
     stir(digest, pair.shift);
   }
+  // What the three numbers of a pair are numbers of: a pair of another form than the Lennard-Jones one is refused by
+  // the builders of the fields, and with its form left out of the digest it was handed the field held for the
+  // Lennard-Jones pair of the same numbers instead. Each pair that has a form is stirred in with its place in the
+  // table, so that a list of empty names is the table without a list.
+  for (std::size_t pair = 0; pair < interactions.otherForms.size(); ++pair)
+  {
+    if (interactions.otherForms[pair].empty()) continue;
+    stir(digest, pair);
+    stir(digest, std::hash<std::string>{}(interactions.otherForms[pair]));
+  }
   return digest;
 }
 

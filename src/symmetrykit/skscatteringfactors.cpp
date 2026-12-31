@@ -445,7 +445,15 @@ const std::array<SKScatteringFactors::Wavelengths, 5> anodeWavelengths = {{
 
 SKScatteringFactors::Wavelengths SKScatteringFactors::wavelengths(Anode anode)
 {
-  return anodeWavelengths[static_cast<std::size_t>(anode)];
+  // An anode is any number its type holds, and one that is none of the five read beyond the table. There is no
+  // wavelength to give for it, and none that would stand for "nothing" as an empty factor does below.
+  const std::size_t column = static_cast<std::size_t>(anode);
+  if (column >= anodeWavelengths.size())
+  {
+    throw std::invalid_argument(std::format("SKScatteringFactors: anode {} is not one of the {} of the table", column,
+                                            anodeWavelengths.size()));
+  }
+  return anodeWavelengths[column];
 }
 
 std::optional<double> SKScatteringFactors::xray(std::size_t atomicNumber, double sSquared)
@@ -501,6 +509,10 @@ std::complex<double> SKScatteringFactors::anomalous(std::size_t atomicNumber, An
 {
   if (atomicNumber == 0 || atomicNumber > maximumAtomicNumber) return {0.0, 0.0};
 
-  const std::array<double, 2>& correction = anomalousCoefficients[atomicNumber][static_cast<std::size_t>(anode)];
+  // (an anode that is none of the columns of the table has no correction either: it read beyond the row)
+  const std::size_t column = static_cast<std::size_t>(anode);
+  if (column >= anomalousCoefficients[atomicNumber].size()) return {0.0, 0.0};
+
+  const std::array<double, 2>& correction = anomalousCoefficients[atomicNumber][column];
   return {correction[0], correction[1]};
 }

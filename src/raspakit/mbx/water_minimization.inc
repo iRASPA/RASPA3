@@ -86,6 +86,10 @@ static std::optional<double> waterElectrostaticDerivatives(bblock::System& syste
     influence = cachedMesh.pme->cachedCoefficients();
   }
 
+  // The charges of MBX are those of these coordinates, also in a system that is used again for a next geometry:
+  // the engine sets the cell (SetPBC) after the coordinates, the one-body term that precedes this call sets it
+  // again, and SetPBC of MBX 1.4.0 ends by placing the M sites and computing the Partridge-Schwenke charges anew
+  // (SetVSites, SetCharges). They are the charges the native electrostatics would use.
   const auto xyz = system.GetXyz();
   const auto q = system.GetCharges();
   const auto pol = system.GetPolarizabilities();
@@ -123,6 +127,8 @@ static std::optional<double> waterElectrostaticDerivatives(bblock::System& syste
   // MBX computes the geometry derivatives of the Partridge-Schwenke charges
   // in the real-atom frame. M is linear in the real O,H,H coordinates.
   systools::RedistributeVirtGrads2Real("h2o", n, 0, g);
+  // (called for the derivatives 'dq' alone, which the system does not hand out: 'currentQ' is the same function of
+  // the same coordinates as 'q' above, in the same layout and unit, and is not used)
   systools::SetCharges(xyz, currentQ, "h2o", n, 4, 0, dq, nlohmann::json{});
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t k = 0; k < 12; ++k) bySite[k*n+i] = xyz[12*i+k];

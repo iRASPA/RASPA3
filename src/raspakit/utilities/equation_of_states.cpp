@@ -9,6 +9,7 @@ import units;
 import cubic;
 import component;
 import simulationbox;
+import finite_value;
 
 EquationOfState::EquationOfState(EquationOfState::Type type, EquationOfState::MixingRules rules,
                                  double temperature, double pressure, const SimulationBox &simulationBox,
@@ -84,12 +85,96 @@ static EquationOfState::FluidState singleRootFluidState(double temperature, doub
   return pressure > criticalPressure ? EquationOfState::FluidState::Liquid : EquationOfState::FluidState::Vapor;
 }
 
+// What a fluid is computed from is checked before anything is computed, and so before a component is written to.
+// A temperature that is not positive divided by zero or took the root of a negative reduced temperature; a negative
+// pressure or mole fraction gave a co-volume that is not positive, which the test for an ideal gas below takes for
+// one, of a negative density; and a value that is not a finite number went through every comparison (with
+// -ffast-math a comparison says nothing of a NaN or an infinity) and ended in a count of roots of the cubic that
+// the compressibilities were read past. Finiteness is read off the bits.
+//
+// The temperature and the finiteness of the pressure are those of the mixture, which is computed whatever the
+// components are. The rest is checked of the components that are exchanged with a reservoir only: the others take
+// no part, and the pressure of a system without a reservoir may be the tension of its box. A pressure of zero is
+// no pressure given, an ideal gas without molecules. Critical constants that are not positive are not refused
+// either: they are those of a component without an equation of state ('hasCriticalConstants'), and the acentric
+// factor of a real fluid may be negative.
+template <typename PropertiesOf>
+static void requireFluid(double temperature, double pressure, std::size_t numberOfComponents, PropertiesOf propertiesOf)
+{
+  if (!isFiniteValue(temperature) || !(temperature > 0.0))
+  {
+    throw std::invalid_argument("[EquationOfState]: the temperature must be positive and finite\n");
+  }
+  if (!isFiniteValue(pressure))
+  {
+    throw std::invalid_argument("[EquationOfState]: the pressure must be finite\n");
+  }
+  bool hasFluidComponent = false;
+  for (std::size_t i = 0; i < numberOfComponents; ++i)
+  {
+    const EquationOfState::FluidInput properties = propertiesOf(i);
+    if (!properties.swappable) continue;
+    hasFluidComponent = true;
+    if (!isFiniteValue(properties.criticalTemperature) || !isFiniteValue(properties.criticalPressure) ||
+        !isFiniteValue(properties.acentricFactor))
+    {
+      throw std::invalid_argument(std::format(
+          "[EquationOfState]: the critical temperature, the critical pressure and the acentric factor of component "
+          "{} must be finite\n",
+          i));
+    }
+    if (!isFiniteValue(properties.molFraction) || !(properties.molFraction >= 0.0))
+    {
+      throw std::invalid_argument(
+          std::format("[EquationOfState]: the mole fraction of component {} must be finite and not negative\n", i));
+    }
+  }
+  if (hasFluidComponent && !(pressure >= 0.0))
+  {
+    throw std::invalid_argument("[EquationOfState]: the pressure of a fluid can not be negative\n");
+  }
+}
+
+// The roots of the cubic of the compressibility, of which there are one or three. A state point of finite numbers can
+// still give coefficients that are not finite (at a pressure of 1e200 Pa the cube of the co-volume of the mixture is
+// beyond the range of a double). 'cubic' then returns no root at all: a compressibility of zero was taken for one
+// all the same, and its fugacity coefficient was read out of a list without entries. 'cubic' also leaves out a root
+// that is beyond the range of a double, which would leave two; that does not occur here, since the leading
+// coefficient is one and no root of finite coefficients is then anywhere near the end of the range. Either way the
+// entries past the count are no roots, and only a count of one or three is taken.
+static int compressibilities(double temperature, double pressure, std::vector<double> &coefficients,
+                             std::vector<double> &compressibility)
+{
+  int numberOfSolutions = 0;
+  cubic(coefficients.data(), compressibility.data(), &numberOfSolutions);
+  if (numberOfSolutions != 1 && numberOfSolutions != 3)
+  {
+    throw std::invalid_argument(std::format(
+        "[EquationOfState]: the equation of state has no solution within the range of the numbers at {} K and {} Pa\n",
+        temperature, pressure));
+  }
+  return numberOfSolutions;
+}
+
 void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type,
                                                       EquationOfState::MixingRules rules,
                                                       double temperature, double pressure,
                                                       const SimulationBox &simulationBox, double heliumVoidFraction,
                                                       std::vector<Component> &components, bool vaporRoot)
 {
+  requireFluid(temperature, pressure, components.size(), [&](std::size_t i)
+               {
+                 return FluidInput{components[i].criticalTemperature, components[i].criticalPressure,
+                                   components[i].acentricFactor, components[i].molFraction, components[i].swappable};
+               });
+  // (the volume the excess molecules of the fluid are counted in)
+  if (std::ranges::any_of(components, [](const Component &component) { return component.swappable; }) &&
+      (!isFiniteValue(heliumVoidFraction) || !isFiniteValue(simulationBox.volume)))
+  {
+    throw std::invalid_argument(
+        "[EquationOfState]: the helium void fraction and the volume of the box must be finite\n");
+  }
+
   std::vector<double> a(components.size());
   std::vector<double> b(components.size());
   std::vector<double> A(components.size());
@@ -219,7 +304,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
   }
   else
   {
-    cubic(coefficients.data(), compressibility.data(), &numberOfSolutions);
+    numberOfSolutions = compressibilities(temperature, pressure, coefficients, compressibility);
   }
 
   // sort the compressibilities, Compressibility[0] the highest, Compressibility[2] the lowest
@@ -405,6 +490,9 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
                                                       EquationOfState::Type type,
                                                       EquationOfState::MixingRules rules, bool vaporRoot)
 {
+  requireFluid(temperature, pressure, equationOfStateProperties.size(),
+               [&](std::size_t i) { return equationOfStateProperties[i]; });
+
   std::vector<double> a(equationOfStateProperties.size());
   std::vector<double> b(equationOfStateProperties.size());
   std::vector<double> A(equationOfStateProperties.size());
@@ -538,7 +626,7 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
   }
   else
   {
-    cubic(coefficients.data(), compressibility.data(), &numberOfSolutions);
+    numberOfSolutions = compressibilities(temperature, pressure, coefficients, compressibility);
   }
 
   // sort the compressibilities, Compressibility[0] the highest, Compressibility[2] the lowest

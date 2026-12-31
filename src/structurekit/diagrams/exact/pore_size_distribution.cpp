@@ -95,6 +95,55 @@ double collect(Collector& into, const Sample& left, const Sample& right, Series 
   return gap;
 }
 
+// The surfaces of the atoms of a network at that network's own probe, and what each of them closes around.
+//
+// They answer for that probe what its nodes answer, by geometry alone: void that a closed surface shuts in is out
+// of its reach, and void behind a surface that runs away through the crystal is not. The nodes need not have an
+// answer. A cavity can be without one of its own (several vertices gathered into one node have the least room of
+// them, which can be none), and the nearest node with room is then one of the channel next door.
+struct Walls
+{
+  BoundaryComponents surfaces;
+  std::vector<SurfaceClosure> closures;
+
+  Walls() = default;
+  Walls(const BoundaryComponents& surfaces, const MeasuredPatches& patches,
+        const std::vector<ComponentVerdict>& verdicts)
+      : surfaces(surfaces)
+  {
+    for (const SurfaceSide& side : surfaceSides(surfaces, patches, verdicts, patches.sidePolicy))
+    {
+      closures.push_back(side.closure);
+    }
+  }
+
+  // On which side the void is that a probe no smaller than the network's stands in, touching atom `atom` in the
+  // direction `outward` from its centre: plus one where it runs away through the crystal, minus one where it is
+  // shut in, and nought where that is not to be told from here.
+  //
+  // The probe is clear of every atom by its own radius, so the way from its centre straight down to the sphere
+  // that atom has at the network's probe is clear of all the others, and it ends on the exposed surface of that
+  // sphere, in the same direction from the same centre. The surface there bounds the void the probe stands in.
+  // Round a cluster of atoms it says nothing, the void outside a cluster being open or shut in, and there is none
+  // on a site without a radius. (A direction that is covered after all, by a rounding error where the void is next
+  // to nothing, is on no surface either, and the patch it would be given is the only one of the atom, wherever that
+  // is.)
+  int sideOf(std::size_t atom, const double3& outward) const
+  {
+    if (atom >= surfaces.atoms.size()) return 0;
+    for (const SphereCircle& circle : surfaces.atoms[atom].circles)
+    {
+      if (double3::dot(outward, circle.axis) >= circle.cosineHalfAngle) return 0;
+    }
+    const std::int32_t patch = surfaces.patchOfDirection(atom, outward);
+    if (patch < 0) return 0;
+    const std::int32_t surface = surfaces.componentOfPatch[atom][static_cast<std::size_t>(patch)];
+    if (surface < 0) return 0;
+    const SurfaceClosure closure = closures[static_cast<std::size_t>(surface)];
+    return closure == SurfaceClosure::runaway ? 1 : (closure == SurfaceClosure::sealed ? -1 : 0);
+  }
+};
+
 // What a diameter is measured against, and the measurement itself.
 //
 // Two volumes normalise the curve, and neither is known until it has been measured: the whole of the void, at a
@@ -134,10 +183,12 @@ struct Sampler
   // diameter, whether the void a surface faces runs away through the crystal or is shut in. It is at a probe
   // no larger than any row's, which is all a reference has to be.
   PoreAccessibility bare;
+  Walls bareWalls;
 
   // The network of the accessibility probe. It is built once and kept: every diameter above the floor asks
   // the same network which of its pores each surface faces.
   PoreAccessibility reference;
+  Walls referenceWalls;
 
   // The diameter of the largest sphere that fits in the void, from the network at vanishing probe. Rows of the
   // report past that diameter hold no volume, and evaluating them would rebuild the whole geometry for nothing
@@ -173,15 +224,17 @@ struct Sampler
   // is past the largest sphere in the void.
   std::optional<std::pair<double, double>> candidateBracket(std::size_t index) const;
 
-  // Volume behind components sealed or unplaced relative to the network `against`, and the reentrant
-  // derivative on the reachable side. Shared by the normalisation sample and every diameter of the sweep.
+  // Volume behind components sealed or unplaced relative to the network `against`, whose own surfaces are `walls`,
+  // and the reentrant derivative on the reachable side. Shared by the normalisation sample and every diameter of
+  // the sweep.
   struct DistributionSides
   {
     double accessible{}, inaccessible{}, undecided{};
   };
   void splitByReference(const PoreAccessibility& accessibility, const BoundaryComponents& components,
-                        const SolventExcludedGeometry& geometry, const PoreAccessibility& against, double& sealed,
-                        double& unplaced, double& reachableDerivative, DistributionSides* sides = nullptr) const;
+                        const SolventExcludedGeometry& geometry, const PoreAccessibility& against, const Walls& walls,
+                        double& sealed, double& unplaced, double& reachableDerivative,
+                        DistributionSides* sides = nullptr) const;
 
   // The pore volume and its derivative that the sweep is over: all of it, or the open network's share.
   struct Swept
@@ -239,20 +292,45 @@ void requireFloorAtProbe(const char* route, double probeRadius, double floorRadi
 
 void Sampler::splitByReference(const PoreAccessibility& accessibility, const BoundaryComponents& components,
                                const SolventExcludedGeometry& geometry, const PoreAccessibility& against,
-                               double& sealed, double& unplaced, double& reachableDerivative, DistributionSides* sides) const
+                               const Walls& walls, double& sealed, double& unplaced, double& reachableDerivative,
+                               DistributionSides* sides) const
 {
   sealed = 0.0;
-  unplaced = 0.0;
   reachableDerivative = 0.0;
 
+  // The shell over the pieces that are on no known surface. They are in the pore volume, and neither in the volume
+  // nor in the derivative of any surface below. (With the surfaces divided by geometry, as they are for every
+  // diameter here, this is all that the excluded volume leaves undecided.)
+  unplaced = geometry.undecidedPoreVolume;
+
   // A probe held on every side stands in a room no surface is charged with, the room having closed down to the
-  // one position: it is put to the network by where it stands.
+  // one position: it is asked where it stands which side it is on, of the atom it touches and then of the network.
+  // To a probe of its own radius that room is sealed, as it is in the excluded volume: it can move nowhere.
   for (const SolventExcludedGeometry::HeldProbe& held : geometry.heldProbes)
   {
-    const PointClassification classification = against.classify(held.position);
-    if (classification.resample)
+    int side = (accessibility.probeRadius > against.probeRadius) ? 0 : -1;
+    if (side == 0)
+    {
+      // (an atom it touches is at that atom's own radius from it, which is within this)
+      double closest = std::numeric_limits<double>::max();
+      for (const NeighbourImage& image :
+           accessibility.neighbourAtomImages(held.position, 2.0 * accessibility.maximumAtomRadius))
+      {
+        const double distance = image.delta.length();
+        if (distance <= 0.0 || distance - image.radius >= closest) continue;
+        closest = distance - image.radius;
+        side = walls.sideOf(image.index, image.delta * (-1.0 / distance));
+      }
+    }
+    if (side == 0)
+    {
+      const PointClassification classification = against.classify(held.position);
+      if (!classification.resample) side = (!classification.inside && classification.accessible) ? 1 : -1;
+    }
+
+    if (side == 0)
       unplaced += held.volume;
-    else if (!classification.inside && classification.accessible)
+    else if (side > 0)
     {
       reachableDerivative += held.distribution;
       if (sides) sides->inaccessible += held.distribution;
@@ -261,24 +339,47 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
       sealed += held.volume;
   }
 
-  // Not `surfaceSides`, and the difference is the whole point of this curve rather than an oversight.
-  // That division asks whether a surface seals void, and answers from the sign of the volume the
-  // surface encloses before it consults anything: a surface that closes around void has sealed it, at
-  // this radius. Here the question is whether the accessibility probe can reach that void, which is a
-  // question about that probe's network and not about this surface, so a closed surface is put to the
-  // network like any other. A pocket nothing of this size can leave may still stand in a channel the
-  // accessibility probe moves freely along, and it is exactly that case the primary curve is drawn to show.
+  // Not the sides `surfaceSides` gives the surfaces of this diameter, and the difference is the whole point of
+  // this curve rather than an oversight. That division asks whether a surface seals void, at this radius. Here the
+  // question is whether the accessibility probe can reach that void, which is a question about that probe and not
+  // about this surface: a pocket nothing of this size can leave may still stand in a channel the accessibility
+  // probe moves freely along, and it is exactly that case the primary curve is drawn to show.
   //
-  // What survives of the geometric argument is the one case the network cannot improve on: a surface
-  // running away through the crystal walls a channel at this radius, so it walls one at the accessibility
-  // probe's radius too, and there is nothing to ask.
-  const std::vector<ComponentVerdict> referenceVerdicts =
-      boundaryComponentVerdicts(accessibility, components, &against);
+  // It is put to the surfaces at that probe's own radius first, one of which bounds the void this surface faces
+  // ('Walls::sideOf'). A surface running away through the crystal walls a channel at this radius, so it walls one
+  // at the accessibility probe's radius too, and there is nothing to ask. What is left for the network is the void
+  // round a cluster of atoms. Every closed surface was put to the network, and where a cavity has no node of its own
+  // the network took the cavity for part of the channel nearest to it: void shut in was swept as open, and counted
+  // in the volume that normalises the curve, while the void split and the excluded volume of the same atoms had it
+  // sealed. At the network's own radius the surfaces asked are the ones that answer, so the volume that normalises
+  // the curve and every row of it leave out the same cavities.
+  std::vector<int> sideOfSurface(components.numberOfComponents, 0);
+  bool settled = true;
   for (std::size_t component = 0; component < components.numberOfComponents; ++component)
   {
-    const bool percolates = components.componentPercolates[component] != 0;
-    const ComponentVerdict& verdict = referenceVerdicts[component];
-    const int side = percolates ? 1 : (!verdict.decided ? 0 : (verdict.accessible ? 1 : -1));
+    int& side = sideOfSurface[component];
+    if (components.componentPercolates[component] != 0) side = 1;
+    for (const auto& [atom, patch] : components.componentCandidates[component])
+    {
+      if (side != 0) break;
+      const std::vector<double3>& representatives = components.atoms[atom].patchRepresentative;
+      if (patch < representatives.size()) side = walls.sideOf(atom, representatives[patch]);
+    }
+    if (side == 0) settled = false;
+  }
+  if (!settled)
+  {
+    const std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(accessibility, components, &against);
+    for (std::size_t component = 0; component < components.numberOfComponents; ++component)
+    {
+      if (sideOfSurface[component] != 0 || !verdicts[component].decided) continue;
+      sideOfSurface[component] = verdicts[component].accessible ? 1 : -1;
+    }
+  }
+
+  for (std::size_t component = 0; component < components.numberOfComponents; ++component)
+  {
+    const int side = sideOfSurface[component];
     if (side > 0)
     {
       const double derivative = geometry.componentDistribution[component];
@@ -311,14 +412,13 @@ Sampler::Swept Sampler::swept(const PoreAccessibility& accessibility, const Boun
   if (!openNetwork) return {geometry.poreVolume, geometry.distribution,
                             {geometry.accessibleDistribution, geometry.inaccessibleDistribution, geometry.undecidedDistribution}};
 
-  // Put to the bare network as the probe's curve puts its surfaces to the probe's: a surface running away
-  // through the crystal walls a channel, and any other is asked which pore of that network it faces. What
-  // faces a pore that runs nowhere at a vanishing probe is void nothing reaches at any, and is taken out.
+  // Put to the bare atoms as the probe's curve puts its surfaces to the atoms at the probe's radius: what stands
+  // in void that is shut in at a vanishing probe is void nothing reaches at any, and is taken out.
   double sealed = 0.0;
   double unplaced = 0.0;
   double openDerivative = 0.0;
   DistributionSides sides;
-  splitByReference(accessibility, components, geometry, bare, sealed, unplaced, openDerivative, &sides);
+  splitByReference(accessibility, components, geometry, bare, bareWalls, sealed, unplaced, openDerivative, &sides);
   return {std::clamp(geometry.poreVolume - sealed - unplaced, 0.0, std::max(0.0, geometry.poreVolume)),
           openDerivative, sides};
 }
@@ -337,11 +437,14 @@ double Sampler::measureVoidVolume(double cellVolume)
   {
     BoundaryComponents components = boundaryComponents(bare);
     std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(bare, components);
-    SolventExcludedGeometry geometry = solventExcludedGeometry(bare, 0.0, components, verdicts, subdivisions);
+    MeasuredPatches patches = exactAccessibleSurfaceAreaByComponent(bare, components, verdicts, subdivisions);
+    SolventExcludedGeometry geometry =
+        solventExcludedGeometry(bare, 0.0, components, verdicts, patches, subdivisions);
+    bareWalls = Walls(components, patches, verdicts);
     double sealed = 0.0;
     double unplaced = 0.0;
     double openDerivative = 0.0;
-    splitByReference(bare, components, geometry, bare, sealed, unplaced, openDerivative);
+    splitByReference(bare, components, geometry, bare, bareWalls, sealed, unplaced, openDerivative);
     const double open = voidVolume - sealed - unplaced;
     voidVolume = (open > 1.0e-6 * std::max(voidVolume, 1.0)) ? open : 0.0;
   }
@@ -412,12 +515,31 @@ Sample Sampler::measureProbe(double voidVolume)
   reference = build(accessibilityRadius);
 
   const double radius = floorRadius;
-  PoreAccessibility accessibility = (std::abs(radius - accessibilityRadius) < 1.0e-15) ? reference : build(radius);
+  const bool atTheProbe = std::abs(radius - accessibilityRadius) < 1.0e-15;
+  PoreAccessibility accessibility = atTheProbe ? reference : build(radius);
   BoundaryComponents components = boundaryComponents(accessibility);
   std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(accessibility, components);
+  MeasuredPatches patches =
+      exactAccessibleSurfaceAreaByComponent(accessibility, components, verdicts, subdivisions);
   SolventExcludedGeometry geometry =
-      solventExcludedGeometry(accessibility, radius, components, verdicts, subdivisions);
+      solventExcludedGeometry(accessibility, radius, components, verdicts, patches, subdivisions);
   ++evaluations;
+
+  // The surfaces at the probe's own radius: the ones just measured, where the floor is the probe.
+  if (accessibilityRadius > 0.0)
+  {
+    if (atTheProbe)
+    {
+      referenceWalls = Walls(components, patches, verdicts);
+    }
+    else
+    {
+      const BoundaryComponents surfaces = boundaryComponents(reference);
+      const std::vector<ComponentVerdict> asked = boundaryComponentVerdicts(reference, surfaces);
+      referenceWalls =
+          Walls(surfaces, exactAccessibleSurfaceAreaByComponent(reference, surfaces, asked, subdivisions), asked);
+    }
+  }
 
   const Swept all = swept(accessibility, components, geometry);
 
@@ -427,7 +549,8 @@ Sample Sampler::measureProbe(double voidVolume)
   double reachableVolume = all.poreVolume;
   if (accessibilityRadius > 0.0)
   {
-    splitByReference(accessibility, components, geometry, reference, sealed, unplaced, reachableDerivative);
+    splitByReference(accessibility, components, geometry, reference, referenceWalls, sealed, unplaced,
+                     reachableDerivative);
     reachableVolume = std::clamp(geometry.poreVolume - sealed - unplaced, 0.0, std::max(0.0, geometry.poreVolume));
   }
   else
@@ -501,7 +624,8 @@ Sample Sampler::at(double diameter, PoreSizeDistributionPoint* row)
   {
     if (accessibilityRadius > 0.0)
     {
-      splitByReference(accessibility, components, geometry, reference, sealed, unplaced, reachableDerivative);
+      splitByReference(accessibility, components, geometry, reference, referenceWalls, sealed, unplaced,
+                       reachableDerivative);
       reachableVolume =
           std::clamp(geometry.poreVolume - sealed - unplaced, 0.0, std::max(0.0, geometry.poreVolume));
     }

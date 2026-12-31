@@ -158,7 +158,8 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
   for (EnergyAtomShare &share : tessellation.atoms)
   {
     share.volume = static_cast<double>(share.numberOfVoxels) * voxelVolume;
-    share.volumeFraction = share.volume / volume;
+    // (of a cell without volume no share is a fraction: nought, rather than nought divided by nought)
+    share.volumeFraction = volume > 0.0 ? share.volume / volume : 0.0;
     share.gravimetricArea = share.area * toGravimetric;
 
     tessellation.totalVoidVolume += share.voidVolume;
@@ -226,7 +227,7 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
              tessellation.totalGravimetricArea);
   std::print(myfile, "{:36} {:16.5f} [Å²]\n", "Surface in no atom's cell:", tessellation.undecidedArea);
   std::print(myfile, "{:36} {:16.5f} [Å³] {:12.8f}\n", "Total void at this level:", tessellation.totalVoidVolume,
-             tessellation.totalVoidVolume / volume);
+             volume > 0.0 ? tessellation.totalVoidVolume / volume : 0.0);
   std::print(myfile, "{:36} {:16.4f} [K]\n", "Total binding accounted for:",
              tessellation.totalBindingEnergy * Units::EnergyToKelvin);
   myfile.close();

@@ -198,13 +198,20 @@ void applyCellDisplacement(System& system, const MinimizationDofLayout& layout, 
   system.simulationBox = SimulationBox(deformation * system.simulationBox.cell);
   system.fixedFrameworkStoredEik.clear();
   system.mobileFrameworkFieldEik.clear();
-  if (system.framework && !system.framework->bondDipoles.empty())
+  // The framework keeps a geometry of its own, the cell of one unit cell and the atoms it was built with, and that
+  // follows the cell of the system at constant fractional coordinates, for every framework. It followed only for a
+  // framework with bond dipoles between fixed atoms, whose sites are made from it: after a minimization of the cell
+  // of any other framework the system had the new cell and its framework the old one, and what reads the cell of
+  // the framework (the density and interpolation grids, the cage lattice of dcTST, the blocking pockets, a crystal
+  // made of the framework) took the cell from before the minimization. Only the bond-dipole sites are particular to
+  // a framework that has them.
+  if (system.framework)
   {
     auto& host = *system.framework;
     host.simulationBox = SimulationBox(deformation * host.simulationBox.cell);
     for (auto& atom : host.unitCellAtoms) atom.position = deformation * atom.position;
     for (auto& atom : host.atoms) atom.position = deformation * atom.position;
-    host.setBondDipoles(host.bondDipoleDefinitions);
+    if (!host.bondDipoles.empty()) host.setBondDipoles(host.bondDipoleDefinitions);
   }
   // which periodic images of the framework pairs lie inside the cutoffs follows the cell: an image a contraction
   // brought inside them was missing from the list built for the starting cell

@@ -114,10 +114,20 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
     }
   }
 
+  // The atoms brought into the home cell, as the nodes are below: a bin says which part of the cell an atom is in
+  // only for the copy of the atom that lies in the cell, and the walks over the shells of bins end once a shell is
+  // further off than what they look for, which they know from the bins alone. The builders of the networks wrap
+  // the positions they are given, but a network need not have come from one of them. An atom outside the cell was
+  // put in the bin at the edge its coordinate was clamped to and kept its position: in a bin it did not lie in, so
+  // that the walks ended before they came to it, and it was missing from the clearance, the neighbours and the
+  // overlaps of the points next to its copy in the cell.
+  std::vector<double3> homeFractional;
+  homeFractional.reserve(accessibility.network.atomPositionsFractional.size());
   accessibility.atomPositions.reserve(accessibility.network.atomPositionsFractional.size());
   for (const double3& fractional : accessibility.network.atomPositionsFractional)
   {
-    accessibility.atomPositions.push_back(unitCell.cell * fractional);
+    homeFractional.push_back(double3::fract(fractional));
+    accessibility.atomPositions.push_back(unitCell.cell * homeFractional.back());
   }
 
   // Cell list over the fractional unit cube (same construction as SKVoronoi): roughly
@@ -147,7 +157,7 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
                             {});
   for (std::size_t i = 0; i < numberOfAtoms; ++i)
   {
-    int3 bin = binOfFractional(accessibility.network.atomPositionsFractional[i], gridSize);
+    int3 bin = binOfFractional(homeFractional[i], gridSize);
     accessibility.bins[static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x)].push_back(i);
   }
 

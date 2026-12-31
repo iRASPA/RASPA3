@@ -474,6 +474,16 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
       numberOfBlocks(reader.numberOfBlocks),
       numberOfReplicas(std::max(1uz, reader.dctstSettings.numberOfReplicas))
 {
+  // The one system of the input is the template of the replicas. The input reader refuses any other number for
+  // this driver; a reader filled in or emptied by a program had the first element of an empty list taken, or all
+  // systems but the first dropped without a word.
+  if (reader.systems.size() != 1uz)
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: 'DynamicallyCorrectedTST' requires exactly one system (it is replicated into the replicas), {} "
+        "were given\n",
+        reader.systems.size()));
+  }
   System templateSystem = std::move(reader.systems.front());
   reader.systems.clear();
 
@@ -543,6 +553,28 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
       !(settings.trajectoryTime < 1.0e300))
   {
     throw std::runtime_error("dcTST: 'TrajectoryTime' must be positive and finite [ps]\n");
+  }
+  // (zero blocks: the sums of block 0, which the first trajectory pair is added to, do not exist)
+  if (numberOfBlocks == 0uz)
+  {
+    throw std::runtime_error("dcTST: the number of blocks must be at least one\n");
+  }
+  // A trajectory ends at its 'TerminationEvents'-th event after the commitment. With zero it ended at the first
+  // one, as with one (the count is compared after the event is counted, and the sums are kept for one order at
+  // least), while the output named zero events as the order of the estimator.
+  if (settings.trajectoryTermination == DcTSTSettings::TrajectoryTermination::Event &&
+      settings.terminationEvents == 0uz)
+  {
+    throw std::runtime_error("dcTST: 'TerminationEvents' must be at least 1\n");
+  }
+  // The bath multiplies the velocities by exp(-rate dt) (Langevin) or redraws them with the probability
+  // 1 - exp(-rate dt) (Andersen): a negative rate makes the first a factor above one at every step, and the second
+  // a negative probability, a bath that never acts; a rate of zero is no bath, which is asked for as "None".
+  if (settings.trajectoryThermostat != DcTSTSettings::TrajectoryThermostat::None &&
+      (!isFiniteValue(settings.bathRate) || !(settings.bathRate > 0.0)))
+  {
+    throw std::runtime_error(
+        std::format("dcTST: 'BathRate' ({} [1/ps]) must be positive and finite\n", settings.bathRate));
   }
   // The tagged molecule is committed to cage A or B, by the side of the plane it is on, once it is the commit
   // distance from the plane. Beyond half a lattice distance it has passed the center of that cage, and at a
@@ -1400,6 +1432,27 @@ void DynamicallyCorrectedTST::loadOccupancyRates()
     const bool eventTerminated =
         json["dcTST"].contains("trajectoryTermination") && json["dcTST"]["trajectoryTermination"].is_string() &&
         json["dcTST"]["trajectoryTermination"].get<std::string>() == "Event";
+    // That kappa is the value at the end of the trajectories, where every member that committed holds the cage it
+    // committed to: 'results.eventTerminated.kappaSelfCommittedFinal', which the event-terminated ratios of that run
+    // are relative to. 'results.kappaSelfCommitted' is the average of the same function over the plateau window of
+    // that run. Until it commits a member counts there as on the side of the plane it is on, so that a window that
+    // begins before the members have committed gave a rate with their recrossings in it. For a window after the
+    // commitments the two are the same number; a file without the final value is read by the average.
+    std::optional<double> kappaOfCommitment;
+    if (eventTerminated)
+    {
+      const nlohmann::json& results = json["results"];
+      if (results.contains("eventTerminated") && results["eventTerminated"].is_object() &&
+          results["eventTerminated"].contains("kappaSelfCommittedFinal") &&
+          results["eventTerminated"]["kappaSelfCommittedFinal"].is_number())
+      {
+        kappaOfCommitment = results["eventTerminated"]["kappaSelfCommittedFinal"].get<double>();
+      }
+      else if (results.contains("kappaSelfCommitted") && results["kappaSelfCommitted"].is_number())
+      {
+        kappaOfCommitment = results["kappaSelfCommitted"].get<double>();
+      }
+    }
     // the rate k_(A->B) = kappa_S k^TST is in results[<P(q*) source>]["kSelfSmooth"/"kSelf"]
     std::optional<double> k;
     for (const auto& [key, value] : json["results"].items())
@@ -1407,10 +1460,9 @@ void DynamicallyCorrectedTST::loadOccupancyRates()
       if (!value.is_object()) continue;
       if (eventTerminated)
       {
-        if (value.contains("kTST") && value["kTST"].is_number() && json["results"].contains("kappaSelfCommitted") &&
-            json["results"]["kappaSelfCommitted"].is_number())
+        if (value.contains("kTST") && value["kTST"].is_number() && kappaOfCommitment.has_value())
         {
-          k = json["results"]["kappaSelfCommitted"].get<double>() * value["kTST"].get<double>();
+          k = kappaOfCommitment.value() * value["kTST"].get<double>();
           break;
         }
         continue;
@@ -2687,6 +2739,16 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
                                                          initialCommittedCage[j])
                           : double3{};
     }
+    // event mode: the launch point of the tagged bead from the centers of the two cages of its window. It lies on
+    // the wall between them and in their column, half a cage from either center along the normal and at most half
+    // a cage beside it, so the nearest image is the right one here; the offset of the tagged bead (zero above) is
+    // its displacement from this point until it commits.
+    const double3 launchOffsetA =
+        eventMode ? cageLattice.fractionalOffset(system.simulationBox, previousPosition[taggedIndex], cageA)
+                  : double3{};
+    const double3 launchOffsetB =
+        eventMode ? cageLattice.fractionalOffset(system.simulationBox, previousPosition[taggedIndex], cageB)
+                  : double3{};
 
     // t = 0: the tagged bead is on the surface, moving into B (direction +1) or A (direction -1)
     std::fill(deltaCollective.begin(), deltaCollective.end(), 0.0);
@@ -2939,9 +3001,38 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         if (eventMode)
         {
           committedCage[taggedIndex] = (qTagged > 0.0) ? cageB : cageA;
-          // the tagged bead is within the commit distance of the window, i.e. inside the cage it commits to
+          // Along the normal the tagged bead is within the commit distance of the window, i.e. inside the cage it
+          // commits to. Beside the normal it is where it has moved to since the launch: in the cage of another
+          // column once that is further than the hop threshold, as for every other molecule. The offset from the
+          // nearest image of the center of A or B does not say where that is: it is folded into half the box, so
+          // that with two cages beside the normal a bead that had drifted between one and two cages (to the
+          // center of the next column, for one) was found less than a cage away on the other side and stayed in
+          // the column, counted in n_B and with its later hops along the normal as events of the column; with
+          // more cages it could be sent to the column on the wrong side. The offset is therefore the one of the
+          // nearest image, moved by the whole number of boxes that takes it to the offset at the launch plus the
+          // displacement since (by nothing while the bead is within half a box of the center).
+          const double3 sinceLaunch = ((qTagged > 0.0) ? launchOffsetB : launchOffsetA) + cageOffset[taggedIndex];
           cageOffset[taggedIndex] = cageLattice.fractionalOffset(system.simulationBox, previousPosition[taggedIndex],
                                                                  committedCage[taggedIndex]);
+          for (std::size_t i = 0; i < 3; ++i)
+          {
+            const double period = static_cast<double>(cageLattice.numberOfUnitCells[static_cast<int>(i)]);
+            cageOffset[taggedIndex][i] += period * std::round((sinceLaunch[i] - cageOffset[taggedIndex][i]) / period);
+          }
+          // The columns it has passed on the way, all of them at once: the hop detection below takes one cage per
+          // step, and a bead that had drifted over several would have been in the cage of one of them for as many
+          // steps. (For a drift over one the detection would do the same in this step.)
+          for (std::size_t i = 0; i < 3; ++i)
+          {
+            if (static_cast<int>(i) == axis.axis) continue;
+            const double offset = cageOffset[taggedIndex][i];
+            const double beyond = std::abs(offset) - hopThreshold[i];
+            if (!(beyond >= 0.0)) continue;
+            const int hops = (static_cast<int>(beyond) + 1) * ((offset > 0.0) ? 1 : -1);
+            committedCage[taggedIndex] =
+                cageLattice.neighborAlongAxis(committedCage[taggedIndex], static_cast<int>(i), hops);
+            cageOffset[taggedIndex][i] -= static_cast<double>(hops);
+          }
         }
       }
       if (!terminated && (qTagged >= barrier.lambda || qTagged < -barrier.lambda)) outcome.longJump = true;
@@ -3224,7 +3315,11 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       };
       const double pairSelf = plateau(forwardSelf, deltaSelf);
       const double pairSmooth = smoothMode ? plateau(forwardSelfSmooth, deltaSelfSmooth) : 0.0;
-      const double pairCommitted = plateau(forwardSelfCommitted, deltaSelfCommitted);
+      // With trajectories that end on events the rate of a class is that of the commitment ('analyzeTransmission'):
+      // the committed values at the end of the two members. Over a plateau window that begins before the members
+      // have committed the average has the side of the plane they were on until then in it, their recrossings.
+      const double pairCommitted = eventMode ? forwardSelfCommitted.back() - deltaSelfCommitted.back()
+                                             : plateau(forwardSelfCommitted, deltaSelfCommitted);
       auto addClass = [&](std::size_t nFrom, std::size_t nTo, bool countsAsMember)
       {
         DcTSTTransmissionAccumulator::ClassSums& sums = accumulator.classes[{nFrom, nTo}];
@@ -4629,7 +4724,7 @@ void DynamicallyCorrectedTST::output()
       {
         const double kTST = 0.5 * kappa.meanSpeed * barrierProbability.value();
         // (the same kappa as the rates of the classes: that of the commitment where the trajectories end on events)
-        const double kappaUsed = eventMode ? kappa.selfCommittedPlateau
+        const double kappaUsed = eventMode ? kappa.selfCommitted.back()
                                            : (kappa.smoothAvailable ? kappa.selfSmoothPlateau : kappa.selfPlateau);
         std::print(stream,
                    "    consistency: sum P(n,n') k(n->n') = {:.6e} [1/ps],  kappa k^TST = {:.6e} [1/ps]\n",

@@ -3683,7 +3683,11 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         nlohmann::json entry = nitrogenBETJson(bet, probe);
         entry["temperature"] = isotherm.temperature;
         entry["file"] = betFile;
-        entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent;
+        // How the fits with one block left out were made (see 'refitNitrogenBET'): the monolayer point found again
+        // in each, or the line through the window of the full fit. The first flag was set for both, also where no
+        // window had been held fixed.
+        entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent && !bet.monolayerPoint.has_value();
+        entry["monolayerPointJackknifeErrors"] = bet.monolayerPressureConsistent && bet.monolayerPoint.has_value();
         entry["betBlocksUsed"] = betBlocksUsed;
         entry["betBlocksFailed"] = betBlocksFailed;
         entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);

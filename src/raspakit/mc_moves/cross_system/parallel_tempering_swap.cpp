@@ -415,6 +415,18 @@ std::optional<double> soluteHamiltonianChange(const System& holder, const System
   const std::size_t componentId = temperedId.value();
   const std::size_t numberOfSoluteMolecules = holder.numberOfMoleculesPerComponent[componentId];
   if (numberOfSoluteMolecules == 0uz) return 0.0;
+  // The polarization below is the direct one and the many-body energies of PHAST have no term here: for such a
+  // Hamiltonian there is no value to give ('unsupportedReason' refuses the swap before it comes here; this is for
+  // a call from elsewhere), where the direct difference was given for the mutual one and the PHAST terms were
+  // left out.
+  for (const System* system : {&holder, &target})
+  {
+    const ForceField& forceField = system->forceField;
+    if (forceField.mutualPolarization() || forceField.phastMBD || forceField.phastMutualPolarization)
+    {
+      return std::nullopt;
+    }
+  }
   const double chargeFactor = std::sqrt(target.soluteTemperingLambda / holder.soluteTemperingLambda);
 
   // The target Hamiltonian evaluated in the holder's box: its automatic cut-offs and Ewald parameters are box-derived
@@ -671,6 +683,27 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
           "then have different Hamiltonians, and the acceptance rule of the swap would need the "
           "energy of each configuration under the potential of the other temperature");
     }
+  }
+  // The exchange knows the polarization of a configuration as the direct one of its stored field: under solute
+  // tempering the change of the Hamiltonian at fixed positions ('soluteHamiltonianChange') is -1/2 alpha (E'^2 -
+  // E^2), which is not the change of the energy of the self-consistent moments that the running energies of a
+  // replica with mutual polarization hold, and it has no term at all for the many-body energies of PHAST. The
+  // input reader refuses both for every kind of replica exchange, and the set-up of the drivers mutual polarization
+  // ('InputReader::validateElectrostatics'). A caller that passes these by, and PHAST in replicas that were built
+  // in code, is refused here: a swap with solute tempering was decided on the direct difference and without the
+  // terms of PHAST.
+  if (system.forceField.mutualPolarization())
+  {
+    return std::string(
+        "mutual polarization is not supported: the swap takes the polarization of a configuration from its stored "
+        "field (direct polarization), also for its energy under the Hamiltonian of the other replica, and does not "
+        "solve for the induced moments");
+  }
+  if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+  {
+    return std::string(
+        "PHAST many-body dispersion and induction are not supported: they are models of one fixed-cell system, and "
+        "the swap has no term for their energy under the Hamiltonian of the other replica");
   }
   // An 'IdealGasRosenbluthWeight' is no ground for a refusal: the acceptance divides the activity of each replica
   // by its own weight, which is the activity its insertions and deletions sample, at any temperature. For a

@@ -276,6 +276,14 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   this->tPlotNumberOfPoints = latticeFit.tPlotNumberOfPoints;
   this->plateauReading = latticeFit.plateauReading;
   this->monolayerPressureConsistent = latticeFit.monolayerPressureConsistent;
+  // (also what only an isotherm that is read off its points fills in, and this fit leaves empty: an object that had
+  // held such a fit before it was run kept that fit's monolayer point, windows and flags next to the new area, and
+  // the status that is made of the flags)
+  this->condensationLimited = latticeFit.condensationLimited;
+  this->monolayerPoint = latticeFit.monolayerPoint;
+  this->monolayerPointMissing = latticeFit.monolayerPointMissing;
+  this->postWindow = latticeFit.postWindow;
+  this->validWindows = latticeFit.validWindows;
   this->isotherm = std::move(latticeFit.isotherm);
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
@@ -284,8 +292,11 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   double3 spacing = double3(this->field.unitCell.cell[0].length() / static_cast<double>(this->field.gridSize.x),
                             this->field.unitCell.cell[1].length() / static_cast<double>(this->field.gridSize.y),
                             this->field.unitCell.cell[2].length() / static_cast<double>(this->field.gridSize.z));
-  double density = 1e-3 * framework.mass / (framework.unitCell.volume * Units::Angstrom * Units::Angstrom *
-                                            Units::Angstrom * Units::AvogadroConstant);
+  // (a cell without volume has no density, rather than a mass divided by nought)
+  double density = framework.unitCell.volume > 0.0
+                       ? 1e-3 * framework.mass / (framework.unitCell.volume * Units::Angstrom * Units::Angstrom *
+                                                  Units::Angstrom * Units::AvogadroConstant)
+                       : 0.0;
 
   std::ofstream myfile;
   myfile.open(framework.name + "." + probe.name + ".energy.bet.txt");

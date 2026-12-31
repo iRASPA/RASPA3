@@ -1198,6 +1198,10 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       {
         atom.setScalingToInteger();
       }
+      // The cell list holds copies of the atoms with their scalings, and follows every write. The move below
+      // invalidates it only when the molecule changes its place: one that is at the end of its component already
+      // (no whole molecules of it) stays, and a list that was current kept its fractional scalings.
+      system.cellListAtomsMoved(system.spanOfMolecule(componentId, moleculeId));
       system.makeFractionalMoleculeWhole(componentId, moleculeId);
       shiftStoredFractionalIds(system, componentId, moleculeId);
     }
@@ -1227,6 +1231,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       const std::size_t slotIndex = system.serialReactionFractionalMoleculeIndex(reaction.id, componentId, n);
       applySerialFractionalScaling(system.spanOfMolecule(componentId, moleculeId), reaction.currentLambda,
                                    reaction.lambda.dUdlambdaGroupId);
+      // (the cell list is told here as well: a molecule that is in its slot already is not moved, and a list that
+      // was current kept the scalings of the whole molecule)
+      system.cellListAtomsMoved(system.spanOfMolecule(componentId, moleculeId));
       system.makeWholeMoleculeFractional(componentId, moleculeId, slotIndex);
       targetIds[componentId].push_back(slotIndex);
     }

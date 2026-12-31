@@ -222,6 +222,14 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
       std::ranges::equal(added, removed, [](const Atom& a, const Atom& b)
                          { return a.moleculeId == b.moleculeId && a.componentId == b.componentId &&
                                   a.type == b.type && a.charge == b.charge && a.position == b.position; });
+  // A lambda step is a fractional trial as well, also when it comes without a group or an original spectrum. The
+  // branch for it below ends with the difference of the direct polarization and never reaches the solve for the
+  // induced moments: with mutual polarization that difference was returned as the change of the energy of the
+  // self-consistent moments, which the running energies hold. (A trial that leaves every coupling as it is changes
+  // no source and no polarizability, and is not refused.)
+  if (ff.mutualPolarization() && sourceStrengthsOnly &&
+      !std::ranges::equal(added, removed, {}, &Atom::scalingCoulomb, &Atom::scalingCoulomb))
+    throw std::runtime_error("Mutual polarization does not support fractional or composite electrostatic trials");
   if (ff.useEwaldGuestPolarization)
   {
     const auto& reference = original ? *original : system.storedEik;
@@ -265,10 +273,15 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
         const double oldScale = removed[offset + i].scalingCoulomb;
         const double liveScale = inter ? atoms[first + i].scalingCoulomb : oldScale;
         const auto& field = inter ? scratch[first + i] : stored[first + i];
-        difference -= 0.5 * scaledPolarizability(ff, molecule[i], molecule[i].scalingCoulomb - liveScale) *
-                      field.length_squared();
+        // (a site without polarizability, or one whose coupling does not change, has no such energy, whatever its
+        // field is: as in 'polarizationEnergy')
+        const double polarizability = scaledPolarizability(ff, molecule[i], molecule[i].scalingCoulomb - liveScale);
+        if (polarizability != 0.0) difference -= 0.5 * polarizability * field.length_squared();
         if (liveScale != oldScale)
-          difference -= 0.5 * scaledPolarizability(ff, molecule[i], liveScale - oldScale) * stored[first + i].length_squared();
+        {
+          const double livePolarizability = scaledPolarizability(ff, molecule[i], liveScale - oldScale);
+          if (livePolarizability != 0.0) difference -= 0.5 * livePolarizability * stored[first + i].length_squared();
+        }
       }
     });
     staged = inter && !energyOnly;
@@ -671,7 +684,9 @@ double Interactions::computePolarizationDUdlambda(const System& system, std::siz
                           [&](std::size_t j, double3 field)
                           {
                             const auto& atom = moleculeAtoms[j];
-                            value -= scaledPolarizability(forceField, atom) * double3::dot(electricField[j], field);
+                            const double polarizability = scaledPolarizability(forceField, atom);
+                            if (polarizability == 0.0) return;  // (see 'polarizationEnergy')
+                            value -= polarizability * double3::dot(electricField[j], field);
                           });
     }
     start += count;
@@ -679,7 +694,9 @@ double Interactions::computePolarizationDUdlambda(const System& system, std::siz
   for (std::size_t i = 0; i < reciprocal.size(); ++i)
   {
     const auto& atom = moleculeAtoms[i];
-    value -= scaledPolarizability(forceField, atom) * double3::dot(electricField[i], reciprocal[i]);
+    const double polarizability = scaledPolarizability(forceField, atom);
+    if (polarizability == 0.0) continue;  // (see 'polarizationEnergy')
+    value -= polarizability * double3::dot(electricField[i], reciprocal[i]);
   }
   return value;
 }

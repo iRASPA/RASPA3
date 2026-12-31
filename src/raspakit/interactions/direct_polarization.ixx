@@ -61,8 +61,10 @@ inline void permanentExclusions(const ForceField& ff, std::span<const Component>
       for (std::size_t i = first; i < end; ++i)
       {
         const auto& probe = atoms[i];
-        const double3 mu = dynamics.empty()  ? double3{}
-                           : moments.empty() ? scaledPolarizability(ff, probe) * field[i]
+        // (a site without polarizability has no moment, whatever its field is: as in 'polarizationEnergy')
+        const double polarizability = scaledPolarizability(ff, probe);
+        const double3 mu = dynamics.empty() || (moments.empty() && polarizability == 0.0) ? double3{}
+                           : moments.empty() ? polarizability * field[i]
                                              : moments[i];
         for (std::size_t j = first; j < end; ++j)
         {

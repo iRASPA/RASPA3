@@ -218,6 +218,8 @@ class NativeClusterLedger
     Family lastFamily;
     Tables::iterator lastTable = terms_.end();
     Pending* lastBatch = nullptr;
+    // The families of this list that have not been compared with the native calculation.
+    std::set<Family> unverified;
     for (std::size_t k=0; k<list.size(); k+=order)
     {
       family.atoms = {};
@@ -244,6 +246,13 @@ class NativeClusterLedger
         lastTable = terms_.find(family);
         lastBatch = nullptr;
         hasLastFamily = true;
+        // Asked before the table is: a remembered energy is trusted only for a family that has been compared, and
+        // a family that has not asks for the comparison of this sum, also when the table has each of its clusters.
+        if (!verified_.contains(family))
+        {
+          newFamily = true;
+          unverified.insert(family);
+        }
       }
       if (retain && lastTable!=terms_.end())
       {
@@ -256,11 +265,7 @@ class NativeClusterLedger
         }
       }
       if (retain && lastTable==terms_.end()) newFamily=true;
-      if (!lastBatch)
-      {
-        lastBatch = &batches[family];
-        if (!verified_.contains(family)) newFamily=true;
-      }
+      if (!lastBatch) lastBatch = &batches[family];
       auto& batch = *lastBatch;
       for (std::size_t j=0; j<order; ++j)
         batch.xyz[j].insert(batch.xyz[j].end(),r[j].begin(),r[j].end());
@@ -271,13 +276,11 @@ class NativeClusterLedger
     {
       const auto& id=family.models;
       const auto count=batch.indices.size();
-      const std::size_t keyStride = 3 * (family.atoms[0] + family.atoms[1] + family.atoms[2]);
       Coordinates values(count);
       const auto& x=batch.xyz;
       const bool device=generated && raspa_pip::batch(id[0],id[1],id[2],count,x[0],x[1],x[2],values);
       if (device) gpuTerms+=count;
       if (generated && !device) ++fallbacks;
-      auto* targetTable = retain ? &terms_[family] : nullptr;
       for (std::size_t t=0;t<count;++t)
       {
         if (!device)
@@ -293,11 +296,6 @@ class NativeClusterLedger
         if (!std::isfinite(values[t])) return fallback();
         ++evaluated;
         energies[batch.indices[t]]=values[t];
-        if (targetTable)
-        {
-          storage_+=keyStride;
-          targetTable->emplace(batch.keys.data() + t * keyStride, keyStride, values[t]);
-        }
       }
     }
     long double sum=0, magnitude=0;
@@ -327,8 +325,24 @@ class NativeClusterLedger
         return reference;
       }
       checked_ = true;
-      for (const auto& entry : batches) verified_.insert(entry.first);
+      verified_.insert(unverified.begin(), unverified.end());
     }
+    // The new energies are remembered only here, after every one of them was found finite, their sum well
+    // conditioned and, with a family that had not been compared, equal to the native sum. No return above leaves an
+    // energy of this list in the tables: one that was written as it was computed stayed behind when a later cluster
+    // sent the sum to the native calculation, and was found, unchecked, by the next list that held its cluster.
+    if (retain)
+      for (const auto& [evaluatedFamily, batch] : batches)
+      {
+        const auto& atoms = evaluatedFamily.atoms;
+        const std::size_t keyStride = 3 * (atoms[0] + atoms[1] + atoms[2]);
+        auto& table = terms_[evaluatedFamily];
+        for (std::size_t t = 0; t < batch.indices.size(); ++t)
+        {
+          storage_ += keyStride;
+          table.emplace(batch.keys.data() + t * keyStride, keyStride, energies[batch.indices[t]]);
+        }
+      }
     return value;
   }
 };

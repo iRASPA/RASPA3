@@ -363,3 +363,199 @@ TEST(BandPath, CellsOutsideTheTableChoiceAreStandardizedFirst)
         << c.name;
   }
 }
+
+namespace
+{
+// a value from its bits, read back through a volatile copy: this file is compiled with finite mathematics only,
+// under which a NaN or an infinity that the compiler sees as a constant is whatever the optimiser makes of it
+double fromBits(std::uint64_t bits)
+{
+  volatile std::uint64_t stored = bits;
+  const std::uint64_t copy = stored;
+  return std::bit_cast<double>(copy);
+}
+
+bool isFiniteNumber(double value)
+{
+  volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
+  const std::uint64_t copy = stored;
+  return ((copy >> 52) & 0x7FFu) != 0x7FFu;
+}
+
+bool isFiniteCell(const double3x3& matrix)
+{
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    if (!isFiniteNumber(matrix[i].x) || !isFiniteNumber(matrix[i].y) || !isFiniteNumber(matrix[i].z)) return false;
+  }
+  return true;
+}
+
+// the largest distance of an entry of a matrix from a whole number
+double distanceFromIntegers(const double3x3& matrix)
+{
+  double worst = 0.0;
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    for (const double entry : {matrix[i].x, matrix[i].y, matrix[i].z})
+    {
+      worst = std::max(worst, std::abs(entry - std::rint(entry)));
+    }
+  }
+  return worst;
+}
+}  // namespace
+
+// A cell with an entry that is not a finite number has no path, whatever the lattice: the guard on the volume let
+// it through (its comparisons are not reliable for such values under fast floating-point arithmetic), and the path
+// came back with cells and points that are not numbers.
+TEST(BandPath, a_cell_that_is_not_finite_has_no_path)
+{
+  const double notANumber = fromBits(0x7FF8000000000000ull);
+  const double infinity = fromBits(0x7FF0000000000000ull);
+  for (const std::size_t number : {2uz, 14uz, 15uz, 47uz, 69uz, 139uz, 166uz, 194uz, 221uz, 225uz})
+  {
+    for (const double value : {notANumber, infinity, -infinity})
+    {
+      for (std::size_t column = 0; column < 3; ++column)
+      {
+        for (std::size_t row = 0; row < 3; ++row)
+        {
+          double3x3 unitCell = cell(4.0, 5.0, 6.0, 90.0, 90.0, 90.0);
+          double3 vector = unitCell[column];
+          (row == 0 ? vector.x : row == 1 ? vector.y : vector.z) = value;
+          unitCell[column] = vector;
+          const auto path = SKBrillouinZonePath(unitCell, number, true);
+          EXPECT_FALSE(path.has_value())
+              << "space group " << number << ", entry (" << row << ", " << column << ") = " << value;
+        }
+      }
+    }
+  }
+}
+
+// A cell of finite entries whose reciprocal lattice is beyond the range of the numbers has no path either: what
+// comes back is a path of finite numbers or nothing.
+TEST(BandPath, a_path_is_made_of_finite_numbers_or_is_not_given)
+{
+  for (const double3x3& unitCell :
+       {double3x3(double3(1.0e160, 0.0, 0.0), double3(0.0, 1.0e160, 0.0), double3(0.0, 0.0, 1.0e-100)),
+        double3x3(double3(1.0e120, 0.0, 0.0), double3(0.0, 1.0e120, 0.0), double3(0.0, 0.0, 1.0e120)),
+        double3x3(double3(1.0e-120, 0.0, 0.0), double3(0.0, 1.0e-120, 0.0), double3(0.0, 0.0, 1.0e-120)),
+        double3x3(double3(1.0e100, 0.0, 0.0), double3(0.0, 1.0e100, 0.0), double3(0.0, 0.0, 1.0e100)),
+        double3x3(double3(4.0, 0.0, 0.0), double3(0.0, 5.0, 0.0), double3(0.0, 0.0, 6.0))})
+  {
+    for (const std::size_t number : {2uz, 14uz, 47uz, 69uz, 71uz})
+    {
+      const auto path = SKBrillouinZonePath(unitCell, number, true);
+      if (!path.has_value()) continue;
+      EXPECT_TRUE(isFiniteCell(path->conventionalCell)) << number << " " << unitCell.ax;
+      EXPECT_TRUE(isFiniteCell(path->primitiveCell)) << number << " " << unitCell.ax;
+      EXPECT_TRUE(isFiniteCell(path->primitiveReciprocalCell)) << number << " " << unitCell.ax;
+      EXPECT_TRUE(isFiniteCell(path->conventionalToAnalyzedTransformation)) << number << " " << unitCell.ax;
+      for (const SKKVector& kv : path->kPoints)
+      {
+        EXPECT_TRUE(isFiniteNumber(kv.coordinates.x) && isFiniteNumber(kv.coordinates.y) &&
+                    isFiniteNumber(kv.coordinates.z))
+            << number << " " << unitCell.ax << " " << kv.label;
+      }
+    }
+  }
+  // (the last cell is an ordinary one, and has its path)
+  EXPECT_TRUE(SKBrillouinZonePath(cell(4.0, 5.0, 6.0, 90.0, 90.0, 90.0), 47, true).has_value());
+}
+
+// The path of a structure whose cell or atoms are not finite numbers is not searched for.
+TEST(BandPath, a_structure_that_is_not_finite_has_no_path)
+{
+  const double notANumber = fromBits(0x7FF8000000000000ull);
+  const double infinity = fromBits(0x7FF0000000000000ull);
+  const double3x3 unitCell = cell(4.0, 7.0, 9.0, 90.0, 118.0, 90.0);
+  const auto atoms = atomsOf(81);
+  ASSERT_TRUE(SKBrillouinZonePath(unitCell, atoms, false, 1.0e-4).has_value());
+
+  for (const double value : {notANumber, infinity})
+  {
+    double3x3 brokenCell = unitCell;
+    double3 vector = brokenCell[1];
+    vector.y = value;
+    brokenCell[1] = vector;
+    EXPECT_FALSE(SKBrillouinZonePath(brokenCell, atoms, false, 1.0e-4).has_value()) << value;
+
+    auto brokenAtoms = atoms;
+    std::get<0>(brokenAtoms[1]).z = value;
+    EXPECT_FALSE(SKBrillouinZonePath(unitCell, brokenAtoms, false, 1.0e-4).has_value()) << value;
+
+    EXPECT_FALSE(SKBrillouinZonePath(unitCell, atoms, false, value).has_value()) << value;
+  }
+}
+
+// A triclinic cell that is sheared by thousands of its own vectors is a cell of the same lattice and has the path
+// of that lattice. The reduction of its reciprocal cell gave up, the cell was then used unreduced, and its labelled
+// points lay thousands of reciprocal lattice vectors outside the first Brillouin zone.
+TEST(BandPath, a_strongly_sheared_triclinic_cell_has_the_path_of_its_lattice)
+{
+  // (a cell of binary fractions, so that the whole multiples below are exact and the sheared cell is a cell of the
+  // same lattice to the last bit: with rounded entries the multiples magnify the rounding into another lattice)
+  const double3x3 base(double3(4.0, 0.0, 0.0), double3(-0.75, 5.0, 0.0), double3(0.5, 0.625, 6.0));
+  const auto reference = SKBrillouinZonePath(base, 2, true);
+  ASSERT_TRUE(reference.has_value());
+
+  for (const double shear : {7.0, 300.0, 5000.0, 9000.0, 20000.0, 1.0e5})
+  {
+    // b' = b + n a and c' = c - 1.5 n a + 0.85 n b: the same lattice, the same handedness
+    const double3x3 sheared(base[0], base[1] + shear * base[0],
+                            base[2] - std::rint(1.5 * shear) * base[0] + std::rint(0.85 * shear) * base[1]);
+    const auto path = SKBrillouinZonePath(sheared, 2, true);
+    ASSERT_TRUE(path.has_value()) << shear;
+    expectConsistentPath(*path);
+
+    // the lattice has one reduced cell, so the path is that of the cell that is not sheared
+    EXPECT_EQ(path->extendedBravaisLattice, reference->extendedBravaisLattice) << shear;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      EXPECT_LT((path->conventionalCell[i] - reference->conventionalCell[i]).length(),
+                1.0e-9 * reference->conventionalCell[i].length())
+          << shear << ", cell vector " << i;
+    }
+    std::string which;
+    EXPECT_LT(worstOutside(*path, &which), 1.0e-9) << shear << " " << which;
+
+    // and it is reported in terms of the cell that was given
+    const double3x3 rebuilt = path->conventionalCell * path->conventionalToAnalyzedTransformation;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      EXPECT_LT((rebuilt[i] - sheared[i]).length(), 1.0e-9 * sheared[i].length()) << shear << ", cell vector " << i;
+    }
+    EXPECT_LT(distanceFromIntegers(path->conventionalToAnalyzedTransformation), 1.0e-6) << shear;
+  }
+}
+
+// The same for a cell of a cubic lattice in the triclinic group: a = (1, 0, 0), b = (20000, 1, 0), c = (0, 0, 1)
+// has volume 1, and the points of its path lie in the first Brillouin zone of the cubic lattice.
+TEST(BandPath, a_sheared_cell_of_unit_volume_has_its_points_in_the_first_brillouin_zone)
+{
+  const double3x3 sheared(double3(1.0, 0.0, 0.0), double3(20000.0, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+  for (const std::size_t number : {1uz, 2uz})
+  {
+    const auto path = SKBrillouinZonePath(sheared, number, true);
+    ASSERT_TRUE(path.has_value()) << number;
+    expectConsistentPath(*path);
+    std::string which;
+    EXPECT_LT(worstOutside(*path, &which), 1.0e-9) << number << " " << which;
+    // the labelled points of a cubic lattice are half a reciprocal lattice vector long at most times sqrt(3)
+    for (const SKKVector& kv : path->kPoints)
+    {
+      EXPECT_LE((path->primitiveReciprocalCell * kv.coordinates).length(),
+                std::numbers::pi * std::sqrt(3.0) * (1.0 + 1.0e-9))
+          << number << " " << kv.label;
+    }
+    const double3x3 rebuilt = path->conventionalCell * path->conventionalToAnalyzedTransformation;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      EXPECT_LT((rebuilt[i] - sheared[i]).length(), 1.0e-9 * sheared[i].length()) << number << ", cell vector " << i;
+    }
+    EXPECT_LT(distanceFromIntegers(path->conventionalToAnalyzedTransformation), 1.0e-9) << number;
+    EXPECT_NEAR(std::abs(path->conventionalCell.determinant()), 1.0, 1.0e-9) << number;
+  }
+}

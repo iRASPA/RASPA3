@@ -5,6 +5,7 @@ import std;
 import int3;
 import double3;
 import double3x3;
+import finite_value;
 
 import skscatteringfactors;
 import skpowderdiffraction;
@@ -518,4 +519,172 @@ TEST(powder_diffraction, a_line_outside_the_range_is_not_drawn_onto_its_edge)
   ASSERT_FALSE(clipped.peaks.empty());
   EXPECT_GT(clipped.peaks.front().twoTheta, settings.twoThetaMin);
   EXPECT_DOUBLE_EQ(clipped.intensity.front(), 0.0);
+}
+
+namespace
+{
+// a value from its bits, read back through a volatile copy: this file is compiled with finite mathematics only,
+// under which a NaN or an infinity that the compiler sees as a constant is whatever the optimiser makes of it
+double fromBits(std::uint64_t bits)
+{
+  volatile std::uint64_t stored = bits;
+  const std::uint64_t copy = stored;
+  return std::bit_cast<double>(copy);
+}
+}  // namespace
+
+// An atom whose position, occupancy or temperature factor is not a finite number is refused. An infinite temperature
+// factor took the atom out of the crystal (exp(-B s^2) = 0) and the pattern of the others came back; a position that
+// is not a number was noticed only when a reflection fell in the range.
+TEST(powder_diffraction, an_atom_that_is_not_finite_is_refused)
+{
+  const double notANumber = fromBits(0x7FF8000000000000ull);
+  const double infinity = fromBits(0x7FF0000000000000ull);
+  const Settings settings = copperTo90();
+  // a range below the first reflection of the cell: no reflection is worked out
+  Settings noReflection = copperTo90();
+  noReflection.twoThetaMin = 3.0;
+  noReflection.twoThetaMax = 10.0;
+
+  for (const double value : {notANumber, infinity, -infinity})
+  {
+    for (int field = 0; field < 5; ++field)
+    {
+      std::vector<Atom> atoms{Atom{double3(0.0, 0.0, 0.0), 29}, Atom{double3(0.5, 0.5, 0.5), 17, 1.0, 0.5}};
+      if (field == 0) atoms[1].fractionalPosition.x = value;
+      if (field == 1) atoms[1].fractionalPosition.y = value;
+      if (field == 2) atoms[1].fractionalPosition.z = value;
+      if (field == 3) atoms[1].occupancy = value;
+      if (field == 4) atoms[1].isotropicB = value;
+      EXPECT_THROW(SKPowderDiffraction::compute(cubic(4.0), atoms, settings), std::invalid_argument)
+          << "field " << field << " = " << value;
+      EXPECT_THROW(SKPowderDiffraction::compute(cubic(4.0), atoms, noReflection), std::invalid_argument)
+          << "field " << field << " = " << value << ", no reflection in range";
+    }
+  }
+}
+
+// Peaks of finite intensity whose pattern overflows: a line is drawn with its intensity over the step, a profile with
+// its intensity over its width. The scaling to 100 then made the infinite points not a number and all others zero,
+// and that came back as the pattern.
+TEST(powder_diffraction, a_pattern_that_overflows_is_refused)
+{
+  // a cubic cell whose 100 reflection falls on 22 degrees, a point of the grid, and nothing else near the range
+  const double wavelength = 1.5418;
+  const double a = wavelength / (2.0 * std::sin(11.0 * degrees));
+  const std::vector<Atom> atoms{Atom{double3(0.0, 0.0, 0.0), 29}};
+  Settings settings = Settings::forWavelength(Radiation::XRay, wavelength);
+  settings.twoThetaMin = 20.0;
+  settings.twoThetaMax = 24.0;
+  settings.twoThetaStep = 0.001;
+
+  // the peak before any scaling, for a line of weight one
+  const SKPowderDiffraction reference = SKPowderDiffraction::compute(cubic(a), atoms, settings);
+  ASSERT_EQ(reference.peaks.size(), 1uz);
+  const double strongest = reference.peaks[0].lorentzPolarization * reference.peaks[0].structureFactorSquared *
+                           static_cast<double>(reference.peaks[0].multiplicity);
+  ASSERT_GT(strongest, 0.0);
+
+  // a weight that leaves the peak finite, at 1e306: as a line over a step of 0.001, or as a profile of width 0.001
+  // (a height of 788 per degree at its centre), it is past the largest number
+  settings.lines = {SKPowderDiffraction::Line{wavelength, 1.0e306 / strongest}};
+  for (const double width : {0.0, 1.0e-3})
+  {
+    settings.u = 0.0;
+    settings.v = 0.0;
+    settings.w = width * width;
+    EXPECT_THROW(SKPowderDiffraction::compute(cubic(a), atoms, settings), std::invalid_argument) << "width " << width;
+  }
+
+  // the same crystal a factor of 1e10 below that is a pattern like any other
+  settings.lines = {SKPowderDiffraction::Line{wavelength, 1.0e296 / strongest}};
+  const SKPowderDiffraction pattern = SKPowderDiffraction::compute(cubic(a), atoms, settings);
+  ASSERT_EQ(pattern.peaks.size(), 1uz);
+  EXPECT_NEAR(pattern.peaks[0].intensity, 100.0, 1e-9);
+  EXPECT_NEAR(std::ranges::max(pattern.intensity), 100.0, 1e-9);
+  EXPECT_NEAR(pattern.intensity[2000], 100.0, 1e-9);
+}
+
+// A peak of no width is drawn into the point of the grid nearest to it, also when that is the last point and the
+// peak lies beyond it: from 3 to 50 degrees in steps of 0.3 the last point is 49.8, and a line at 49.98, in the
+// range and in the table of peaks, rounded to a point past the end and was left out of the pattern.
+TEST(powder_diffraction, a_line_between_the_last_point_and_the_end_of_the_range_is_drawn)
+{
+  const double wavelength = 1.5418;
+  const double a = wavelength / (2.0 * std::sin(0.5 * 49.98 * degrees));
+  const std::vector<Atom> atoms{Atom{double3(0.0, 0.0, 0.0), 29}};
+
+  Settings settings = Settings::forWavelength(Radiation::XRay, wavelength);
+  settings.twoThetaMin = 3.0;
+  settings.twoThetaMax = 50.0;
+  settings.twoThetaStep = 0.3;
+  settings.u = 0.0;
+  settings.v = 0.0;
+  settings.w = 0.0;
+  const SKPowderDiffraction pattern = SKPowderDiffraction::compute(cubic(a), atoms, settings);
+
+  ASSERT_EQ(pattern.peaks.size(), 1uz);
+  EXPECT_NEAR(pattern.peaks[0].twoTheta, 49.98, 1e-9);
+  ASSERT_EQ(pattern.intensity.size(), 157uz);
+  EXPECT_NEAR(pattern.twoTheta.back(), 49.8, 1e-9);
+  EXPECT_NEAR(pattern.intensity.back(), 100.0, 1e-9);
+  EXPECT_NEAR(std::accumulate(pattern.intensity.begin(), pattern.intensity.end(), 0.0), 100.0, 1e-9);
+
+  // and at the start: a line that the table takes, a hair below the range, on a grid finer than that hair
+  const double first = 22.0 - 0.9e-9;
+  const double b = wavelength / (2.0 * std::sin(0.5 * first * degrees));
+  settings.twoThetaMin = 22.0;
+  settings.twoThetaMax = 22.0 + 1.0e-7;
+  settings.twoThetaStep = 1.0e-9;
+  const SKPowderDiffraction fine = SKPowderDiffraction::compute(cubic(b), atoms, settings);
+  ASSERT_EQ(fine.peaks.size(), 1uz);
+  EXPECT_LT(fine.peaks[0].twoTheta, 22.0 - 0.5e-9);
+  EXPECT_NEAR(fine.intensity.front(), 100.0, 1e-9);
+}
+
+// The table and the pattern are scaled to their strongest value, whatever that is. The factor 100 / strongest is beyond
+// the range of a double for a strongest value below 6e-307: the strongest peak came out as an infinity, and the points
+// of the pattern without intensity as not numbers.
+TEST(powder_diffraction, a_pattern_of_the_smallest_intensities_is_the_pattern)
+{
+  const double wavelength = 1.5418;
+  const std::vector<Atom> atoms{Atom{double3(0.0, 0.0, 0.0), 29}};
+  Settings settings = Settings::forWavelength(Radiation::XRay, wavelength);
+  settings.twoThetaMin = 20.0;
+  settings.twoThetaMax = 60.0;
+  settings.twoThetaStep = 0.05;
+  settings.lines = {SKPowderDiffraction::Line{wavelength, 1.0}};
+
+  for (const double width : {0.0, 0.2})
+  {
+    settings.u = 0.0;
+    settings.v = 0.0;
+    settings.w = width * width;
+    settings.lines[0].weight = 1.0;
+    const SKPowderDiffraction reference = SKPowderDiffraction::compute(cubic(4.0), atoms, settings);
+    ASSERT_GT(reference.peaks.size(), 2uz);
+    const double strongest = std::ranges::max(reference.peaks, {}, &SKPowderDiffraction::Peak::intensity).intensity;
+    ASSERT_NEAR(strongest, 100.0, 1.0e-9);
+
+    // the strongest peak before it is scaled: 100 of the table in units of the intensity of a peak
+    const SKPowderDiffraction::Peak& first = reference.peaks[0];
+    const double unscaled = first.lorentzPolarization * first.structureFactorSquared *
+                            static_cast<double>(first.multiplicity) * 100.0 / first.intensity;
+    settings.lines[0].weight = 1.0e-307 / unscaled;
+    ASSERT_GT(settings.lines[0].weight, 0.0);
+    const SKPowderDiffraction small = SKPowderDiffraction::compute(cubic(4.0), atoms, settings);
+
+    ASSERT_EQ(small.peaks.size(), reference.peaks.size()) << "width " << width;
+    for (std::size_t i = 0; i < small.peaks.size(); ++i)
+    {
+      ASSERT_TRUE(isFiniteValue(small.peaks[i].intensity)) << "width " << width << " peak " << i;
+      EXPECT_NEAR(small.peaks[i].intensity, reference.peaks[i].intensity, 1.0e-6) << "width " << width << " peak " << i;
+    }
+    ASSERT_EQ(small.intensity.size(), reference.intensity.size());
+    for (std::size_t i = 0; i < small.intensity.size(); ++i)
+    {
+      ASSERT_TRUE(isFiniteValue(small.intensity[i])) << "width " << width << " point " << i;
+      ASSERT_NEAR(small.intensity[i], reference.intensity[i], 1.0e-6) << "width " << width << " point " << i;
+    }
+  }
 }

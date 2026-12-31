@@ -471,13 +471,22 @@ export struct PolymerLinkTable
   static constexpr std::size_t noRadical = std::numeric_limits<std::size_t>::max();
   bool derivedValid{false};
 
+  /// Equality of all that is archived, which is what a restart continues from: the group layout, the steps the ramps
+  /// refer to, the predecessors along the chains and the counts as well as the bonds and the states of the groups.
+  /// (The derived caches, the layout of the atoms and the types of the groups follow from these and the components,
+  /// and are not compared.)
   bool operator==(PolymerLinkTable const &other) const
   {
     return templates == other.templates && scheme == other.scheme && bonds == other.bonds &&
            brokenBonds == other.brokenBonds && retypings == other.retypings && centres == other.centres &&
-           groupState == other.groupState &&
-           groupChirality == other.groupChirality && groupRadical == other.groupRadical &&
-           radicals == other.radicals;
+           activated == other.activated && groupsPerMolecule == other.groupsPerMolecule &&
+           groupOffset == other.groupOffset && moleculesPerComponent == other.moleculesPerComponent &&
+           groupState == other.groupState && groupStep == other.groupStep &&
+           groupChirality == other.groupChirality && previousGroup == other.previousGroup &&
+           reactionCounts == other.reactionCounts && groupRadical == other.groupRadical &&
+           groupLastRadical == other.groupLastRadical && radicals == other.radicals &&
+           relaxationSteps == other.relaxationSteps && currentStep == other.currentStep &&
+           chiralForceConstant == other.chiralForceConstant && chiralReferenceVolume == other.chiralReferenceVolume;
   }
 
   /// True when the overlay has nothing to evaluate (no bond formed or broken and no group reacted).
@@ -597,6 +606,13 @@ export struct PolymerLinkTable
   /// adjacency ('neighboursOf'), which apply() keeps up to date and rebuild() restores after a restart.
   bool canFormBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
                     const std::vector<Component> &components) const;
+
+  /// Whether every bond 'rule' breaks in 'groups' is still there: a bond of a molecule is broken once, and apply()
+  /// throws for one that an earlier reaction broke. A rule that leaves a group in its reactant state, or a scheme
+  /// that returns it there, finds the group in that state after the bond is gone. Reads 'brokenPairs', which apply()
+  /// keeps up to date and rebuild() restores after a restart, and the log of the broken bonds itself until then.
+  bool canBreakBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                     const std::vector<Component> &components) const;
 
   /**
    * \brief The angular strain a bond between the atoms 'a' and 'b' would carry in the current geometry.

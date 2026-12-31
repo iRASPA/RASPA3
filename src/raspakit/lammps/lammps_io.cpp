@@ -107,6 +107,22 @@ std::string coulombStyle(const Topology &topology, std::vector<std::string> &not
   }
 }
 
+/// Whether 'pair_modify' is written with 'tail yes'. RASPA shifts a pair potential to zero at the cut-off and adds
+/// its tail correction independently of one another, and a force field can have both; LAMMPS takes one of the two
+/// and stops before the first step on a script with both ("Cannot have both pair_modify shift and tail set to
+/// yes"), which is what was written. The shift is kept: it is in the energy of every pair, the listed 1-4 pairs
+/// included, which the 'run 0' of the script is there to compare with RASPA, where the tail correction is one term
+/// of the energy and of the pressure that RASPA reports by itself. What is left out is a note of the script.
+bool tailCorrectionsWritten(const Topology &topology, std::vector<std::string> &notes)
+{
+  if (!topology.anyTail) return false;
+  if (!topology.anyShift) return true;
+  notes.push_back("RASPA shifts the pair potentials and adds tail corrections; LAMMPS does not take 'pair_modify "
+                  "tail yes' with 'shift yes': 'shift yes' is written, and the tail corrections of RASPA to the "
+                  "energy and the pressure are left out");
+  return false;
+}
+
 /// lj/cut + coul/X and buck + coul/X have fused LAMMPS styles; anything else is hybrid/overlay.
 std::optional<std::string> fusedPairStyle(std::string_view vdw, const Topology &topology)
 {
@@ -438,8 +454,9 @@ std::string writeInputScript(const Topology &topology)
     const char *mix = topology.mixingRule == ForceField::MixingRule::Lorentz_Berthelot ? "arithmetic"
                       : topology.mixingRule == ForceField::MixingRule::SixthPower     ? "sixthpower"
                                                                                        : "geometric";
-    std::print(out, "pair_modify mix {}{}{}\n", mix, topology.anyTail ? " tail yes" : "",
-               topology.anyShift ? " shift yes" : "");
+    // ('tail yes' and 'shift yes' are never written together: 'tailCorrectionsWritten')
+    const bool tail = tailCorrectionsWritten(topology, notes);
+    std::print(out, "pair_modify mix {}{}{}\n", mix, tail ? " tail yes" : "", topology.anyShift ? " shift yes" : "");
     // The line above is for every sub-style, the list included. An intramolecular pair of RASPA is shifted as a
     // pair between molecules is, so the list is left with that setting where its pairs are shifted in RASPA; the
     // shift was switched off for it whenever the force field shifts, which left every listed pair without the
@@ -586,6 +603,8 @@ ExportFiles exportSystem(std::span<const Component> components, std::span<const 
   files.warnings = topology.warnings;
   // (the note of the input script on a charge method without a pair style is a warning of the export as well)
   if (topology.useCharge) coulombStyle(topology, files.warnings);
+  // (and so is its note on the tail corrections that are not written next to a shift)
+  tailCorrectionsWritten(topology, files.warnings);
   return files;
 }
 }  // namespace LAMMPS

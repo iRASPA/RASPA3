@@ -176,6 +176,22 @@ struct BulkModel
     double deta = sites * packingFactor;
     return T / rho + sites * T * deta * (8.0 - 2.0 * e) / (o * o * o * o) + a;
   }
+  // d² mu / d rho², which the attraction has no part in.
+  double muSecondDerivative(double rho) const
+  {
+    double e = packing(rho);
+    double o = 1.0 - e;
+    double deta = sites * packingFactor;
+    return -T / (rho * rho) + sites * T * deta * deta * (30.0 - 6.0 * e) / (o * o * o * o * o);
+  }
+  // The hard-sphere part of the chemical potential: nought at no density, and rising with it up to the pole at a
+  // packing fraction of one.
+  double hardSphereMuOf(double rho) const
+  {
+    double e = packing(rho);
+    double o = 1.0 - e;
+    return sites * T * e * (8.0 - 9.0 * e + 3.0 * e * e) / (o * o * o);
+  }
 };
 
 // The WCA split of the Lennard-Jones pair: constant -epsilon inside the minimum, the bare tail outside,
@@ -288,38 +304,53 @@ BulkModel bulkModelOf(const NLDFTOptions &options)
   return model;
 }
 
-// The two spinodals of the subcritical loop, by scanning mu'(rho) for sign changes and bisecting each.
+// The two spinodals of the subcritical loop, the densities at which mu'(rho) is nought.
+//
+// Between no density and the pole of the hard spheres at a packing fraction of one, mu' = T / rho + (hard spheres) + a
+// is convex: mu'' is the sum of -T / rho², which rises, and of the hard-sphere term, which rises too, so it is nought
+// at one density, where mu' is least. That density depends on the hard spheres alone (it is the critical one). The
+// fluid has a loop when mu' is negative there, and then one spinodal on either side of it and no other, so each is
+// bisected for between bounds that the same two terms give, with nothing scanned for.
+//
+// A scan of mu' up to a packing fraction of 0.60 found only the first of the two where the second lies above that (a
+// cold fluid: a Lennard-Jones well of about nine kT and deeper), and the fluid was then said to have no coexistence
+// at all.
 bool findSpinodals(const BulkModel &model, double &lowSpinodal, double &highSpinodal)
 {
-  const double rhoMax = 0.60 / (model.sites * model.packingFactor);
-  const std::size_t points = 20000;
-  double previousRho = rhoMax * 1.0e-8;
-  double previousSign = model.muDerivative(previousRho);
-  std::vector<double> crossings;
-  for (std::size_t i = 1; i <= points; ++i)
+  // (without a temperature, an attraction or a hard core mu' does not turn twice)
+  const double packingPerDensity = model.sites * model.packingFactor;
+  if (!(model.T > 0.0) || !(model.a < 0.0) || !(packingPerDensity > 0.0)) return false;
+
+  auto bisect = [](double lo, double hi, auto &&below)
   {
-    double rho = rhoMax * static_cast<double>(i) / static_cast<double>(points);
-    double sign = model.muDerivative(rho);
-    if ((previousSign > 0.0) != (sign > 0.0))
+    for (int iteration = 0; iteration < 100; ++iteration)
     {
-      double lo = previousRho;
-      double hi = rho;
-      for (int iteration = 0; iteration < 80; ++iteration)
-      {
-        double mid = 0.5 * (lo + hi);
-        if ((model.muDerivative(mid) > 0.0) == (previousSign > 0.0))
-          lo = mid;
-        else
-          hi = mid;
-      }
-      crossings.push_back(0.5 * (lo + hi));
+      double mid = 0.5 * (lo + hi);
+      if (below(mid))
+        lo = mid;
+      else
+        hi = mid;
     }
-    previousRho = rho;
-    previousSign = sign;
-  }
-  if (crossings.size() < 2) return false;
-  lowSpinodal = crossings.front();
-  highSpinodal = crossings.back();
+    return 0.5 * (lo + hi);
+  };
+
+  const double rhoTurn =
+      bisect(0.0, 1.0 / packingPerDensity, [&](double rho) { return model.muSecondDerivative(rho) < 0.0; });
+  const double slopeAtTurn = model.muDerivative(rhoTurn);
+  if (!(slopeAtTurn < 0.0)) return false;
+
+  // The gas spinodal. Below the turn the hard-sphere term of mu' is between nought and what it is at the turn, so
+  // T / rho = -a - (that term) is between -a less that and -a. The bracket narrows as the fluid gets colder, and a
+  // spinodal at a density of 1e-20 is found to as many digits as one at 1e-3.
+  lowSpinodal = bisect(model.T / -model.a, model.T / (model.T / rhoTurn - slopeAtTurn),
+                       [&](double rho) { return model.muDerivative(rho) > 0.0; });
+
+  // The liquid spinodal. There the hard-sphere term of mu' is below -a, and it is at least
+  // 6 sites T (packing per density) / (1 - packing)^4, so the packing is short of one by more than the fourth root of
+  // 6 sites T (packing per density) / -a: an upper end that mu' is positive at and that is short of the pole.
+  const double shortOfThePole = std::sqrt(std::sqrt(6.0 * model.sites * model.T * packingPerDensity / -model.a));
+  highSpinodal = bisect(rhoTurn, (1.0 - shortOfThePole) / packingPerDensity,
+                        [&](double rho) { return model.muDerivative(rho) < 0.0; });
   return true;
 }
 
@@ -338,6 +369,28 @@ double densityAtMu(const BulkModel &model, double mu, double rhoLow, double rhoH
       hi = mid;
   }
   return 0.5 * (lo + hi);
+}
+
+// The density of the gas at the chemical potential mu, which is at most that of the gas spinodal.
+//
+// Up to the spinodal the hard-sphere part of mu is between nought and what it is there, and the attraction a rho
+// between a times the spinodal and nought, so T ln rho is within those two of mu: the density lies between two fixed
+// multiples of the ideal gas's exp(mu / T), however dilute it is, and is bisected for between them.
+//
+// The bisection ran from 1e-18 molecules / Å³ before, and gave that density back for every gas more dilute than it:
+// every fluid whose coexistence lies below ln(1e-18) = -41.4 kT, which is a liquid packed above 0.67 (the nitrogen
+// of the functional below 19.3 K). The saturation pressure is the pressure of that gas and came out too high by the
+// same factor, 2e9 for a Lennard-Jones well of 7 kT.
+double gasDensityAtMu(const BulkModel &model, double mu, double lowSpinodal)
+{
+  const double attractionAtSpinodal = model.a * lowSpinodal;
+  const double hi =
+      std::min(lowSpinodal, std::exp((mu - std::min(0.0, attractionAtSpinodal)) / model.T));
+  const double lo = std::min(
+      hi, std::exp((mu - model.hardSphereMuOf(lowSpinodal) - std::max(0.0, attractionAtSpinodal)) / model.T));
+  // (below the smallest number there is: a density that has no logarithm to bisect on)
+  if (!(lo > 0.0)) return 0.0;
+  return densityAtMu(model, mu, lo, hi);
 }
 
 double gasDensityAtPressure(const BulkModel &model, double pressure, double rhoHigh)
@@ -414,17 +467,20 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
     return bulk;
   }
 
-  // The liquid branch is sought up to a packing fraction of 0.90. Up to 0.60, as the spinodals are, a liquid
-  // denser than that (a cold fluid: an attraction of about 1.8 kT and more) was held at 0.60, where its pressure
-  // is below the gas's at every chemical potential, and the bisection ran to the top of the loop: the gas
-  // spinodal was returned for the saturation pressure, tens of times too high.
-  const double rhoMax = 0.90 / (model.sites * model.packingFactor);
+  // The liquid branch runs from its spinodal to the pole of the hard spheres at a packing fraction of one, where the
+  // chemical potential rises without bound: it has a density at every chemical potential of the loop, which the
+  // bisection finds (it reads the chemical potential between the ends of its bracket, never at them). Sought up to
+  // a packing fraction that was written in (0.60, as the spinodals were, then 0.90), a liquid denser than that (a
+  // cold fluid: an attraction of about 1.8 kT and more for 0.60) was held there, where its pressure is below the
+  // gas's at every chemical potential, and the bisection ran to the top of the loop: the gas spinodal was returned
+  // for the saturation pressure, tens of times too high.
+  const double rhoMax = 1.0 / (model.sites * model.packingFactor);
   double muLow = model.muOf(highSpinodal);   // the loop's minimum
   double muHigh = model.muOf(lowSpinodal);   // the loop's maximum
   for (int iteration = 0; iteration < 100; ++iteration)
   {
     double mu = 0.5 * (muLow + muHigh);
-    double rhoGas = densityAtMu(model, mu, 1.0e-18, lowSpinodal);
+    double rhoGas = gasDensityAtMu(model, mu, lowSpinodal);
     double rhoLiquid = densityAtMu(model, mu, highSpinodal, rhoMax);
     if (model.pressureOf(rhoLiquid) > model.pressureOf(rhoGas))
       muHigh = mu;
@@ -432,7 +488,7 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
       muLow = mu;
   }
   double mu = 0.5 * (muLow + muHigh);
-  bulk.gasDensity = densityAtMu(model, mu, 1.0e-18, lowSpinodal);
+  bulk.gasDensity = gasDensityAtMu(model, mu, lowSpinodal);
   bulk.liquidDensity = densityAtMu(model, mu, highSpinodal, rhoMax);
   bulk.saturationPressure = model.pressureOf(bulk.gasDensity) * pressureKA3ToPascal;
 
@@ -448,6 +504,14 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
     bulk.experimentalSaturation = true;
     bulk.saturationPressure = nitrogenSaturationPressure;
     bulk.gasDensity = gasDensityAtPressure(model, bulk.saturationPressure / pressureKA3ToPascal, lowSpinodal);
+  }
+  // A gas at coexistence that is more dilute than a number can say (a chemical potential below some -700 kT) leaves
+  // no pressure to measure the others against: said here, where a saturation pressure of nought would otherwise go
+  // on as an isotherm of no points.
+  if (!(bulk.saturationPressure > 0.0))
+  {
+    throw std::domain_error("NLDFT: the saturation pressure of the model fluid is too low to be a number at this "
+                            "temperature");
   }
   return bulk;
 }

@@ -105,9 +105,12 @@ void MolecularSurfaceArea::run(const EnergyBackend &backend, const PairInteracti
   if (this->grid.numberOfVoxels() == 0) return;
 
   double3 spacing = this->grid.spacing();
-  double density = 1e-3 * framework.mass /
-                   (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
-                    Units::AvogadroConstant);
+  // (a cell without volume has no density, rather than a mass divided by nought)
+  double density = framework.unitCell.volume > 0.0
+                       ? 1e-3 * framework.mass /
+                             (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
+                              Units::AvogadroConstant)
+                       : 0.0;
 
   std::ofstream myfile;
   myfile.open(framework.name + "." + probe.name + ".energy.sa." + this->grid.backend + ".txt");

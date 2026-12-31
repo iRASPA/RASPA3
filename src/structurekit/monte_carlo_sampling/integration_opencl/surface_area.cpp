@@ -19,6 +19,78 @@ import float4;
 import double3x3;
 import sampled_structure;
 
+namespace
+{
+// The atoms whose sphere another atom on the same centre covers: a larger one, or an equal one that comes earlier in
+// the list (an atom listed twice is one sphere, whose surface is counted once, on the first copy). It is the rule
+// of 'SampledStructure::overlaps', which the routes on the processor ask, of the exact route and of the brute-force
+// one, and it is applied here, in doubles, before the atoms are handed to the device: such an atom is handed over
+// with a radius of nought, so that it has no surface and buries no point (every point it covered the atom over it
+// covers too). The kernel cannot tell: a point of a sphere is at the radius from an equal sphere on the same centre
+// to within the rounding of its floats, the comparison went either way, and each of the two kept a share of its
+// points that was another share on the processor.
+//
+// Two centres are one within 1e-6 Å, as there, and also where the floats of the kernel cannot tell them apart: a
+// position written with six digits in one place and with eight in another is an atom listed twice some 1e-5 Å apart,
+// which for the kernel is the same place or the next float. What the kernel knows of a displacement is rounded some
+// ten times on the way from the two positions, each time by at most half an epsilon of the largest coordinate or
+// cell edge, and sixteen are allowed. Taking two spheres that near for one is wrong by the distance over their
+// diameter, some 1e-5 of the area, where the kernel's comparison was wrong by several percent.
+//
+// Every pair is looked at: by one fraction of the cell first, which tells all but a few pairs apart (a displacement
+// with a fraction f along an axis is at least f times the width of the cell across that axis long). The kernel looks
+// at every pair for every point, so this costs nothing beside it.
+std::vector<std::uint8_t> atomsCoveredOnTheirOwnCentre(const SampledStructure &structure)
+{
+  const std::size_t numberOfAtoms = structure.size();
+  std::vector<std::uint8_t> covered(numberOfAtoms, 0);
+  if (numberOfAtoms < 2 || !(std::fabs(structure.unitCell.volume) > 0.0)) return covered;
+
+  const double3 widths = structure.unitCell.perpendicularWidths();
+  double largest = std::max({structure.unitCell.lengthA, structure.unitCell.lengthB, structure.unitCell.lengthC});
+  std::vector<double3> fractional(numberOfAtoms);
+  for (std::size_t i = 0; i < numberOfAtoms; ++i)
+  {
+    const double3 &position = structure.positions[i];
+    fractional[i] = structure.unitCell.inverseCell * position;
+    largest = std::max({largest, std::abs(position.x), std::abs(position.y), std::abs(position.z)});
+  }
+  const double halfAnEpsilon = 0.5 * static_cast<double>(std::numeric_limits<cl_float>::epsilon());
+  const double sameCentre = std::max(1.0e-6, 16.0 * halfAnEpsilon * largest);  // Å
+
+  for (std::size_t i = 0; i < numberOfAtoms; ++i)
+  {
+    for (std::size_t j = 0; j < numberOfAtoms; ++j)
+    {
+      double alongA = fractional[j].x - fractional[i].x;
+      alongA -= std::round(alongA);
+      if (std::abs(alongA) * widths.x > sameCentre) continue;
+
+      if (j == i) continue;
+      if (!(structure.radii[j] > structure.radii[i] || (structure.radii[j] == structure.radii[i] && j < i))) continue;
+
+      double3 apart = fractional[j] - fractional[i];
+      apart = apart - double3(std::round(apart.x), std::round(apart.y), std::round(apart.z));
+      const double3 between = structure.unitCell.cell * apart;
+      if (double3::dot(between, between) < sameCentre * sameCentre)
+      {
+        covered[i] = 1;
+        break;
+      }
+    }
+  }
+  return covered;
+}
+
+// The context a kernel was made in, as the kernel itself has it.
+cl_context contextOf(cl_kernel kernel)
+{
+  cl_context context = nullptr;
+  clGetKernelInfo(kernel, CL_KERNEL_CONTEXT, sizeof(context), &context, nullptr);
+  return context;
+}
+}  // namespace
+
 Integration_OpenCL_SurfaceArea::Integration_OpenCL_SurfaceArea()
 {
   if (OpenCL::clContext.has_value() && OpenCL::clDeviceId.has_value())
@@ -81,7 +153,21 @@ Integration_OpenCL_SurfaceArea::~Integration_OpenCL_SurfaceArea()
 void Integration_OpenCL_SurfaceArea::run(const SampledStructure &structure, const SampledProbe &probe,
                                          std::optional<std::size_t> numberOfSlices)
 {
-  // A route made where there was no device has no kernel to run.
+  // The program and the kernel belong to the context they were made in, which is the one there was when the route
+  // was made. Where OpenCL has been set up again since, the buffers of this run are of another context than the
+  // kernel, and the device refused the one with the other (CL_INVALID_CONTEXT); where there was no device then and
+  // there is one now, there was no kernel at all. Both are made again in the context there is now, and the route
+  // made here for that takes the old ones away with it.
+  if (OpenCL::clContext.has_value() && OpenCL::clDeviceId.has_value() &&
+      (surfaceAreaKernel == nullptr || contextOf(surfaceAreaKernel) != OpenCL::clContext.value()))
+  {
+    Integration_OpenCL_SurfaceArea remade;
+    std::swap(surfaceAreaProgram, remade.surfaceAreaProgram);
+    std::swap(surfaceAreaKernel, remade.surfaceAreaKernel);
+    std::swap(surfaceAreaWorkGroupSize, remade.surfaceAreaWorkGroupSize);
+  }
+
+  // Where there is no device there is no kernel to run.
   if (!OpenCL::clContext.has_value() || !OpenCL::clCommandQueue.has_value() || surfaceAreaKernel == nullptr ||
       surfaceAreaWorkGroupSize == 0)
   {
@@ -116,12 +202,13 @@ void Integration_OpenCL_SurfaceArea::run(const SampledStructure &structure, cons
 
   time_begin = std::chrono::steady_clock::now();
 
+  const std::vector<std::uint8_t> covered = atomsCoveredOnTheirOwnCentre(structure);
   for (size_t i = 0; i < numberOfAtoms; i++)
   {
     double3 position = structure.positions[i];
     pos[i] = {{cl_float(position.x), cl_float(position.y), cl_float(position.z), 0.0f}};
 
-    sigma[i] = cl_float(structure.radii[i]);
+    sigma[i] = covered[i] != 0 ? 0.0f : cl_float(structure.radii[i]);
   }
 
   // A structure of no atoms has no surface, and the device is not asked about it: it will not make a buffer of

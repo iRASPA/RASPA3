@@ -101,6 +101,21 @@ simd_quatd get4(const std::vector<float>& hi, const std::vector<float>& lo, std:
   return simd_quatd(join(hi[4 * index], lo[4 * index]), join(hi[4 * index + 1], lo[4 * index + 1]),
                     join(hi[4 * index + 2], lo[4 * index + 2]), join(hi[4 * index + 3], lo[4 * index + 3]));
 }
+
+/// A squared displacement of the pack as the host compares it. One that is not finite (the position of an atom is
+/// not), or the largest float that the pack kernel writes in its place, becomes the largest double: the signal of
+/// CellList::refreshPositionsAndCheck, which is above every skin and asks for the rebuild, whose binning names the
+/// atom and stops the run. Taken as it came, a value that is no number was lost in the maximum (no comparison with
+/// it holds), the lists were kept and the run went on with a position that is no number. The test reads the bits
+/// through a volatile copy: this file is compiled with the fast-math flags, under which the compiler holds every
+/// value to be finite, and for the same reason no infinity is handed on.
+double packedDisplacement(float value)
+{
+  volatile std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+  const std::uint32_t magnitude = bits & 0x7FFFFFFFu;
+  // (0x7F7FFFFF is the largest float; above it the infinity and the values that are no number)
+  return magnitude >= 0x7F7FFFFFu ? std::numeric_limits<double>::max() : static_cast<double>(value);
+}
 }  // namespace
 
 bool DeviceResident::supports(const System& system, std::string& reason)
@@ -681,8 +696,8 @@ DeviceResident::Displacement DeviceResident::collectDisplacement() const
   Displacement result{};
   for (std::size_t g = 0; g < atomGroups; ++g)
   {
-    result.sinceBuild = std::max(result.sinceBuild, static_cast<double>(packHost[2 * g]));
-    result.sinceCompaction = std::max(result.sinceCompaction, static_cast<double>(packHost[2 * g + 1]));
+    result.sinceBuild = std::max(result.sinceBuild, packedDisplacement(packHost[2 * g]));
+    result.sinceCompaction = std::max(result.sinceCompaction, packedDisplacement(packHost[2 * g + 1]));
   }
   return result;
 }

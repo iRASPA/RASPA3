@@ -615,6 +615,19 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
     if (mm > 0.0)
       accumulateStrainDerivative(pressure->strain, d.moment, dipoleTransverse(d.moment, derivative, mm));
   };
+  // The molecular virial with a framework. Under a strain a guest moves as a whole with its centre of mass, and
+  // a site of the framework follows the cell: the arm of a pair of the two is what the pair vector gains per unit
+  // strain, the vector itself less the offset of the guest site from its centre, with nothing taken off for the
+  // framework site. 'com' holds the centres of the guests by guest atom and has no entry for an atom of the
+  // framework: read with the index of one, it gave the centre of some guest, or what lies behind the array. The
+  // moment of a framework dipole turns with its bond, as above. (The virial belongs to the full sum, in which
+  // 'atoms' and 'environment' are the one list that 'com' is indexed by, and is gathered with the gradients.)
+  const auto hostVirial = [&](const Site& d, double3 derivative)
+  {
+    const double mm = d.moment.length_squared();
+    if (mm > 0.0)
+      accumulateStrainDerivative(virial->strain, d.moment, dipoleTransverse(d.moment, derivative, mm));
+  };
   // These scratch buffers never escape this evaluation. Clear even when switching to
   // a host-free box or a disabled list on the same worker.
   auto& mobile = realScratch().mobile;
@@ -663,6 +676,11 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
               centers[i].gradient += g;
               if (!hostDynamics.empty()) hostGradient(host, hostDynamics, d, -g, -q * f.firstDerivativeFactor * dr, fixedCount);
               if (pressure) hostStrain(d, -q * f.firstDerivativeFactor * dr);
+              if (virial)
+              {
+                accumulateStrainDerivative(virial->strain, dr - (atom.position - virial->com[i]), g);
+                hostVirial(d, -q * f.firstDerivativeFactor * dr);
+              }
             }
             record(atom, host[d.a], true, chargeDipole(f.firstDerivativeFactor, atom.charge, d.moment, dr), dr, g);
           });
@@ -706,7 +724,10 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       }
       if (virial)
         accumulateStrainDerivative(virial->strain,
-                                   dr - (atom.position - virial->com[index]) + (d.position - virial->com[d.a]), g);
+                                   framework ? dr + (d.position - virial->com[d.a])
+                                             : dr - (atom.position - virial->com[index]) +
+                                                   (d.position - virial->com[d.a]),
+                                   g);
       record(owner, atom, framework, u, dr, g);
     };
     if (cells && cells->enabled && cells->valid)
@@ -784,11 +805,14 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
           const auto h = chargeGradient(f.firstDerivativeFactor, f.secondDerivativeFactor, scale, mu, dr);
           if (!hostDynamics.empty()) hostGradient(host, hostDynamics, e, -g, h, fixedCount);
           if (pressure) hostStrain(e, h);
+          if (virial) hostVirial(e, h);
         }
       }
       if (virial)
         accumulateStrainDerivative(virial->strain,
-                                   dr - (d.position - virial->com[d.a]) + (e.position - virial->com[e.a]), g);
+                                   framework ? dr - (d.position - virial->com[d.a])
+                                             : dr - (d.position - virial->com[d.a]) + (e.position - virial->com[e.a]),
+                                   g);
       record(owner, framework ? host[e.a] : environment[e.a], framework, u, dr, g);
     };
     if (fixed) hostSites(d.position, [&](const Site& e) { pair(e, true); });

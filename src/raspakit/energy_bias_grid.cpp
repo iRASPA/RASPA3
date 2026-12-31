@@ -573,7 +573,12 @@ void EnergyBiasGrid::build(std::ostream& stream, const BuildInput& input)
         totalEnergy += fwEnergy->potentialEnergy();
         if (addOrientationTerms)
         {
-          totalEnergy += frameworkOrientation(input.forceField, input.superCellBox, input.frameworkAtoms, probe);
+          // (an overlap, like those of the classical terms above: it comes as a finite energy, and the orientation
+          // would be counted with a weight of next to nothing)
+          const double orientationEnergy =
+              frameworkOrientation(input.forceField, input.superCellBox, input.frameworkAtoms, probe);
+          if (orientationEnergy >= input.forceField.energyOverlapCriteria) continue;
+          totalEnergy += orientationEnergy;
         }
 
         if (useMBXBackend)

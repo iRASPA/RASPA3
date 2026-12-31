@@ -8,6 +8,7 @@ import archive;
 import atom;
 import simulationbox;
 import forcefield;
+import finite_value;
 export import property_block_average;
 
 // Computes Radial Distribution Function
@@ -25,8 +26,9 @@ export struct PropertyConventionalRadialDistributionFunction
         writeEvery(writeEvery)
   {
     // no bins or no range: the bin of a distance is its quotient by a width of zero (or of infinity), converted to
-    // an unsigned index
-    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+    // an unsigned index (finiteness is read off the bits: with -ffast-math a comparison with the largest number is
+    // true of an infinity too, and says nothing of a NaN)
+    if (numberOfBins == 0uz || !isFiniteValue(range) || !(range > 0.0))
       throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the number of bins and the range must "
                                "be positive (and the range finite)\n");
     // an interval of zero is a division by zero at the first sample
@@ -51,8 +53,9 @@ export struct PropertyConventionalRadialDistributionFunction
         pairWeightPerBlock(numberOfBlocks, std::vector<double>(numberOfPseudoAtoms * numberOfPseudoAtoms))
   {
     // no bins or no range: the bin of a distance is its quotient by a width of zero (or of infinity), converted to
-    // an unsigned index
-    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+    // an unsigned index (finiteness is read off the bits: with -ffast-math a comparison with the largest number is
+    // true of an infinity too, and says nothing of a NaN)
+    if (numberOfBins == 0uz || !isFiniteValue(range) || !(range > 0.0))
       throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the number of bins and the range must "
                                "be positive (and the range finite)\n");
     // an interval of zero is a division by zero at the first sample

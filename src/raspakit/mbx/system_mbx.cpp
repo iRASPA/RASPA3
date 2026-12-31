@@ -46,6 +46,18 @@ import mbx_state;
 #include "mbx/host_guest_log.inc"
 #include "mbx/host_orientation.inc"
 #include "mbx/uff_host.inc"
+namespace
+{
+// The energy of the bare host for an evaluation that subtracts it. While the joint HMC of a UFF host has put its
+// evaluation off (the host is then taken from its field, which needs none) there is no such number, and nothing
+// may go on with the zero that stands in its place.
+double availableBareHostEnergy(const MBXState& mbx)
+{
+  if (mbx.frameworkPermanentEnergyDeferred)
+    throw std::runtime_error("[MBX]: the energy of the bare host was deferred and is asked for");
+  return mbx.frameworkPermanentEnergy;
+}
+}  // namespace
 #ifdef RASPA_UFF_CUDA
 extern "C" int raspa_uff_hg_endpoint(int, int, const double*, const int*, const double*, int, double, const double*,
                                      double*, int*) noexcept;
@@ -664,7 +676,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
       const double err = std::abs(full - delta) * Units::EnergyToKCalPerMol;
       std::println(std::cout, "ORIENTATION_CHECK old={} new={} delta_kcal={:.14g} error_kcal={:.12g}", old.size(),
                    trial.size(), delta * Units::EnergyToKCalPerMol, err);
-      if (!(err < 1.e-8)) throw std::runtime_error("Inconsistent orientation trial energy");
+      if (!(isFiniteDouble(err) && err < 1.e-8)) throw std::runtime_error("Inconsistent orientation trial energy");
     }
   }
   // Translation, rotation and regrowth preserve the number and type of sites in the box.
@@ -748,7 +760,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     const auto start = std::chrono::steady_clock::now();
     try
     {
-      const auto reference = MBXEngine::referencePME(mbx.settings, mbxHost(), mbx.frameworkPermanentEnergy,
+      const auto reference = MBXEngine::referencePME(mbx.settings, mbxHost(), availableBareHostEnergy(mbx),
                                                      mbxConfiguration(spanOfMoleculeAtoms()), mbx.flexibleWater);
       const double parentError =
           oldEnergy * Units::EnergyToKCalPerMol - MBXEngine::retainedEnergy(reference, mbx.flexibleWater);
@@ -849,9 +861,13 @@ void System::configureMBX(const std::string& path)
 
 void System::refreshMBXFrameworkEnergy()
 {
+  // The number is the energy of the bare host again, if its evaluation had been put off: once it has been evaluated,
+  // and not before. An evaluation that throws leaves the zero that stands in its place, and the flag that says so
+  // (it was cleared first, and the zero then passed for the energy, in the evaluations and in a restart file).
   if (!framework)
   {
     mbx.frameworkPermanentEnergy = 0.0;
+    mbx.frameworkPermanentEnergyDeferred = false;
     mbx.frameworkPermanentEnergyValid = true;
     mbx.frameworkEnergyHostCell = {};
     mbx.frameworkEnergyHostXYZ.clear();
@@ -859,6 +875,7 @@ void System::refreshMBXFrameworkEnergy()
   }
   const MBXEngine::Host currentHost = mbxHost();
   mbx.frameworkPermanentEnergy = mbx.engine.bareHostEnergy(mbx.settings, currentHost);
+  mbx.frameworkPermanentEnergyDeferred = false;
   mbx.frameworkEnergyHostCell = currentHost.cell;
   mbx.frameworkEnergyHostXYZ = currentHost.xyz;
   mbx.frameworkPermanentEnergyValid = true;
@@ -1123,7 +1140,7 @@ MBXGuestEwaldGap System::mbxGuestEwaldGap() const
       .gpuCO2SplineReuse = mbx.acceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
-      mbx.engine.energy(mbx.settings, host, mbx.frameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
+      mbx.engine.energy(mbx.settings, host, availableBareHostEnergy(mbx), configuration, options, &result.hostGuestMBX);
   const auto [guest, hostEnergy] = mbx.engine.guestEwaldEndpoint(configuration);
   result.induction = full[MBXEngine::InducedElectrostatics];
   result.permanent = full[MBXEngine::PermanentElectrostatics];
@@ -1334,6 +1351,10 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
     }
   }
   ensureCurrentMBXFrameworkEnergy(host);
+  // While the energy of the bare host is deferred a zero stands in its place, and MBX is told so: it refuses an
+  // evaluation that would subtract it. (A value that is not a number stood there before; the flags of this file
+  // do not allow one to be passed on.)
+  options.bareHostEnergyDeferred = mbx.frameworkPermanentEnergyDeferred;
   const auto result = mbx.engine.energy(mbx.settings, host, mbx.frameworkPermanentEnergy, next, options);
   if (terms) *terms = result;
   return MBXEngine::retainedEnergy(result, mbx.flexibleWater) / Units::EnergyToKCalPerMol;
@@ -1787,7 +1808,7 @@ RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::spa
   std::vector<double> gradients(configuration.xyz.size());
   std::array<double, 9> virial{};
   const MBXEngine::Terms terms =
-      mbx.engine.energyAndGradients(mbx.settings, currentHost, mbx.frameworkPermanentEnergy, configuration, gradients,
+      mbx.engine.energyAndGradients(mbx.settings, currentHost, availableBareHostEnergy(mbx), configuration, gradients,
                                     virial, !mbx.mutualInduction, strainDerivative != nullptr, mbx.flexibleWater);
   for (std::size_t i = 0; i < moleculeDynamics.size(); ++i)
   {
@@ -2107,7 +2128,9 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
       const double diff = std::abs(ref.frameworkMoleculeVDW - result.frameworkMoleculeVDW) * Units::EnergyToKCalPerMol;
       std::println(std::cout, "ENDPOINT_GPU_CHECK N={} delta_kcal={:.10g} overlap={} cpu={}",
                    numberOfIntegerMolecules(), diff, hitHG, refHit);
-      if (hitHG != refHit || (!hitHG && !(diff < 1.e-7))) throw std::runtime_error("HMC GPU host-guest mismatch");
+      // (the difference off its bits first: under the flags of this file one that is not a number passes '<')
+      if (hitHG != refHit || (!hitHG && !(isFiniteDouble(diff) && diff < 1.e-7)))
+        throw std::runtime_error("HMC GPU host-guest mismatch");
     }
     else
     {
@@ -2473,6 +2496,9 @@ void System::releaseMBXCachesForCheckpoint() const
 
 void System::writeMBXArchive(Archive<std::ofstream>& archive) const
 {
+  // (the flag of a deferred energy is not in the file, so that its zero would be read back as the energy of the bare
+  // host: a system that an exception left in that state is not written)
+  (void)availableBareHostEnergy(mbx);
   visitMBXArchive(*this, [&archive](const auto&... fields) { ((archive << fields), ...); });
 }
 
@@ -2483,6 +2509,7 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, boo
   // Everything that is not in the file starts from its default, also in a system that was in use.
   mbx.acceleration = {};
   mbx.frameworkPermanentEnergyValid = false;
+  mbx.frameworkPermanentEnergyDeferred = false;
   mbx.frameworkEnergyHostCell = {};
   mbx.frameworkEnergyHostXYZ.clear();
   mbx.blockSurrogate = false;

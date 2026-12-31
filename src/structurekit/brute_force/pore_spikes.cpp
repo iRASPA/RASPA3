@@ -220,7 +220,13 @@ bool aWiderSphereHolds(const BruteForceStructure &structure, const BruteForceVox
               const double3 offset = structure.unitCell.cell * middle;
               const double distanceSquared = double3::dot(offset, offset);
               if (distanceSquared > reach * reach) continue;
-              if (room > radius && distanceSquared <= radius * radius) return true;
+              // The grid has the room in single precision, which is the room at the middle to within a unit in
+              // the last place of a float of its size, so it settles the matter only where it is above the
+              // radius by more than that; a voxel with the radius for its room to within it is left open and
+              // asked of the atoms. Taken as it stood, the middle of a voxel at the centre of a sphere no wider
+              // than the radius, its room rounded up, answered for a wider one.
+              constexpr double singlePrecision = static_cast<double>(std::numeric_limits<float>::epsilon());
+              if (room - singlePrecision * std::abs(room) > radius && distanceSquared <= radius * radius) return true;
               boxes.push_back(Workspace::Box{middle, 0, static_cast<std::uint32_t>(boxes.size())});
               workspace.voxels.push_back(Workspace::Voxel{room, 0, 0, 0});
               furthest = std::max(furthest, std::sqrt(distanceSquared) + room);
@@ -593,12 +599,53 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
     std::size_t voidPoints{0};
     std::vector<std::size_t> hits;
   };
-  auto draw = [&](std::size_t points, const std::vector<BruteForceSpikeFamily> &drawn, std::size_t seedOffset)
+  // `widestLeftOut` is the diameter of the widest family narrower than those drawn that is left out of the draw,
+  // nought where there is none: the last family drawn has to stay clear of it as of one that is drawn.
+  auto draw = [&](std::size_t points, const std::vector<BruteForceSpikeFamily> &drawn, std::size_t seedOffset,
+                  double widestLeftOut)
   {
     const std::size_t lanes = 64;
     const std::size_t perLane = std::max<std::size_t>(1, points / lanes);
     std::vector<std::size_t> inVoid(lanes, 0);
     std::vector<std::vector<std::size_t>> inUnion(lanes, std::vector<std::size_t>(drawn.size(), 0));
+
+    // How finely the search for a wider sphere looks, and by how much a radius is eased so that a family is
+    // found by it: the spread of a family's radii and the resolution together.
+    //
+    // The allowance is a radius. The spheres of one family differ in diameter by the tolerance they are gathered
+    // within at most, so in radius by half of it; and the search answers for spheres wider than the radius asked
+    // by more than its own resolution. Eased by the two together, the radius asked is below every sphere of the
+    // family by enough for it to be found. With the resolution at the other half of the tolerance that is the
+    // whole of the tolerance, and it is what is asked wherever the next family lies further down than that.
+    //
+    // It need not: all that the gathering keeps between two families is that the widest sphere of the next is
+    // narrower than the narrowest this one can have, by however little. A question eased past the widest sphere
+    // of the next family is answered by that family's spheres too, and the whole tolerance was eased whatever
+    // came next, twice what parts two families: the void of a family less in diameter than the one above it by
+    // between one and two of the tolerance was counted for the one above, and its own spike came to nothing. So
+    // where the next family is nearer than that, the radius is asked halfway between the narrowest sphere this
+    // family can have and the widest of the next, and the search looks as finely as that half: the question is
+    // then above every sphere of the next family and below every sphere of this one by what the search
+    // resolves, however near the two lie. (And no finer than one radius is told from another in a double.)
+    constexpr double familySpread = 0.5 * diameterMergeTol;
+    constexpr double searchResolution = 0.5 * diameterMergeTol;
+    constexpr double radiusAllowance = familySpread + searchResolution;
+    struct Easing
+    {
+      double allowance{radiusAllowance};
+      double resolution{searchResolution};
+    };
+    std::vector<Easing> easingOf(drawn.size());
+    for (std::size_t f = 0; f < drawn.size(); ++f)
+    {
+      const double nextDiameter = (f + 1 < drawn.size()) ? drawn[f + 1].diameter : widestLeftOut;
+      if (!(nextDiameter > 0.0)) continue;
+      const double radius = 0.5 * drawn[f].diameter;
+      const double between = radius - familySpread - 0.5 * nextDiameter;
+      if (between >= 2.0 * searchResolution) continue;
+      const double resolution = std::max(0.5 * between, std::numeric_limits<double>::epsilon() * radius);
+      easingOf[f] = Easing{familySpread + resolution, resolution};
+    }
 
     forEachIndex(lanes, workersAvailable(),
                  [&](std::size_t, std::size_t lane)
@@ -606,10 +653,6 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
                    RandomNumber random{lane + seedOffset};
                    Workspace workspace;
 
-                   // How finely the search for a wider sphere looks, and by how much a radius is eased so that a
-                   // family is found by it: the spread of a family's radii and the resolution together.
-                   constexpr double searchResolution = 0.5 * diameterMergeTol;
-                   constexpr double radiusAllowance = 0.5 * diameterMergeTol + searchResolution;
                    for (std::size_t point = 0; point < perLane; ++point)
                    {
                      double3 fractional(random.uniform(), random.uniform(), random.uniform());
@@ -626,13 +669,8 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
                      ++inVoid[lane];
 
                      // Whether a sphere as wide as the family's holds the point: as wide to within what the
-                     // walks agree to, so that a family does not miss itself.
-                     //
-                     // The allowance is a radius, and it is made of two halves of the tolerance on a diameter. The
-                     // spheres of one family differ in diameter by that tolerance at most, so in radius by half
-                     // of it; and the search answers for spheres wider than the radius asked by more than its
-                     // own resolution, which is the other half. A sphere of the family is therefore always wider
-                     // than what is asked here by enough to be found, and no allowance smaller than this does that.
+                     // walks agree to, so that a family does not miss itself, and no wider than keeps it clear
+                     // of the family below (see the easing above).
                      auto heldBy = [&](std::size_t f)
                      {
                        const double radius = 0.5 * drawn[f].diameter;
@@ -641,8 +679,8 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
                          if (micDistance(structure, position, centre) <= radius) return true;
                        }
                        return aWiderSphereHolds(structure, voxels, roomiest, position, room,
-                                                radius - radiusAllowance, searchResolution, halfVoxelDiagonal,
-                                                widths, workspace);
+                                                radius - easingOf[f].allowance, easingOf[f].resolution,
+                                                halfVoxelDiagonal, widths, workspace);
                      };
 
                      // A point held by a sphere of one size is held by one of every smaller size, so down the
@@ -693,10 +731,11 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
   // is the first draw fine enough to place a family close to the floor, where it has only a few points to go by,
   // so it is only taken at its word well above the floor and the full draw settles the rest.
   const std::size_t consider = std::max(maxFamiliesBeforeFilter, maxFamilies);
+  double widestLeftOut = 0.0;  // Å, the diameter of the widest family the full draw is not given
   if (families.size() > consider)
   {
     const std::size_t rankingPoints = std::min(volumePoints, std::max<std::size_t>(200000, volumePoints / 10));
-    Draw ranking = draw(rankingPoints, families, 17 + 64);  // its own stream, apart from the full draw's
+    Draw ranking = draw(rankingPoints, families, 17 + 64, 0.0);  // its own stream, apart from the full draw's
 
     constexpr double clearlyAboveTheFloor = 3.0 * weightFloor;
     const double enough = clearlyAboveTheFloor * static_cast<double>(ranking.voidPoints);
@@ -705,13 +744,14 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
     {
       if (ranking.voidPoints > 0 && static_cast<double>(ranking.hits[f]) >= enough && ++clearlyAbove == maxFamilies)
       {
+        if (f + 1 < families.size()) widestLeftOut = families[f + 1].diameter;
         families.resize(f + 1);
         break;
       }
     }
   }
 
-  Draw full = draw(volumePoints, families, 17);  // offset from the pore-volume stream
+  Draw full = draw(volumePoints, families, 17, widestLeftOut);  // offset from the pore-volume stream
   const double cellVolume = structure.unitCell.volume;
   self.voidFraction = static_cast<double>(full.voidPoints) / static_cast<double>(full.thrown);
   self.voidVolume = self.voidFraction * cellVolume;

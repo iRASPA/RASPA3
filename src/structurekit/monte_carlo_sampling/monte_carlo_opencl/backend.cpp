@@ -24,6 +24,11 @@ import opencl;
 
 namespace
 {
+// How many levels deep the kernel of the bent way can bend a way again on its halves: its stack has a frame for each
+// level and one for the whole way. The kernel is built with this number (MAXIMUM_BENDING_DEPTH), and a deeper request
+// is not handed to it.
+constexpr std::size_t deviceBendingDepth = 4;
+
 const char *samplingKernelSource = R"foo(
 // The void of a crystal, measured against the atoms of one unit cell and their periodic images. Everything below is
 // one of two things: the distance from a point to the nearest atom surface, or the same along a segment. The rest
@@ -290,8 +295,8 @@ __kernel void WalkUphill(__global const float4 *atoms,
 
 // The bent way, as an explicit stack rather than by recursion, there being none to be had here. The tree is
 // the same one the processor walks: at each level the straight line's tightest point is walked out sideways
-// and, where that finds room, the two halves are put through the same again.
-#define MAXIMUM_BENDING_DEPTH 4
+// and, where that finds room, the two halves are put through the same again. MAXIMUM_BENDING_DEPTH, the levels
+// the stack has room for, is given when the program is built, and nothing deeper is asked for.
 
 typedef struct
 {
@@ -489,7 +494,8 @@ struct SamplingDevice
       throw std::runtime_error("mc_opencl_backend: clCreateProgramWithSource failed\n");
     }
 
-    err = clBuildProgram(program, 0, nullptr, nullptr, nullptr, nullptr);
+    const std::string options = std::format("-D MAXIMUM_BENDING_DEPTH={}", deviceBendingDepth);
+    err = clBuildProgram(program, 0, nullptr, options.c_str(), nullptr, nullptr);
     if (err != CL_SUCCESS)
     {
       // the size first: a log longer than a buffer of a fixed size is not written at all
@@ -903,6 +909,13 @@ SamplingBackend samplingBackendOpenCL()
                           std::size_t depth, std::span<SampledWay> into)
   {
     if (structure.size() == 0) return samplingBackendCPU().widestWays(structure, origins, displacements, seeds, depth, into);
+    // A way that is to bend more often than the kernel has frames for is bent on the processor, which has no such
+    // bound. The kernel cut the depth to what it could stack and answered for the shallower bending as if it were the
+    // one asked for, so that past that depth the device and the processor no longer looked for the same way.
+    if (depth > deviceBendingDepth)
+    {
+      return samplingBackendCPU().widestWays(structure, origins, displacements, seeds, depth, into);
+    }
     if (origins.empty()) return;
 
     std::shared_ptr<SamplingDevice> gpu = device();

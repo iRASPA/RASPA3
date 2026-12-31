@@ -57,6 +57,10 @@ void TransitionMatrixMultidimensional::updateMatrix(double3 Pacc, std::size_t ol
       volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
       return stored == 0x7ff0000000000000ull;
     };
+    // A record with an entry that is no number is dropped whatever the others are, as in the matrix of one
+    // particle number ('recordedAcceptance'). Without this an overflowed deletion or insertion next to a stay
+    // that is no number went on as an accepted proposal: (inf, NaN, 0) was counted as (1, 0, 0).
+    if (isNotANumber(Pacc.x) || isNotANumber(Pacc.y) || isNotANumber(Pacc.z)) return;
     if (!overflowed(Pacc.x) && !overflowed(Pacc.z)) return;
     Pacc = double3(overflowed(Pacc.x) ? 1.0 : 0.0, 0.0, overflowed(Pacc.z) ? 1.0 : 0.0);
   }
@@ -185,7 +189,13 @@ double TransitionMatrixMultidimensional::biasFactor(const std::vector<std::size_
   if (!useBias) return 1.0;
   const std::size_t originalIndex = collectionRow(particleNumbers);
   const std::size_t newIndex = insert ? originalIndex + strides[axis] : originalIndex - strides[axis];
-  double TMMCBias = bias[newIndex] - bias[originalIndex];
+  // Clamped as in the matrix of one particle number ('TransitionMatrix::biasFactor'), so that the factor is
+  // neither an infinity nor zero. The updates of the bias hold its differences to 'maxBias' (thirty unless a
+  // program sets it), where the clamp changes nothing; a larger 'maxBias' or a bias that a program fills in can
+  // exceed what exp() takes. An infinite factor times an acceptance is an infinity, which -ffast-math does not
+  // compare, and a factor of zero is the sign of a refused move: 'MC_Moves::acceptedWithBias' counts on a factor
+  // of at least exp(-500) for a move that is allowed.
+  double TMMCBias = std::clamp(bias[newIndex] - bias[originalIndex], -500.0, 500.0);
   return std::exp(TMMCBias);
 }
 

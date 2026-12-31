@@ -11,6 +11,7 @@ blocks and pseudo-atoms, the cycles of the driver, the index of the system) need
 """
 
 import gc
+import math
 import os
 import tempfile
 import unittest
@@ -216,6 +217,35 @@ class ConstructorsAskForWhatTheObjectUses(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 construct(sample_every=0)
+
+    def test_an_energy_histogram_has_finite_limits(self):
+        # (an infinite upper limit lies above every lower one: it was taken, and the bins had an infinite width)
+        for value_range in ((0.0, math.inf), (-math.inf, 0.0), (-math.inf, math.inf), (math.nan, 0.0), (0.0, math.nan)):
+            with self.assertRaises(ValueError, msg=str(value_range)):
+                raspalib.PropertyEnergyHistogram(number_of_bins=10, value_range=value_range)
+            with self.assertRaises(ValueError, msg=str(value_range)):
+                raspalib.PropertyEnergyHistogram(
+                    number_of_blocks=5, number_of_bins=10, value_range=value_range, sample_every=1
+                )
+        with self.assertRaises(ValueError):
+            raspalib.PropertyEnergyHistogram(number_of_bins=10, value_range=(100.0, -100.0))
+
+    def test_a_radial_distribution_function_has_a_finite_positive_range(self):
+        # (the width of a bin is the range over the number of bins)
+        for value in (math.inf, -math.inf, math.nan, 0.0, -12.0):
+            with self.assertRaises((ValueError, RuntimeError), msg=str(value)):
+                raspalib.PropertyRadialDistributionFunction(number_of_bins=32, range=value)
+            with self.assertRaises((ValueError, RuntimeError), msg=str(value)):
+                raspalib.PropertyRadialDistributionFunction(
+                    number_of_blocks=5,
+                    number_of_pseudo_atoms=2,
+                    number_of_bins=32,
+                    range=value,
+                    sample_every=1,
+                    write_every=100,
+                )
+            with self.assertRaises((ValueError, RuntimeError), msg=str(value)):
+                raspalib.PropertyConventionalRadialDistributionFunction(number_of_bins=32, range=value, sample_every=1)
 
     def test_histograms_and_grids_are_sized_by_the_system(self):
         system = co2_system()

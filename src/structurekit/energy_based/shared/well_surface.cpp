@@ -967,18 +967,26 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
 
     // One face per column of voxels along the axis the plane is steepest to. A ridge is where the inscribed
     // radius is not exceeded by a neighbour's, and in a slit an even number of voxels across the two middle
-    // layers tie: both are ridge, and counted a face each the midplane came out at twice its area. Ridge
-    // voxels that are neighbours along the column share its one face.
+    // layers tie: both are ridge, and counted a face each the midplane came out at twice its area. The ridge
+    // voxels that follow one another along the column share its one face, each a part of it that is one over
+    // their number. Where a slit is held open by pillars or narrows sideways the inscribed radius is level across
+    // more than two layers; shared with the two neighbours alone, a run of k voxels then had its two ends at a
+    // half and the k - 2 between them at a third, 1 + (k - 2) / 3 faces for the one.
     int ix, iy, iz;
     decode(filamentIndex[s], ix, iy, iz);
-    std::size_t sharing = 1;
-    for (const int step : {-1, 1})
+    const int extent = steepest == 0 ? nx : steepest == 1 ? ny : nz;
+    auto ridgeAlong = [&](int offset) -> bool
     {
-      const std::uint32_t other = slotOf[linear(wrap(ix + (steepest == 0 ? step : 0), nx),
-                                                wrap(iy + (steepest == 1 ? step : 0), ny),
-                                                wrap(iz + (steepest == 2 ? step : 0), nz))];
-      if (other != std::numeric_limits<std::uint32_t>::max() && ridge[other] && kind[other] == 2) ++sharing;
-    }
+      const std::uint32_t other = slotOf[linear(wrap(ix + (steepest == 0 ? offset : 0), nx),
+                                                wrap(iy + (steepest == 1 ? offset : 0), ny),
+                                                wrap(iz + (steepest == 2 ? offset : 0), nz))];
+      return other != std::numeric_limits<std::uint32_t>::max() && ridge[other] && kind[other] == 2;
+    };
+    // (the run is walked one way and then the other, and never past the voxels there are along the axis: a
+    // column that is ridge all the way round the cell ends where it comes back to this voxel)
+    int sharing = 1;
+    for (int offset = 1; sharing < extent && ridgeAlong(offset); ++offset) ++sharing;
+    for (int offset = -1; sharing < extent && ridgeAlong(offset); --offset) ++sharing;
     if (thickness > 0.0) ridgeFace += voxelVolume / (thickness * static_cast<double>(sharing));
   }
 
@@ -1052,7 +1060,12 @@ float effectiveTrimIsovalue(const WellField &field, double isovalue)
 {
   float iso = static_cast<float>(isovalue);
   double deepest = field.deepestEnergy();
-  if (!(iso > static_cast<float>(deepest)))
+  // A quarter of the deepest well is a level above it, with something left below, only for a well that is one: an
+  // energy below nought. Where the field is repulsive throughout (or blocked) its least energy is positive, and a
+  // quarter of it is as far from having a point of the field below it as the level asked for was: nothing was gained,
+  // and the level reported as the one that had been used was a number nobody asked for. The level is left as it was
+  // given there: nothing lies below it, and the surface is empty.
+  if (deepest < 0.0 && !(iso > static_cast<float>(deepest)))
   {
     iso = 0.25f * static_cast<float>(deepest);
   }

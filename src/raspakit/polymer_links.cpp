@@ -1054,6 +1054,29 @@ bool PolymerLinkTable::canFormBonds(const ReactionRule &rule, std::span<const st
                              });
 }
 
+bool PolymerLinkTable::canBreakBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                                     const std::vector<Component> &components) const
+{
+  // 'brokenPairs' has one entry for every broken bond once it is derived: rebuild() makes it from the log, and
+  // apply() adds to both. Where it has not, as in a table that was read from a restart file and is not rebuilt yet,
+  // the log itself is searched, as apply() does.
+  const bool derived = brokenPairs.size() == brokenBonds.size();
+  return std::ranges::none_of(
+      rule.breakAtoms, [&](const std::array<RoleIndex, 2> &bond)
+      {
+        const std::uint32_t a = atomOf(groups[bond[0].reactant], bond[0].role, components);
+        const std::uint32_t b = atomOf(groups[bond[1].reactant], bond[1].role, components);
+        if (derived) return brokenPairs.contains(canonical<2>({a, b}));
+        const PolymerAtomRef ra = layout.ref(a);
+        const PolymerAtomRef rb = layout.ref(b);
+        return std::ranges::any_of(brokenBonds,
+                                   [&](const BrokenBond &broken)
+                                   {
+                                     return (broken.a == ra && broken.b == rb) || (broken.a == rb && broken.b == ra);
+                                   });
+      });
+}
+
 std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
                                                           const std::vector<Component> &components,
                                                           bool includeBroken) const

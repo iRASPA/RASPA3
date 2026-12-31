@@ -2420,6 +2420,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const Slot::HostMode hostMode = (host.charges.empty() || options.guestEwaldPermanent)
                                       ? Slot::HostMode::None
                                       : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
+  // With the host as explicit charges the energy of the bare host is subtracted. A caller that has put that energy
+  // off passes a zero for it, on the understanding that the host is taken from its field: stop here if it is not.
+  if (options.bareHostEnergyDeferred && hostMode == Slot::HostMode::Charges)
+    throw std::runtime_error("[MBX]: the energy of the bare host was deferred, and this evaluation subtracts it");
   double hostContribution{};
   requireCoordinates(configuration);
   Terms terms{};

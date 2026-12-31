@@ -152,6 +152,42 @@ std::string monoclinicShortSymbol(const SKSpaceGroupSetting& setting)
   return tokens[0] + " " + tokens[2];
 }
 
+// The Hermann-Mauguin symbol of a setting as it is written since the nomenclature of 1992 where that differs from
+// the symbol of the table: with 'e' for a double glide plane, "C m c e" for "C m c a" and "A e m 2" for "A b m 2".
+// The table has the older symbols only, so that the symbols of today (the International Tables since the fifth
+// edition, and the programs and data bases that follow them) named no setting: a CIF file with "C m c e" and no
+// Hall symbol or list of operations was expanded with the first setting of its group number, or as P 1 without one.
+// Empty for a setting whose symbol has not changed.
+//
+// In an orthorhombic cell with one centred face (A, B or C) the centring translation lies in the planes parallel to
+// that face, those normal to a, b or c. An axial glide reflection in such a plane therefore comes with the one along
+// the other axis of the plane, in the same plane: for A, (b/2) + (b/2 + c/2) = c/2 up to a lattice vector. That is
+// the double glide plane 'e', and the old symbol named it by either of its two glides ("C m m a" and "C m m b" are
+// both "C m m e"). The plane stands at the position of the symbol that belongs to the axis of the centring letter,
+// and it is 'e' when the old letter there is an axial glide; a mirror plane there stays 'm' (it has the diagonal
+// glide n with it, not an axial one). This is the case for the settings of the groups 39, 41, 64, 67 and 68, the
+// five whose symbols changed, and for no other: a centring translation with a component along the normal (that of
+// an I cell, and of an A, B or C cell for its other two planes) puts the second glide in a parallel plane a quarter
+// of the cell away, and the symbols of the F groups, whose translations do lie in the planes, name mirror and
+// diamond planes only. (The test of the table derives the same from the operations of every setting.)
+std::string doubleGlidePlaneSymbol(const SKSpaceGroupSetting& setting)
+{
+  if (setting.number() < 16 || setting.number() > 74) return {};
+  std::vector<std::string> tokens;
+  std::istringstream stream(setting.HMString());
+  for (std::string token; stream >> token;) tokens.push_back(token);
+  if (tokens.size() != 4) return {};
+
+  std::size_t position = 0;
+  if (tokens[0] == "A") position = 1;
+  if (tokens[0] == "B") position = 2;
+  if (tokens[0] == "C") position = 3;
+  if (position == 0) return {};
+  if (tokens[position] != "a" && tokens[position] != "b" && tokens[position] != "c") return {};
+  tokens[position] = "e";
+  return tokens[0] + " " + tokens[1] + " " + tokens[2] + " " + tokens[3];
+}
+
 // splits a trailing ":qualifier" off a (lower-case, simplified) symbol; a quoted symbol closes after the qualifier
 std::string splitQualifier(std::string& symbol)
 {
@@ -230,12 +266,18 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string stri
       // with such a symbol and no Hall symbol or list of operations was expanded with the first setting of its
       // group number ("P 21/n" as P 1 21/c 1), or as P 1 without a number.
       std::string shortSymbol = toLower(monoclinicShortSymbol(setting));
+      // The symbol with 'e' for a double glide plane, "C m c e" or "Cmce". Two settings that differ in the glide
+      // the old symbol named ("C m m a" and "C m m b") share it, and are told apart as the other settings with one
+      // symbol are: by the qualifier, and without one the standard setting or else the first is taken.
+      std::string doubleGlideSymbol = toLower(doubleGlidePlaneSymbol(setting));
 
       bool matches = false;
       if (!stripped)
       {
         matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString) ||
-                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, shortSymbol));
+                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, shortSymbol)) ||
+                  (!doubleGlideSymbol.empty() &&
+                   SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, doubleGlideSymbol));
         if (!matches && setting.qualifier() == "H")
         {
           matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString.replace(0, 1, "h"));
@@ -246,8 +288,11 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string stri
         // the symbol with its spaces removed, as "Fm-3m" is written (see HallNumber)
         std::erase(storedSpaceGroupString, ' ');
         std::erase(shortSymbol, ' ');
+        std::erase(doubleGlideSymbol, ' ');
         matches = SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, storedSpaceGroupString) ||
-                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, shortSymbol));
+                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, shortSymbol)) ||
+                  (!doubleGlideSymbol.empty() &&
+                   SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, doubleGlideSymbol));
         // the H-prefixed symbol of the hexagonal-axes setting, as in the pass above: "H-3m" was not read while
         // "H -3 m" was
         if (!matches && setting.qualifier() == "H")

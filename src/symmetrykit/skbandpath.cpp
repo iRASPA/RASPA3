@@ -4,6 +4,8 @@ module skbandpath;
 
 import std;
 
+import finite_value;
+
 import double3;
 import double3x3;
 import int3x3;
@@ -45,6 +47,17 @@ CellParameters cellParameters(const double3x3& cell)
 
 // Reciprocal lattice (columns are reciprocal vectors), without the 2*pi factor: (cell^{-1})^T.
 double3x3 reciprocalLattice(const double3x3& cell) { return cell.inverse().transpose(); }
+
+// Whether every entry of a matrix is a finite number.
+bool isFiniteMatrix(const double3x3& matrix)
+{
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    const double3 vector = matrix[column];
+    if (!isFiniteValue(vector.x) || !isFiniteValue(vector.y) || !isFiniteValue(vector.z)) return false;
+  }
+  return true;
+}
 
 // Cosines of the angles between the columns of a matrix.
 struct AngleCosines
@@ -139,23 +152,94 @@ double3x3 primitiveTransformation(const std::string& bravais)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// A basis of the same lattice and of the same handedness in which no vector gets shorter by adding a multiple of
+// another one to it (columns are the vectors). Each step takes from one vector the whole multiple of another that
+// lies nearest to its projection on it, as Gauss' reduction of two vectors does, so that a vector that is n times
+// too long along another is brought back in one step and not in n.
+// No count of steps is needed to end it: a step is taken only when it makes the stored squared length of the vector
+// smaller, and a number that only goes down cannot go on for ever. The squared length is compared as it is stored
+// (through a volatile copy): compared as an expression, the compiler is free to work it out in two ways, and a
+// vector on a tie (a projection of half the other vector) could then be taken back and forth.
+// Nothing when a length is zero or not finite, or is made so by the rounding: the vectors then span no lattice
+// that the arithmetic can tell.
+// ---------------------------------------------------------------------------------------------------------------------
+std::optional<double3x3> pairReducedBasis(const double3x3& basis)
+{
+  std::array<double3, 3> vectors = {basis[0], basis[1], basis[2]};
+  std::array<double, 3> lengthSquared{};
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    volatile double stored = double3::dot(vectors[i], vectors[i]);
+    lengthSquared[i] = stored;
+    if (!isFiniteValue(lengthSquared[i]) || !(lengthSquared[i] > 0.0)) return std::nullopt;
+  }
+
+  for (bool changed = true; changed;)
+  {
+    changed = false;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      for (std::size_t j = 0; j < 3; ++j)
+      {
+        if (i == j) continue;
+        const double multiple = std::rint(double3::dot(vectors[i], vectors[j]) / lengthSquared[j]);
+        if (!isFiniteValue(multiple)) return std::nullopt;
+        if (multiple == 0.0) continue;
+
+        const double3 shorter = vectors[i] - multiple * vectors[j];
+        volatile double stored = double3::dot(shorter, shorter);
+        const double shorterLengthSquared = stored;
+        if (!isFiniteValue(shorterLengthSquared) || !(shorterLengthSquared > 0.0)) return std::nullopt;
+        if (shorterLengthSquared < lengthSquared[i])
+        {
+          vectors[i] = shorter;
+          lengthSquared[i] = shorterLengthSquared;
+          changed = true;
+        }
+      }
+    }
+  }
+  return double3x3(vectors[0], vectors[1], vectors[2]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Triclinic (aP) standardization: Niggli-reduce the reciprocal cell, then bring the reciprocal angles to an
 // all-acute (aP3) or all-obtuse (aP2) form (HPKOT section on the aP lattice).
-// Returns (extended-Bravais symbol, standardized real conventional cell in columns).
+// Returns (extended-Bravais symbol, standardized real conventional cell in columns), or nothing when the reciprocal
+// cell cannot be reduced.
 // ---------------------------------------------------------------------------------------------------------------------
-std::pair<std::string, double3x3> standardizeTriclinic(const double3x3& conventionalCell)
+std::optional<std::pair<std::string, double3x3>> standardizeTriclinic(const double3x3& conventionalCell)
 {
   // Niggli-reduce the reciprocal lattice.
   double3x3 reciprocal0 = reciprocalLattice(conventionalCell);
-  SKSymmetryCell reciprocalCell = SKSymmetryCell::createFromUnitCell(reciprocal0);
-  auto reduced = reciprocalCell.computeReducedNiggliCellAndChangeOfBasisMatrix();
-
-  double3x3 reciprocal2 = reciprocal0;
-  if (reduced)
+  auto reduced = SKSymmetryCell::createFromUnitCell(reciprocal0).computeReducedNiggliCellAndChangeOfBasisMatrix();
+  if (!reduced)
   {
-    // Reduced (oriented) reciprocal vectors: B_reduced = B_0 * M, with M the integer change-of-basis matrix.
-    reciprocal2 = reciprocal0 * double3x3(reduced->second.transformation);
+    // The Niggli reduction changes a vector by one other vector at a time and gives up after a fixed number of such
+    // steps, so it does not get through a cell that is sheared by more than some thousands of its own vectors (a
+    // valid cell: a = (1, 0, 0), b = (20000, 1, 0), c = (0, 0, 1) has volume 1). The reciprocal cell was then used as
+    // it was given, and the labelled points, those of a reduced cell, lay thousands of reciprocal lattice vectors
+    // outside the first Brillouin zone.
+    // The lattice is first given a basis close to the reduced one by whole multiples, which the Niggli reduction
+    // then has a few steps to finish. The cell itself comes first: its vectors are the numbers that were given, and
+    // whole multiples of them are exact up to the rounding of the result, whereas the reciprocal vectors of a
+    // sheared cell are small differences of products of its long vectors and have lost the digits of the shear.
+    // The reciprocal basis of the result is then reduced in the same way, with multiples that are small.
+    // A cell that is still not reduced has no path: the points of the tables are not those of an unreduced cell.
+    // (All of this only after the plain reduction has failed, so that every cell it does reduce keeps the basis it
+    // had: a lattice of higher symmetry than its space group has several reduced bases, and the one that is found
+    // depends on the start.)
+    const std::optional<double3x3> reducedCell = pairReducedBasis(conventionalCell);
+    if (!reducedCell) return std::nullopt;
+    const std::optional<double3x3> preReduced = pairReducedBasis(reciprocalLattice(*reducedCell));
+    if (!preReduced) return std::nullopt;
+    reciprocal0 = *preReduced;
+    reduced = SKSymmetryCell::createFromUnitCell(reciprocal0).computeReducedNiggliCellAndChangeOfBasisMatrix();
+    if (!reduced) return std::nullopt;
   }
+
+  // Reduced (oriented) reciprocal vectors: B_reduced = B_0 * M, with M the integer change-of-basis matrix.
+  const double3x3 reciprocal2 = reciprocal0 * double3x3(reduced->second.transformation);
   double3x3 realCell2 = reciprocalLattice(reciprocal2);
 
   // Choose the axis permutation M2 that makes the |k_i k_j cos(k_angle)| product smallest.
@@ -223,7 +307,7 @@ std::pair<std::string, double3x3> standardizeTriclinic(const double3x3& conventi
                      recipFinal.gamma <= rightAngleTolerance)
                         ? "aP2"
                         : "aP3";
-  return {ext, realCellFinal};
+  return std::make_pair(ext, realCellFinal);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -283,6 +367,16 @@ double3x3 standardizeCellChoice(const std::string& bravais, const double3x3& con
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Determine the extended (case-specific) Bravais-lattice symbol.
+//
+// 'threshold' is not used, and that is meant. The cases are told apart by the sharp conditions of the tables
+// (c <= a, 1/a^2 > 1/b^2 + 1/c^2, ...), the conditions under which the points of a case are those of the first
+// Brillouin zone of the cell. Used as a tolerance in these comparisons, the threshold would give a cell within it of
+// a boundary the case of the other side, whose points are not those of its zone, and it would change the symbol that
+// such cells get today. The parameter has the name and the default (1e-7) of the 'threshold' of SeeK-path, the
+// implementation of these tables by their authors, where it does not enter the choice of the case either: it sets
+// how near a boundary a warning about an edge case is given. There is no channel for a warning here, and nothing
+// has read the value since the function was written. It is kept in the signature so that the callers, and a later
+// report of edge cases, need no new one.
 // ---------------------------------------------------------------------------------------------------------------------
 std::string extendedBravaisSymbol(const std::string& bravais, std::size_t number, const CellParameters& p,
                                   double threshold)
@@ -837,8 +931,14 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
 
   // a cell without volume has no reciprocal lattice: the path came back with points and cells that are not numbers
   {
+    // (finiteness is asked of the bits: this is compiled with fast floating-point arithmetic, under which an entry
+    // that is not a number passes the comparisons below as the optimiser sees fit, and an infinite one, or finite
+    // ones whose product overflows, give edges and a determinant that satisfy them)
+    if (!isFiniteMatrix(conventionalCell)) return std::nullopt;
     const double edges = conventionalCell[0].length() * conventionalCell[1].length() * conventionalCell[2].length();
-    if (!(edges > 0.0) || !(std::abs(conventionalCell.determinant()) > 1.0e-12 * edges)) return std::nullopt;
+    const double determinant = conventionalCell.determinant();
+    if (!isFiniteValue(edges) || !isFiniteValue(determinant)) return std::nullopt;
+    if (!(edges > 0.0) || !(std::abs(determinant) > 1.0e-12 * edges)) return std::nullopt;
   }
 
   char family = crystalFamilyLetter(spaceGroupNumber);
@@ -851,9 +951,10 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
   double3x3 usedConventionalCell = conventionalCell;
   if (bravais == "aP")
   {
-    auto [extAP, standardizedCell] = standardizeTriclinic(conventionalCell);
-    ext = extAP;
-    usedConventionalCell = standardizedCell;
+    const auto standardized = standardizeTriclinic(conventionalCell);
+    if (!standardized) return std::nullopt;
+    ext = standardized->first;
+    usedConventionalCell = standardized->second;
     params = cellParameters(usedConventionalCell);
   }
   else
@@ -891,6 +992,22 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
   result.conventionalToPrimitiveTransformation = P;
   result.conventionalToAnalyzedTransformation = usedConventionalCell.inverse() * conventionalCell;
 
+  // A cell of finite entries and with a volume can still be beyond the arithmetic: the products of two lattice
+  // vectors that the inverse is made of overflow for a cell of 1e160 by 1e160 by 1e-100, say. What comes out is
+  // then not a path.
+  if (!isFiniteMatrix(result.conventionalCell) || !isFiniteMatrix(result.primitiveCell) ||
+      !isFiniteMatrix(result.primitiveReciprocalCell) || !isFiniteMatrix(result.conventionalToAnalyzedTransformation))
+  {
+    return std::nullopt;
+  }
+  for (const SKKVector& kv : result.kPoints)
+  {
+    if (!isFiniteValue(kv.coordinates.x) || !isFiniteValue(kv.coordinates.y) || !isFiniteValue(kv.coordinates.z))
+    {
+      return std::nullopt;
+    }
+  }
+
   return result;
 }
 
@@ -899,6 +1016,18 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 unitCell,
                                               bool allowPartialOccupancies, double symmetryPrecision,
                                               bool withTimeReversal, double threshold)
 {
+  // (what is not a finite number is not handed to the search for the symmetry: it has no space group, and the
+  // search is not written for it)
+  if (!isFiniteMatrix(unitCell) || !isFiniteValue(symmetryPrecision)) return std::nullopt;
+  for (const auto& [position, type, occupancy] : atoms)
+  {
+    if (!isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z) ||
+        !isFiniteValue(occupancy))
+    {
+      return std::nullopt;
+    }
+  }
+
   std::optional<SKSpaceGroup::FoundSpaceGroupInfo> found =
       SKSpaceGroup::findSpaceGroup(unitCell, atoms, allowPartialOccupancies, symmetryPrecision);
   if (!found) return std::nullopt;

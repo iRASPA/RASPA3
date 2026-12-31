@@ -43,6 +43,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> ParallelTemperingSwap(Ran
 ///  - solute tempering with a flexible molecule in an open ensemble: the intramolecular configuration integral
 ///    of the scaled Hamiltonians is not known. (Across temperatures it is computed, see
 ///    'Preparation::prepareIdealGasReferences'; the swap refuses a pair of temperatures that was not prepared.)
+///  - mutual polarization and the many-body energies of PHAST: the swap has no term for their energy under the
+///    Hamiltonian of the other replica.
 std::optional<std::string> parallelTemperingUnsupportedReason(const System& system, bool soluteTempering,
                                                               bool sharedTemplate = false);
 
@@ -53,7 +55,8 @@ std::optional<double> ParallelTemperingLogAcceptance(const System& systemA, cons
 
 /// Solute tempering: E_target(X) - E_holder(X) for the configuration X held by 'holder' (the energy change
 /// of switching the solute Hamiltonian at fixed positions). Zero when the replicas share the same solute
-/// scaling; empty when an energy routine reports an overlap. Exposed so tests can check it.
+/// scaling; empty when an energy routine reports an overlap, and with mutual polarization or PHAST many-body
+/// energies. Exposed so tests can check it.
 std::optional<double> ParallelTemperingSoluteHamiltonianChange(const System &holder, const System &target);
 
 /**

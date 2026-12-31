@@ -340,6 +340,81 @@ bool hullInFrontOf(const std::vector<double3>& t, const double3& rightwards, con
   return true;
 }
 
+// The planes bounding the patch of a probe pinched between two atoms: the contacts 'a' and 'b' are all but opposite
+// and corners in a row of the hull of the contacts, every other contact being to one side of the plane through the
+// two. The patch is the wedge about the axis of the two from the other contact furthest round it one way to the one
+// furthest the other way, each of its two planes given once with either of the two. False where that wedge has no
+// width: fewer than two other contacts apart from the axis, or all of them at one angle about it.
+//
+// The plane through the two is a side of the hull, and it turns about their axis with their last digits: it goes
+// through the direction both lean to, the sum of two directions that all but cancel. Whatever it is, it is not what
+// bounds the surface. The two atoms cut one another in a circle of all but no radius about their axis, the crease
+// the probe rolls in between them, and this corner is one end of the stretch of it that no other atom covers. The
+// other end is a hair away, where the crease runs into the first of the other atoms, and the probe resting there
+// takes from this one's patch all that is beyond the plane halfway between the two positions, as this one does
+// from that one's ('vertexTerms'). That plane goes through the axis, the two positions being on a circle about it,
+// and through the direction to that atom, being as far from its centre the one as the other. What the two patches
+// keep between them is the wedge between the other contacts, whichever way the plane through the two faces; and
+// with the two exactly opposite that wedge is the hull itself (the edges 'from the one to the other by the
+// contacts furthest to either side', at the end of 'hullOfManyContacts').
+//
+// The clipping cannot be left to the other end. Where the crease is short enough that the plane through the two
+// is not known, the other end is the same corner to the tolerance corners are told apart by, or a corner that is
+// dropped for resting on three atoms too near one plane; so the wedge is given here, and a corner that is kept at
+// the other end takes nothing from it and keeps nothing itself.
+//
+// 'towards' is a direction the other contacts are in front of and the axis is all but square to: the angles about
+// the axis are taken from it, and are within a quarter turn of it either way.
+bool wedgeBetweenOpposite(const std::vector<double3>& t, std::size_t a, std::size_t b, const double3& towards,
+                          double pairTolerance, std::vector<double3>& normals,
+                          std::vector<std::pair<std::size_t, std::size_t>>& pairs)
+{
+  normals.clear();
+  pairs.clear();
+
+  const double3 axis = (t[a] - t[b]).normalized();
+  const double3 reference = (towards - double3::dot(towards, axis) * axis).normalized();
+  const double3 sideways = double3::cross(axis, reference);
+
+  std::size_t first = a;
+  std::size_t last = a;
+  double least = std::numeric_limits<double>::max();
+  double most = -std::numeric_limits<double>::max();
+  for (std::size_t c = 0; c < t.size(); ++c)
+  {
+    if (c == a || c == b) continue;
+    const double3 across = t[c] - double3::dot(t[c], axis) * axis;
+    if (across.length() < pairTolerance) continue;  // (all but in the direction of one of the two)
+    const double angle = std::atan2(double3::dot(across, sideways), double3::dot(across, reference));
+    if (angle < least)
+    {
+      least = angle;
+      first = c;
+    }
+    if (angle > most)
+    {
+      most = angle;
+      last = c;
+    }
+  }
+  if (first == last) return false;
+
+  // (the angles go up counter-clockwise about the axis: a direction between the two is in front of both planes)
+  const double3 fromFirst = double3::cross(axis, t[first]).normalized();
+  const double3 uptoLast = double3::cross(t[last], axis).normalized();
+  for (const std::size_t end : {a, b})
+  {
+    normals.push_back(fromFirst);
+    pairs.emplace_back(end, first);
+  }
+  for (const std::size_t end : {a, b})
+  {
+    normals.push_back(uptoLast);
+    pairs.emplace_back(end, last);
+  }
+  return true;
+}
+
 // The planes bounding the concave patch of a probe resting on four atoms or more: the great circles through the
 // pairs of contact directions that are edges of their spherical convex hull, each facing the hull. False where the
 // directions bound no patch; true with no plane at all where they lie in no hemisphere (a probe held between atoms
@@ -356,8 +431,13 @@ bool hullInFrontOf(const std::vector<double3>& t, const double3& rightwards, con
 // round and a sliver where they leave more than half the circle open; contacts that are on both sides of the
 // plane all the same, and all the way round, are in no hemisphere, and are asked for first. Contacts that are not
 // within the tolerance of one plane have the hull of their points in the plane they are projected on from the
-// centre, which has no tolerance (see there). The plane through two directions all but parallel or opposite turns
-// with the last digits of them, and is left out.
+// centre, which has no tolerance (see there). The plane through two directions all but parallel turns with the
+// last digits of them, and is left out: the two are one corner of the hull, and the planes of the corners next to
+// it bound the same patch to what the directions are known. Two directions all but opposite that are corners in a
+// row are another matter: the plane through them turns with their last digits too, but it is a side of the hull,
+// half a circle long, that nothing else stands in for. The probe is pinched between two atoms there, and the patch
+// is the wedge about the axis of the two between the other contacts ('wedgeBetweenOpposite'), which has no width
+// where the contacts are all within the tolerance of one plane: no patch.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
@@ -529,11 +609,43 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
           const std::size_t b = hull[(i + 1) % hull.size()];
           const double3 normal = double3::cross(t[a], t[b]);
           const double length = normal.length();
-          if (length < pairTolerance) continue;  // (two contacts all but in one direction)
+          if (length < pairTolerance)
+          {
+            // Two corners in a row that are all but opposite, a contact next to one end with the other end: as for
+            // two ends that are opposite, there is no patch. Left out like two contacts in one direction, the
+            // planes that were kept bounded a hemisphere.
+            if (double3::dot(t[a], t[b]) < 0.0) return false;
+            continue;  // (two contacts all but in one direction)
+          }
           normals.push_back(normal * (1.0 / length));
           pairs.emplace_back(a, b);
         }
         return !normals.empty();
+      }
+
+      // Contacts that go all the way round by less than their directions are known. Whether the widest gap is
+      // half a turn is asked above to the rounding of an angle, 1e-9, and the directions are known to no better
+      // than 'pairTolerance', four hundred times that: in between, the two contacts across the gap are closer to
+      // opposite than they are known, and the ring is closed by the numbers and open for all that is known of it.
+      // The plane through the two, which is the side of the hull across the gap, was left out and the others
+      // kept, which are all but the plane of the ring: a hemisphere, for four contacts at 0, 60, 120 and 180
+      // degrees less 5e-8, all 1.5e-7 above the plane, and with it a share of the derivative for a vertex that
+      // moves at one over that height. The probe is pinched between the two, and its patch is the wedge about
+      // their axis between the other contacts ('wedgeBetweenOpposite'): those are all to one side of the two and
+      // within the tolerance of one plane with them, a wedge of no width. There is no patch, as for the ends of an
+      // open arc that are opposite, and it is asked in the same way, by the plane of the two and not by the gap.
+      // For two contacts at heights h and h' over the plane of the ring and a gap g between their angles round it,
+      //
+      //   |t x t'|^2 = sin^2 g + sin^2 (h + h')    (to the squares of the heights, for g near half a turn),
+      //
+      // so that a pair closer to opposite than 'pairTolerance' has a gap within 'pairTolerance' of half a turn,
+      // on either side of it, and a gap further than that from half a turn has a plane that is known. Which side
+      // of half a turn the rounding puts such a gap on therefore decides nothing: it is refused here and there.
+      for (std::size_t i = 0; i < touching; ++i)
+      {
+        const double3& here = t[order[i]];
+        const double3& next = t[order[(i + 1) % touching]];
+        if (double3::dot(here, next) < 0.0 && double3::cross(here, next).length() < pairTolerance) return false;
       }
 
       double sense = 0.0;
@@ -599,6 +711,15 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
       const std::size_t b = corners[(i + 1) % corners.size()];
       const double3 normal = double3::cross(t[a], t[b]);
       const double length = normal.length();
+      // Two contacts all but in one direction, which are one corner. Two all but opposite come here as well, but
+      // only with a corner taken out between them, no two in a row round the ring being that (they were refused
+      // above). That corner is above the side from the one to the other where the side passes it: with the two at
+      // heights h and h' over the plane of the ring, a gap g apart, and the corner at height k, an angle f on from
+      // the first, k sin g > (h + h') sin f. The side leans from the plane of the ring by (h + h') / sin g, away
+      // from that corner, which is therefore less than k / sin f, the tolerance the contacts are in one plane by:
+      // the plane left out is the plane of the ring to what is known, and the planes of the other corners bound
+      // the same hemisphere without it. (Opposite to the last digit, in a ring that is in one plane by symmetry,
+      // the corner is taken out by the sign of a rounding error and the plane has no digits at all.)
       if (length < pairTolerance) continue;
       normals.push_back(normal * (1.0 / length));
       pairs.emplace_back(a, b);
@@ -669,7 +790,19 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
           const std::size_t b = hull[(i + 1) % hull.size()];
           const double3 normal = double3::cross(t[a], t[b]);
           const double length = normal.length();
-          if (length < pairTolerance) continue;  // (two contacts all but in one direction)
+          if (length < pairTolerance)
+          {
+            if (double3::dot(t[a], t[b]) > 0.0) continue;  // (two contacts all but in one direction)
+            // Two corners in a row that are all but opposite, both on the rim of the cap: the side between them
+            // is half a great circle, the one side of this hull that has every other contact in front of it. It
+            // was left out like two contacts all but in one direction. Of (1, 0, 1e-7), (-1, 0, 1e-7),
+            // (0.5, 0.7, 0.51) and (-0.5, 0.5, 0.71), a hull of three corners, two planes were left, too few, and
+            // the vertex was dropped with its shell; with a fifth contact three planes were left, all but one
+            // plane, and the patch was a hemisphere. It is the wedge between the other contacts: 0.65 steradians
+            // of the first (between the third contact and the fourth), which is what the two ends of the crease
+            // between the two atoms carry together where they are far enough apart to be two corners.
+            return wedgeBetweenOpposite(t, a, b, inside, pairTolerance, normals, pairs);
+          }
           normals.push_back(normal * (1.0 / length));
           pairs.emplace_back(a, b);
         }

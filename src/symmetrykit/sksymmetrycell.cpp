@@ -21,6 +21,33 @@ namespace
 {
 using Atom = std::tuple<double3, std::size_t, double>;
 
+// A fractional position without its whole cells: the same point of the crystal, with every coordinate between -1 and 1
+// and of the sign it had. A coordinate less its integer part is exact, and one between -1 and 1 is left as it is.
+//
+// This is taken before anything is done with a position. The further a coordinate is from the cell the fewer digits
+// it has after the point, and a position that is moved is rounded to those: at 2^50 a translation of 0.1 is lost,
+// from 2^53 on every one is, and the image of the atom was then the atom itself. Any translation was a symmetry of
+// such an atom, and the atom was the match of the images of others in its bin. (Taking the fraction of the image, or of
+// both sides of a difference, comes too late for that.) Nor can what is left leave the range of a double: the sum
+// of two such coordinates did, in a rotation with a row 1, 1, 0, and a symmetry was none.
+// (Each is read back from memory. The file is compiled with -ffast-math, and in a difference of two positions the
+// compiler took the difference of the coordinates first and the whole cells off that, which is what this is to avoid.)
+double3 withoutWholeCells(const double3& position)
+{
+  const auto fraction = [](double coordinate)
+  {
+    const volatile double exact = coordinate - std::trunc(coordinate);
+    return exact;
+  };
+  return double3(fraction(position.x), fraction(position.y), fraction(position.z));
+}
+
+std::vector<Atom> withoutWholeCells(std::vector<Atom> atoms)
+{
+  for (Atom& atom : atoms) std::get<0>(atom) = withoutWholeCells(std::get<0>(atom));
+  return atoms;
+}
+
 // The atoms binned by their wrapped fractional position. The tests of a candidate symmetry operation ask, for every
 // atom, whether an atom of its type lies within the precision of the atom's image, and read that from the bin of
 // the image and the bins around it instead of from a pass over every atom, which made each test cost the square of
@@ -30,7 +57,7 @@ using Atom = std::tuple<double3, std::size_t, double>;
 // share of the volume wide, so that few atoms are looked at. A query may ask for any tolerance up to the grid's.
 struct AtomGrid
 {
-  const std::vector<Atom>& atoms;
+  std::vector<Atom> atoms;  // without their whole cells: the images are made of these
   double3x3 unitCell;
   std::array<std::int32_t, 3> bins{1, 1, 1};
   // how near a bin's face, in bins, a point has to be for a match of it to lie in the bin beyond that face
@@ -38,11 +65,16 @@ struct AtomGrid
   std::vector<std::size_t> first;    // where each bin's atoms start in 'ordered', with one entry past the last bin
   std::vector<std::size_t> ordered;  // the atom indices, bin by bin
 
-  AtomGrid(const std::vector<Atom>& atoms, const double3x3& unitCell, double tolerance)
-      : atoms(atoms), unitCell(unitCell)
+  AtomGrid(const std::vector<Atom>& given, const double3x3& unitCell, double tolerance)
+      : atoms(withoutWholeCells(given)), unitCell(unitCell)
   {
+    // A cell or a tolerance that is not a finite number is binned as a cell without volume is: in one bin, which
+    // every query then goes through. The volume was only compared with zero, which says nothing of a NaN or an
+    // infinity here (the file is compiled with -ffast-math), and the number of bins along an axis was converted
+    // to an integer whatever it was: the conversion of a NaN is anything at all, no bins among them, after which
+    // the atoms were written outside the two arrays below.
     const double volume = std::fabs(unitCell.determinant());
-    if (volume > 0.0 && !atoms.empty())
+    if (isFiniteValue(volume) && isFiniteValue(tolerance) && volume > 0.0 && !atoms.empty())
     {
       const double3x3 inverse = unitCell.inverse();
       const double width = std::max(tolerance, std::cbrt(volume / double(atoms.size())));
@@ -51,8 +83,11 @@ struct AtomGrid
         // the perpendicular width of the cell along axis k is one over the length of row k of the inverse
         const double rowLength =
             std::sqrt(inverse[0][k] * inverse[0][k] + inverse[1][k] * inverse[1][k] + inverse[2][k] * inverse[2][k]);
+        // (a finite cell can still have an inverse that is not: one bin along that axis)
+        const double count = std::floor(1.0 / (rowLength * width));
+        if (!isFiniteValue(count)) continue;
         // at most 64 along an axis, a quarter of a million bins in all; beyond that the bins hold more than an atom
-        bins[k] = static_cast<std::int32_t>(std::clamp(std::floor(1.0 / (rowLength * width)), 1.0, 64.0));
+        bins[k] = static_cast<std::int32_t>(std::clamp(count, 1.0, 64.0));
         // the tolerance across the cell in bins, with a little to spare for the rounding of the comparisons
         margin[k] = (1.01 * tolerance * rowLength + 1.0e-12) * bins[k];
       }
@@ -68,12 +103,31 @@ struct AtomGrid
     for (std::size_t i = 0; i < atoms.size(); ++i) ordered[next[binOf(cellOf(std::get<0>(atoms[i])))]++] = i;
   }
 
+  // Whether a position has a bin. One that is not finite wraps to a coordinate that is not a number, and the
+  // conversion of that to the index of a bin is anything at all, a bin before the first among them, where the grid
+  // then wrote and read. (It is asked before the position is wrapped, which compares it with one, and is read off the
+  // bits, 'isFiniteValue': a comparison with a NaN is whatever the optimiser makes of it under -ffast-math. The three
+  // coordinates are asked one by one: the sum of their magnitudes, which was asked in their place, is beyond the
+  // range for some that are within it.)
+  static bool hasBin(const double3& position)
+  {
+    return isFiniteValue(position.x) && isFiniteValue(position.y) && isFiniteValue(position.z);
+  }
+
+  // The bin along an axis of 'count' bins of a wrapped coordinate times that count, held to the bins there are at
+  // both ends (it was from above only), and before it is converted.
+  static std::int32_t binAlongAxis(double scaled, std::int32_t count)
+  {
+    return static_cast<std::int32_t>(std::clamp(scaled, 0.0, static_cast<double>(count - 1)));
+  }
+
+  // (an atom without a bin is filed in the first: the functions that make a grid give it no such atom)
   std::array<std::int32_t, 3> cellOf(const double3& position) const
   {
+    if (!hasBin(position)) return {0, 0, 0};
     const double3 wrapped = double3::fract(position);
-    return {std::min(bins[0] - 1, static_cast<std::int32_t>(wrapped.x * bins[0])),
-            std::min(bins[1] - 1, static_cast<std::int32_t>(wrapped.y * bins[1])),
-            std::min(bins[2] - 1, static_cast<std::int32_t>(wrapped.z * bins[2]))};
+    return {binAlongAxis(wrapped.x * bins[0], bins[0]), binAlongAxis(wrapped.y * bins[1], bins[1]),
+            binAlongAxis(wrapped.z * bins[2], bins[2])};
   }
 
   std::size_t binOf(const std::array<std::int32_t, 3>& cell) const
@@ -85,6 +139,9 @@ struct AtomGrid
   // unless any type will do.
   std::optional<double3> nearest(const double3& position, std::size_t type, bool anyType, double tolerance) const
   {
+    // a point that is not a number is near no atom (its distances, not numbers either, compared as a match)
+    if (!hasBin(position)) return std::nullopt;
+
     // the bins to look in along each axis: the point's own, and the one beyond each face of it that the point is
     // within the margin of. A match is within the tolerance of the point on every axis, so a point further than
     // that from a face has its matches on its own side of it; the bins are wider than the tolerance, so for most
@@ -96,7 +153,7 @@ struct AtomGrid
     {
       const std::int32_t n = bins[k];
       const double scaled = wrapped[k] * n;
-      const std::int32_t centre = std::min(n - 1, static_cast<std::int32_t>(scaled));
+      const std::int32_t centre = binAlongAxis(scaled, n);
       const std::int32_t lower = (centre + n - 1) % n;
       const std::int32_t upper = (centre + 1) % n;
       around[k][0] = centre;
@@ -126,7 +183,8 @@ struct AtomGrid
             dr.y -= std::rint(dr.y);
             dr.z -= std::rint(dr.z);
             const double distanceSquared = (unitCell * dr).length_squared();
-            if (distanceSquared < closestDistanceSquared)
+            // (that of a cell whose products leave the range is no distance; asked last, of the few that compare)
+            if (distanceSquared < closestDistanceSquared && isFiniteValue(distanceSquared))
             {
               closestDistanceSquared = distanceSquared;
               closest = dr;
@@ -138,6 +196,32 @@ struct AtomGrid
     return closest;
   }
 };
+
+bool isFinite(const double3& vector)
+{
+  return isFiniteValue(vector.x) && isFiniteValue(vector.y) && isFiniteValue(vector.z);
+}
+
+bool isFinite(const double3x3& matrix) { return isFinite(matrix[0]) && isFinite(matrix[1]) && isFinite(matrix[2]); }
+
+// Whether a search over the atoms is made with numbers: the cell, the tolerance and the positions of the atoms. On
+// anything else the test of an operation has no answer. Its comparisons, of a distance that is not a number with
+// the tolerance, are whatever the optimiser makes of them under -ffast-math, and they came out as a match: a
+// translation was a symmetry of an atom without a position, and was refined to a translation that is not a number.
+// The values are read off their bits ('isFiniteValue').
+bool isFiniteInput(const double3x3& unitCell, double tolerance, const std::vector<Atom>& atoms)
+{
+  return isFinite(unitCell) && isFiniteValue(tolerance) &&
+         std::ranges::all_of(atoms, [](const Atom& atom) { return isFinite(std::get<0>(atom)); });
+}
+
+// Whether two points are within the tolerance of each other, from the square of their distance. They are not where
+// the distance or the tolerance is not a finite number, which compared as a match (see 'isFiniteInput'). That is
+// asked last, so that only the few pairs that compare as a match pay for it.
+bool isWithin(double distanceSquared, double tolerance)
+{
+  return distanceSquared < tolerance * tolerance && isFiniteValue(distanceSquared) && isFiniteValue(tolerance);
+}
 
 // Whether the image of every atom under an operation lies within the precision of an atom of its type (of any atom,
 // when partial occupancies are allowed).
@@ -161,10 +245,11 @@ std::optional<double3> refinedTranslationOn(const AtomGrid& grid, const double3&
   // without atoms there is nothing to refine on; the mean below was 0 / 0
   if (grid.atoms.empty()) return translationVector;
 
+  const double3 translation = withoutWholeCells(translationVector);
   double3 offsetSum(0.0, 0.0, 0.0);
   for (const Atom& atom : grid.atoms)
   {
-    const std::optional<double3> closest = grid.nearest(rotationMatrix * std::get<0>(atom) + translationVector,
+    const std::optional<double3> closest = grid.nearest(rotationMatrix * std::get<0>(atom) + translation,
                                                         std::get<1>(atom), allowPartialOccupancies, tolerance);
     if (!closest) return std::nullopt;
     offsetSum += *closest;
@@ -371,11 +456,11 @@ bool SKSymmetryCell::isOverlap(double3 a, double3 b, double3x3 lattice, double s
   // the signed fractional difference: a component-wise absolute value before the wrap flips the relative signs of
   // the components (0.01, -0.99 wraps to 0.01, 0.01 but |.| gives 0.01, 0.99 and then 0.01, -0.01), which in a
   // non-orthogonal cell changes the Cartesian distance
-  double3 dr = a - b;
+  double3 dr = withoutWholeCells(a) - withoutWholeCells(b);
   dr.x -= std::rint(dr.x);
   dr.y -= std::rint(dr.y);
   dr.z -= std::rint(dr.z);
-  if ((lattice * dr).length_squared() < symmetryPrecision * symmetryPrecision)
+  if (isWithin((lattice * dr).length_squared(), symmetryPrecision))
   {
     return true;
   }
@@ -387,6 +472,13 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
     const std::vector<std::tuple<double3, std::size_t, double>>& atoms, double3x3 unitCell,
     bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
+  // A cell, a precision or a position that is not a finite number has no translations to look for: the cell comes
+  // back as it was given, as it does when there are no atoms to compare.
+  if (!isFiniteInput(unitCell, symmetryPrecision, atoms) || !isFiniteInput(unitCell, symmetryPrecision, reducedAtoms))
+  {
+    return unitCell;
+  }
+
   // Two points closer than the precision are found by taking their fractional difference to the nearest integer,
   // component by component. That is the nearest image as long as every perpendicular width of the cell is more
   // than twice the precision (a component of the difference of two such points is their distance over that width
@@ -415,7 +507,10 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
         const auto onReducedBasis = [&](const std::vector<std::tuple<double3, std::size_t, double>>& given)
         {
           std::vector<std::tuple<double3, std::size_t, double>> moved = given;
-          for (auto& atom : moved) std::get<0>(atom) = double3::fract(toReduced * std::get<0>(atom));
+          for (auto& atom : moved)
+          {
+            std::get<0>(atom) = double3::fract(toReduced * withoutWholeCells(std::get<0>(atom)));
+          }
           return moved;
         };
         return findSmallestPrimitiveCell(onReducedBasis(reducedAtoms), onReducedBasis(atoms), reduced.value(),
@@ -430,7 +525,7 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
   {
     // wide enough for the refinement at twice the precision below
     const AtomGrid grid(atoms, unitCell, 2.0 * symmetryPrecision);
-    double3 origin = std::get<0>(reducedAtoms[0]);
+    const double3 origin = withoutWholeCells(std::get<0>(reducedAtoms[0]));
 
     for (std::size_t i = 1; i < reducedAtoms.size(); i++)
     {
@@ -443,7 +538,7 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
       // subgroup of the cubic one. The translation is averaged over all atoms first, at the precision and where
       // the pair misses that by its own error at twice the precision, and then held to the precision, as the
       // translations of the other operations are ('primitiveTranslationVectors').
-      double3 vec = std::get<0>(reducedAtoms[i]) - origin;
+      double3 vec = withoutWholeCells(std::get<0>(reducedAtoms[i])) - origin;
       std::optional<double3> refined =
           refinedTranslationOn(grid, vec, SKRotationMatrix::identity, allowPartialOccupancies, symmetryPrecision);
       if (!refined)
@@ -534,7 +629,27 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
             // inverse is nearly integer
             double3x3 temp = relativeLattice.inverse();
             const int3x3 temp2 = temp.toInt3x3();
-            return unitCell * double3x3(temp2).inverse();
+
+            // The cell that is returned is the given one divided by those integers, and it is the primitive cell
+            // only when their determinant is the number of lattice points that the volume stands for. Translations
+            // read off noisy positions at a loose precision need not span a lattice, and the inverse is then not
+            // nearly integer: with (0.81, 0.51, 0), (0.51, 0.73, 0) and c, a third of the volume, it is 2.20, -1.54,
+            // -1.54, 2.45 in the plane, which rounds to 2, -2, -2, 2, a matrix without an inverse. The division was
+            // made whatever the integers were, and the cell came back as infinities and NaNs, or, where the
+            // determinant was another integer, as a cell of another volume. Such a triple is not divided out: it
+            // stays the smallest cell of translations found so far, which is what the search ends with when no
+            // smaller triple has integers that fit, as it does when no triple has the volume.
+            // (The determinant is taken in 64 bits: an entry is at most the number of lattice points, and a
+            // product of three of them is beyond 32 bits from some hundreds of lattice points on.)
+            const auto wide = [](int entry) { return static_cast<std::int64_t>(entry); };
+            const std::int64_t determinant =
+                wide(temp2.m11) * (wide(temp2.m22) * wide(temp2.m33) - wide(temp2.m23) * wide(temp2.m32)) -
+                wide(temp2.m12) * (wide(temp2.m21) * wide(temp2.m33) - wide(temp2.m23) * wide(temp2.m31)) +
+                wide(temp2.m13) * (wide(temp2.m21) * wide(temp2.m32) - wide(temp2.m22) * wide(temp2.m31));
+            if (static_cast<std::size_t>(determinant < 0 ? -determinant : determinant) == (size - 2))
+            {
+              return unitCell * double3x3(temp2).inverse();
+            }
           }
         }
       }
@@ -548,9 +663,13 @@ bool SKSymmetryCell::testTranslationalSymmetry(double3 translationVector,
                                                double3x3 unitCell, bool allowPartialOccupancies,
                                                double precision = 1e-2)
 {
+  // (what is not a finite number is no symmetry: see 'isFiniteInput')
+  if (!isFinite(translationVector) || !isFiniteInput(unitCell, precision, atoms)) return false;
+
   const AtomGrid grid(atoms, unitCell, precision);
+  const double3 translation = withoutWholeCells(translationVector);
   return everyImageOnAnAtom(
-      grid, [&translationVector](const double3& position) { return position + translationVector; },
+      grid, [&translation](const double3& position) { return position + translation; },
       allowPartialOccupancies, precision);
 }
 
@@ -558,9 +677,13 @@ bool SKSymmetryCell::testSymmetry(double3 translationVector, SKRotationMatrix ro
                                   const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
                                   double3x3 unitCell, bool allowPartialOccupancies, double precision = 1e-2)
 {
+  // (what is not a finite number is no symmetry: see 'isFiniteInput')
+  if (!isFinite(translationVector) || !isFiniteInput(unitCell, precision, atoms)) return false;
+
   const AtomGrid grid(atoms, unitCell, precision);
+  const double3 translation = withoutWholeCells(translationVector);
   return everyImageOnAnAtom(
-      grid, [&](const double3& position) { return rotationMatrix * position + translationVector; },
+      grid, [&](const double3& position) { return rotationMatrix * position + translation; },
       allowPartialOccupancies, precision);
 }
 
@@ -579,11 +702,18 @@ std::vector<double3> SKSymmetryCell::primitiveTranslationVectors(
 {
   std::vector<double3> translationVectors{};
 
+  // (no translations where the cell, the precision or a position is not a finite number, as where there are no
+  // atoms: see 'isFiniteInput')
+  if (!isFiniteInput(unitCell, symmetryPrecision, atoms) || !isFiniteInput(unitCell, symmetryPrecision, reducedAtoms))
+  {
+    return translationVectors;
+  }
+
   if (reducedAtoms.size() > 0)
   {
     // wide enough for the refinement at twice the precision below
     const AtomGrid grid(atoms, unitCell, 2.0 * symmetryPrecision);
-    double3 origin = rotationMatrix * std::get<0>(reducedAtoms[0]);
+    const double3 origin = rotationMatrix * withoutWholeCells(std::get<0>(reducedAtoms[0]));
 
     for (std::size_t i = 0; i < reducedAtoms.size(); i++)
     {
@@ -594,7 +724,7 @@ std::vector<double3> SKSymmetryCell::primitiveTranslationVectors(
       //
       // The refinement at the precision has a value exactly when every atom's image has an atom of its type within
       // the precision, which is the test of the operation; a separate test used to run the same search once more.
-      double3 vec = std::get<0>(reducedAtoms[i]) - origin;
+      double3 vec = withoutWholeCells(std::get<0>(reducedAtoms[i])) - origin;
       std::optional<double3> refined =
           refinedTranslationOn(grid, vec, rotationMatrix, allowPartialOccupancies, symmetryPrecision);
       if (!refined)
@@ -621,6 +751,9 @@ std::optional<double3> SKSymmetryCell::refinedTranslation(
     const std::vector<std::tuple<double3, std::size_t, double>>& atoms, double3x3 unitCell,
     bool allowPartialOccupancies, double tolerance)
 {
+  // (nothing to refine on what is not a finite number: see 'isFiniteInput')
+  if (!isFinite(translationVector) || !isFiniteInput(unitCell, tolerance, atoms)) return std::nullopt;
+
   return refinedTranslationOn(AtomGrid(atoms, unitCell, tolerance), translationVector, rotationMatrix,
                               allowPartialOccupancies, tolerance);
 }
@@ -674,6 +807,9 @@ void sortByLengthWithinTolerance(std::vector<double3>& vectors)
 
 std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 unitCell, double symmetryPrecision = 1e-2)
 {
+  // (what is not a finite number has no reduced cell: the comparisons below say nothing of it)
+  if (!isFinite(unitCell) || !isFiniteValue(symmetryPrecision)) return std::nullopt;
+
   double3 additionalBasisVector = -(unitCell[0] + unitCell[1] + unitCell[2]);
   double4x3 extendedBasis = double4x3(unitCell[0], unitCell[1], unitCell[2], additionalBasisVector);
 
@@ -758,6 +894,9 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
 std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 unitCell,
                                                                       double symmetryPrecision = 1e-2)
 {
+  // (as in three dimensions)
+  if (!isFinite(unitCell) || !isFiniteValue(symmetryPrecision)) return std::nullopt;
+
   double3x3 lattice2D = double3x3();
   lattice2D[0] = unitCell[0];
   lattice2D[1] = unitCell[2];
@@ -853,6 +992,9 @@ SKPointSymmetrySet SKSymmetryCell::findLatticeSymmetry(double3x3 reducedLattice,
   std::vector<SKRotationMatrix> pointSymmetries{};
 
   double3x3 latticeMetricMatrix = reducedLattice.transpose() * reducedLattice;
+  // (no symmetries of a metric or a precision that is not a finite number: all of the 6960 compared as one)
+  if (!isFinite(latticeMetricMatrix) || !isFiniteValue(symmetryPrecision)) return SKPointSymmetrySet(pointSymmetries);
+
   // the cell of the lattice's metric, which every candidate is compared with, derived once: it used to be derived
   // again, with its square roots and arc-cosines, for each of the 6960 candidates
   const SKSymmetryCell metricCell = SKSymmetryCell::createFromMetricTensor(latticeMetricMatrix);
@@ -893,6 +1035,9 @@ SKPointSymmetrySet SKSymmetryCell::findLatticeSymmetry(double3x3 reducedLattice,
 bool SKSymmetryCell::checkMetricSimilarity(double3x3 transformedMetricTensor, double3x3 metricTensor,
                                            double symmetryPrecision = 1e-2)
 {
+  // (as above: what is not a finite number is similar to nothing)
+  if (!isFinite(transformedMetricTensor) || !isFinite(metricTensor) || !isFiniteValue(symmetryPrecision)) return false;
+
   return metricsSimilar(SKSymmetryCell::createFromMetricTensor(metricTensor), transformedMetricTensor,
                         symmetryPrecision);
 }
@@ -908,7 +1053,8 @@ std::vector<std::tuple<double3, std::size_t, double>> SKSymmetryCell::trim(
       atoms.begin(), atoms.end(), std::back_inserter(trimmedAtoms),
       [changeOfBasis](const std::tuple<double3, std::size_t, double>& atom) -> std::tuple<double3, std::size_t, double>
       {
-        return std::make_tuple(double3::fract(changeOfBasis * std::get<0>(atom)), std::get<1>(atom), std::get<2>(atom));
+        return std::make_tuple(double3::fract(changeOfBasis * withoutWholeCells(std::get<0>(atom))), std::get<1>(atom),
+                               std::get<2>(atom));
       });
 
   std::vector<std::size_t> overlapTable = std::vector<std::size_t>(trimmedAtoms.size());
@@ -931,7 +1077,9 @@ std::vector<std::tuple<double3, std::size_t, double>> SKSymmetryCell::trim(
         dr.x -= std::rint(dr.x);
         dr.y -= std::rint(dr.y);
         dr.z -= std::rint(dr.z);
-        if ((to * dr).length_squared() < symmetryPrecision * symmetryPrecision)
+        // (an atom whose position is not a number is a copy of no other: it was left out as a copy of the first of
+        // its type, and the space group found was that of the structure without it)
+        if (isWithin((to * dr).length_squared(), symmetryPrecision))
         {
           if (overlapTable[j] == j)
           {

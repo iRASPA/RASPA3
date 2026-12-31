@@ -188,12 +188,22 @@ bool SampledStructure::overlaps(const double3 &position, std::size_t skip) const
   const double3 fractional = this->unitCell.inverseCell * position;
   const int3 pointBin = binOfUnwrappedFractional(fractional, gridSize);
 
+  // The centre of the sphere the caller sampled on, where `skip` is an atom, and how near to it another centre is
+  // the same one: far above the rounding of a position folded into the cell and out again, far below any distance
+  // between atoms.
+  const bool onASphere = skip < this->positions.size();
+  const double3 sphereCentre = onASphere ? this->positions[skip] : double3{};
+  constexpr double sameCentre = 1.0e-6;  // Å
+
   // Only atoms within the largest contact radius can contain the point. Walk bin shells outward
-  // (wrapping periodically); all atoms in shell k are at least (k-1)·(minimum bin width) away.
+  // (wrapping periodically); all atoms in shell k are at least (k-1)·(minimum bin width) away. (With the same margin
+  // as for each atom below: another atom on the centre of the sphere can be further from the point than the largest
+  // radius by the distance between the two centres, and in a shell that begins in between.)
+  const double searchRadius = onASphere ? maximumRadius + 2.0 * sameCentre : maximumRadius;
   for (int k = 0;; ++k)
   {
     double lowerBound = static_cast<double>(k - 1) * grid.minimumBinWidth;
-    if (lowerBound > maximumRadius) break;
+    if (lowerBound > searchRadius) break;
 
     for (int ox = -k; ox <= k; ++ox)
     {
@@ -212,15 +222,41 @@ bool SampledStructure::overlaps(const double3 &position, std::size_t skip) const
           for (std::size_t j : grid.bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
           {
             double3 atomImage = grid.wrappedPositions[j] + translation;
+            const double3 delta = position - atomImage;
+            const double distanceSquared = double3::dot(delta, delta);
+
+            // Most of the atoms looked at are out of reach of the point, and are done with here. (The radius is
+            // widened for the atoms the rule below is for: one on the centre of the sphere is at the radius of
+            // the sphere from the point to within `sameCentre`, and with twice that allowed for none is passed
+            // over by rounding.)
+            const double reach = onASphere ? this->radii[j] + 2.0 * sameCentre : this->radii[j];
+            if (distanceSquared >= reach * reach) continue;
+
             // Ignore the image of `skip` that is the sphere centre the caller sampled on (the stored
             // position); other images of that atom must still be tested when 2r exceeds a cell edge.
-            if (j == skip)
+            //
+            // Another atom that stands on that same centre (an atom listed twice, or two sites at one place) is
+            // not asked for its distance to the point either: the point is at the radius of `skip` from it, to
+            // within rounding, so against a sphere of that radius the comparison below went one way or the other
+            // by the last digit of the sum of three squares, and of two equal spheres each kept about half of
+            // its points and the pair somewhere between one sphere and two. The radii decide, as they do on the
+            // exact route ('eachCapCoveringAtom') and on the brute-force one ('repeatedAtoms'): a larger sphere
+            // on the centre covers this one whole, an equal one is this sphere a second time, whose surface is
+            // counted once, on the copy with the lower index, and a smaller one covers none of it.
+            if (onASphere)
             {
-              double3 fromCentre = atomImage - this->positions[skip];
-              if (double3::dot(fromCentre, fromCentre) < 1.0e-12) continue;
+              const double3 fromCentre = atomImage - sphereCentre;
+              if (double3::dot(fromCentre, fromCentre) < sameCentre * sameCentre)
+              {
+                if (j != skip &&
+                    (this->radii[j] > this->radii[skip] || (this->radii[j] == this->radii[skip] && j < skip)))
+                {
+                  return true;
+                }
+                continue;
+              }
             }
-            double3 delta = position - atomImage;
-            if (double3::dot(delta, delta) < this->radii[j] * this->radii[j]) return true;
+            if (distanceSquared < this->radii[j] * this->radii[j]) return true;
           }
         }
       }

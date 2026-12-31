@@ -339,8 +339,11 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
         widths.x, widths.y, widths.z, requiredWidth));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
-  if (system.framework && !system.framework->bondDipoles.empty())
-    system.framework->updateBondDipoleCell(system.simulationBox);
+  // The framework keeps a cell of its own, that of one unit cell, and the atoms it was built with, and both follow the
+  // cell of the system, for every framework (and with them the bond dipoles between its fixed atoms). They followed
+  // only where the framework has such dipoles: after a run at constant pressure any other framework had the cell the
+  // run started with, and the density grid of a unit cell was written with it. (On a device they always followed.)
+  if (system.framework) system.framework->updateBondDipoleCell(system.simulationBox);
   // The reciprocal mesh and the stored rigid-framework structure factor belong to the old cell.
   system.precomputeTotalRigidEnergy();
 }

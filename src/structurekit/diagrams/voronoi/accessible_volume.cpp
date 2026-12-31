@@ -23,22 +23,31 @@ VolumeSample sampleAccessibleVolume(const PoreAccessibility& accessibility, std:
   std::size_t inaccessibleCount = 0;
   for (std::size_t s = 0; s < samples; ++s)
   {
-    PointClassification classification;
-    for (std::size_t attempt = 0; attempt < resampleLimit; ++attempt)
+    // One point a sample, and a point the classifier leaves undecided is not drawn again. It is left undecided
+    // for want of a node with room for the probe anywhere, which is said of the network and not of the point:
+    // another point comes back the same unless it falls in an atom, and to draw until one does is to count void
+    // as solid.
+    double3 fractional(random.uniform(), random.uniform(), random.uniform());
+    const PointClassification classification = accessibility.classify(accessibility.unitCell.cell * fractional);
+    if (classification.resample)
     {
-      double3 fractional(random.uniform(), random.uniform(), random.uniform());
-      classification = accessibility.classify(accessibility.unitCell.cell * fractional);
-      if (!classification.resample) break;
-    }
-    // A cell without atoms has no network to decide a point with, and nothing in the way of the probe either:
-    // every point of it is open. (With atoms an undecided point means that no node has room for the probe, and
-    // then neither has the point.)
-    if (classification.resample && accessibility.atomPositions.empty())
-    {
-      ++accessibleCount;
+      // A cell without atoms has no network to decide a point with, and nothing in the way of the probe either:
+      // every point of it is open.
+      //
+      // With atoms the point is outside every one of them, which the classifier asks first, so it is void; and
+      // with no node in a pore there is no channel for it to be part of, so it is void that cannot be reached.
+      // The network can be without such a node where there is void: a node that several vertices were gathered
+      // into has the least room of them, and none where one of them had none. Such points were dropped as solid,
+      // those drawn again that landed in an atom with them, and the void fraction of such a structure came out
+      // nought where the measured route, which takes the void from the union of the atoms and not from the
+      // nodes, has all of it inaccessible.
+      if (accessibility.atomPositions.empty())
+        ++accessibleCount;
+      else
+        ++inaccessibleCount;
       continue;
     }
-    if (classification.inside || classification.resample) continue;
+    if (classification.inside) continue;
     if (classification.accessible)
       ++accessibleCount;
     else

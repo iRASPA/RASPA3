@@ -27,13 +27,26 @@ MinimizationDofLayout buildMinimizationDofLayout(std::span<const Molecule> molec
 
   std::size_t nextDof{};
 
-  const bool mixedFramework = framework && framework->isMixed();
+  // No framework atoms: the framework has no degrees of freedom here, whatever its kind (a caller passes nought for
+  // a framework it holds fixed, and the flexible branch below then runs over no atom). A mixed framework was taken
+  // by its groups alone: their rigid groups were given six degrees of freedom each and wrote them into the table
+  // of the framework atoms, which has 'numberOfFrameworkAtoms' entries. With fewer than the framework has atoms,
+  // nought by default, that was a write beyond the table.
+  const bool mixedFramework = framework && framework->isMixed() && numberOfFrameworkAtoms > 0;
   const bool fullyFlexibleFramework =
       framework && framework->hasMobileAtoms() && !framework->isMixed();
   const bool legacyFlexibleFramework = !framework && numberOfFrameworkAtoms > 0;
 
   if (mixedFramework)
   {
+    // The groups of a mixed framework name its atoms by index, all of them: the layout is that of the whole
+    // framework or of none of it.
+    if (numberOfFrameworkAtoms != framework->atoms.size())
+    {
+      throw std::invalid_argument(
+          std::format("buildMinimizationDofLayout: {} framework atoms were given for a mixed framework of {} atoms",
+                      numberOfFrameworkAtoms, framework->atoms.size()));
+    }
     // Flexible atoms: Cartesian DOFs. Rigid groups: six-DOF blocks. Fixed: none.
     for (std::size_t atom = 0; atom < numberOfFrameworkAtoms; ++atom)
     {
@@ -47,6 +60,17 @@ MinimizationDofLayout buildMinimizationDofLayout(std::span<const Molecule> molec
     {
       const FrameworkGroup& group = framework->groups[groupIndex];
       if (!group.isRigidBody()) continue;
+      // (the groups are public data of the framework: an index beyond its atoms is refused before the six degrees
+      // of freedom of the group are given out)
+      for (const std::size_t atom : group.atoms)
+      {
+        if (atom >= numberOfFrameworkAtoms)
+        {
+          throw std::invalid_argument(std::format(
+              "buildMinimizationDofLayout: rigid group {} of the framework names atom {} of {}", groupIndex, atom,
+              numberOfFrameworkAtoms));
+        }
+      }
       const std::size_t base = nextDof;
       nextDof += 6;
       layout._rigidBodies.push_back(RigidBodyDofInfo{.moleculeIndex = 0,

@@ -24,6 +24,20 @@ double squareOver(double g, double d)
   return std::ldexp(mantissaOfG * mantissaOfG / mantissaOfD, 2 * exponentOfG - exponentOfD);
 }
 
+// The mean of the two ends of a bracket, as the sum of their halves: the sum of two ends near the largest double is
+// beyond it. The halves are read back from volatile copies, as 'isFiniteValue' reads its bits: this file is compiled
+// with -ffast-math, under which 0.5 * lower + 0.5 * upper is written as half the sum again. A bracket between 1.65e308
+// and the largest double then had an infinite middle, the search ended at its first step, and the offset that was
+// returned was infinite too: a shift of minus infinity, and no step at all.
+double midpointOf(double lower, double upper)
+{
+  volatile double halfOfLower = 0.5 * lower;
+  volatile double halfOfUpper = 0.5 * upper;
+  const double a = halfOfLower;
+  const double b = halfOfUpper;
+  return a + b;
+}
+
 // The shift of the rational function, as its distance below the lowest eigenvalue: delta = e_min - lambda > 0, the
 // root of
 //   h(delta) = delta - e_min - sum_i g_i^2 / (delta + (e_i - e_min)),
@@ -124,8 +138,8 @@ double solveShiftBelowLowest(std::span<const double> eigenvalues, std::span<cons
     // exponents, which lies strictly between ends that are more than a factor of four apart, and not the
     // geometric mean from square roots: their product is the root of a product that is below the range of a
     // double for a lower end below 1e-308, which ended the search at its first step. (Half of each end before
-    // they are added: the sum of two ends near the largest double is beyond it.)
-    double middle = 0.5 * lower + 0.5 * upper;
+    // they are added, see 'midpointOf': the sum of two ends near the largest double is beyond it.)
+    double middle = midpointOf(lower, upper);
     if (lower > 0.0 && upper > 4.0 * lower)
     {
       middle = std::ldexp(1.0, (std::ilogb(lower) + std::ilogb(upper)) / 2);
@@ -140,7 +154,7 @@ double solveShiftBelowLowest(std::span<const double> eigenvalues, std::span<cons
       upper = middle;
     }
   }
-  return 0.5 * lower + 0.5 * upper;
+  return midpointOf(lower, upper);
 }
 
 // The length of a vector, from its components in units of the largest of them. The sum of the squares of the
@@ -290,26 +304,38 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
   const double lowestActive = activeEigenvalues.front();
   const double offset = solveShiftBelowLowest(activeEigenvalues, projectedGradient);
   result.shift = lowestActive - offset;
+  // The shift lies below the lowest active eigenvalue, so no denominator is nought but that of a lowest mode
+  // without a gradient. A small one is the unstable mode near a saddle, where the shift settles within g^2/|e|
+  // of the eigenvalue: that component is the escape and is kept (the step is limited to the trust radius below).
+  // Skipping every denominator up to 'minimumEigenvalue', the zero-mode threshold, relaxed the step onto the
+  // saddle. The denominator lambda - e_i is put together from the offset below the lowest eigenvalue: taken from
+  // the shift itself, an offset smaller than the last digit of the eigenvalue was lost and the escape with it.
+  // (A denominator of nought is also that of an unstable mode whose gradient is so small that the offset
+  // g^2 / |e| is below the smallest number, from 1e-162 of the curvature down: there is no step along it then,
+  // as for a gradient that is rounding, and the escape of the driver takes the mode on.)
+  // (The distance of the eigenvalue above the lowest is read back from a volatile copy, as 'midpointOf' reads its
+  // halves: under -ffast-math the build is free to add the three numbers as (offset + e_i) - e_min, in which a small
+  // offset is lost.)
+  const auto denominatorOf = [&](std::size_t active)
+  {
+    volatile double distanceAboveLowest = activeEigenvalues[active] - lowestActive;
+    const double distance = distanceAboveLowest;
+    return -(offset + distance);
+  };
+  // Whether the step is longer than a double can hold, see below.
+  bool beyondRange = false;
   for (std::size_t active = 0; active < activeModes.size(); ++active)
   {
-    // The shift lies below the lowest active eigenvalue, so no denominator is nought but that of a lowest mode
-    // without a gradient. A small one is the unstable mode near a saddle, where the shift settles within g^2/|e|
-    // of the eigenvalue: that component is the escape and is kept (the step is limited to the trust radius below).
-    // Skipping every denominator up to 'minimumEigenvalue', the zero-mode threshold, relaxed the step onto the
-    // saddle. The denominator lambda - e_i is put together from the offset below the lowest eigenvalue: taken from
-    // the shift itself, an offset smaller than the last digit of the eigenvalue was lost and the escape with it.
-    // (A denominator of nought is also that of an unstable mode whose gradient is so small that the offset
-    // g^2 / |e| is below the smallest number, from 1e-162 of the curvature down: there is no step along it then,
-    // as for a gradient that is rounding, and the escape of the driver takes the mode on.)
-    const double denominator = -(offset + (activeEigenvalues[active] - lowestActive));
+    const double denominator = denominatorOf(active);
     if (denominator == 0.0)
     {
       continue;
     }
     // (below the normal numbers the quotient is taken from the mantissas and the exponents: the build may divide
     // by multiplying with the reciprocal, which for such a denominator is beyond the range of a double while the
-    // quotient, |e| / g along an unstable mode with a gradient of 1e-155, is not)
-    double scale = projectedGradient[active] / denominator;
+    // quotient, |e| / g along an unstable mode with a gradient of 1e-155, is not. The plain division is not made
+    // for such a denominator at all.)
+    double scale = 0.0;
     if (std::abs(denominator) < std::numeric_limits<double>::min())
     {
       int gradientExponent = 0;
@@ -318,6 +344,15 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
       const double denominatorMantissa = std::frexp(denominator, &denominatorExponent);
       scale = std::ldexp(gradientMantissa / denominatorMantissa, gradientExponent - denominatorExponent);
     }
+    else
+    {
+      scale = projectedGradient[active] / denominator;
+    }
+    if (!isFiniteValue(scale))
+    {
+      beyondRange = true;
+      break;
+    }
     for (std::size_t row = 0; row < size; ++row)
     {
       result.displacement[row] += scale * eigenSystem.eigenvector(row, activeModes[active]);
@@ -325,7 +360,11 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
   }
 
   // (the length without the squares of the components themselves, see 'lengthOf')
-  result.stepNorm = lengthOf(result.displacement);
+  if (!beyondRange)
+  {
+    result.stepNorm = lengthOf(result.displacement);
+    beyondRange = !isFiniteValue(result.stepNorm);
+  }
   result.unclampedStepNorm = result.stepNorm;
   // The step is held to the rms gradient where the surface is convex, so that it shortens as the minimum comes near.
   // With a negative mode left it is not: near a saddle the gradient is small because of the saddle, and the hold
@@ -338,6 +377,64 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
       result.negativeModes == 0
           ? std::min(options.maximumStepLength, std::pow(result.rmsGradient, options.convergenceFactor))
           : options.maximumStepLength;
+  if (beyondRange)
+  {
+    // A stiff unstable mode with little gradient: the step along it, |e| / g, is beyond the largest double from a
+    // curvature of 1e300 over a gradient of 1e-9 on (the offset g^2 / |e| is then a number still, 1e-318). The
+    // quotient came out infinite, and the step with it: an infinity times the components of the mode, which is not
+    // a number where a component is nought, and the hold to the maximum made nought times infinity of the rest.
+    // Such a step is longer than any maximum, so only its direction is needed, and that is an ordinary vector in
+    // units of its largest coefficient. Every coefficient is taken as a mantissa and an exponent, and the step is
+    // put together in units of the power of two of the largest exponent, with two to spare: the largest coefficient
+    // is then between two and eight, the length of the step in those units above one (the modes are orthonormal),
+    // and the maximum over that length below the maximum. A coefficient that is nought in those units adds nothing
+    // to the held step either. The length before the hold is reported as the largest double.
+    std::vector<double> mantissas(activeModes.size(), 0.0);
+    std::vector<int> exponents(activeModes.size(), 0);
+    int largestExponent = std::numeric_limits<int>::min();
+    for (std::size_t active = 0; active < activeModes.size(); ++active)
+    {
+      const double denominator = denominatorOf(active);
+      if (denominator == 0.0 || projectedGradient[active] == 0.0 || !isFiniteValue(denominator))
+      {
+        continue;
+      }
+      int gradientExponent = 0;
+      int denominatorExponent = 0;
+      const double gradientMantissa = std::frexp(projectedGradient[active], &gradientExponent);
+      const double denominatorMantissa = std::frexp(denominator, &denominatorExponent);
+      mantissas[active] = gradientMantissa / denominatorMantissa;
+      exponents[active] = gradientExponent - denominatorExponent;
+      largestExponent = std::max(largestExponent, exponents[active]);
+    }
+    std::ranges::fill(result.displacement, 0.0);
+    for (std::size_t active = 0; active < activeModes.size(); ++active)
+    {
+      if (mantissas[active] == 0.0)
+      {
+        continue;
+      }
+      const double coefficient = std::ldexp(mantissas[active], exponents[active] - largestExponent + 2);
+      for (std::size_t row = 0; row < size; ++row)
+      {
+        result.displacement[row] += coefficient * eigenSystem.eigenvector(row, activeModes[active]);
+      }
+    }
+    const double lengthInUnits = lengthOf(result.displacement);
+    // (a maximum that is not finite holds nothing: the step is then as long as a double can be. The quotient is
+    // read back from a volatile copy, so that it is this number, below the maximum, that the components are
+    // multiplied with, and not the maximum before the division.)
+    const double heldLength = isFiniteValue(adaptiveMaximum) ? adaptiveMaximum : std::numeric_limits<double>::max();
+    volatile double heldOverLength = lengthInUnits > 0.0 ? heldLength / lengthInUnits : 0.0;
+    const double scale = heldOverLength;
+    for (double &value : result.displacement)
+    {
+      value *= scale;
+    }
+    result.unclampedStepNorm = std::numeric_limits<double>::max();
+    result.stepNorm = lengthInUnits > 0.0 ? heldLength : 0.0;
+    return result;
+  }
   if (result.stepNorm > adaptiveMaximum && result.stepNorm > 0.0)
   {
     const double scale = adaptiveMaximum / result.stepNorm;
@@ -354,26 +451,33 @@ void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const Ce
                   double maximumNorm)
 {
   if (cellLayout.empty()) return;
+  // A maximum that is not positive holds no step: the input reader refuses one ('MaximumCellStepLength'), and so
+  // does this function for a caller that sets the options itself. The scale below was the maximum over the norm
+  // whatever its sign: a negative maximum turned the whole step round, uphill, and nought took it away.
+  if (isNotANumber(maximumNorm) || maximumNorm <= 0.0)
+  {
+    throw std::invalid_argument("clipCellStep: the maximum norm of the cell strain must be positive");
+  }
   double3x3 strain{};
   for (std::size_t a = 0; a < cellLayout.size(); ++a)
   {
     strain += step.displacement[*layout.cellDof(a)] * cellLayout.bases[a];
   }
-  double normSquared = 0.0;
+  // (the norms without the squares of the components themselves, see 'lengthOf')
+  std::array<double, 9> strainComponents{};
   for (std::size_t column = 0; column < 3; ++column)
   {
     for (std::size_t row = 0; row < 3; ++row)
     {
-      normSquared += strain.mm[column][row] * strain.mm[column][row];
+      strainComponents[3 * column + row] = strain.mm[column][row];
     }
   }
-  const double norm = std::sqrt(normSquared);
+  const double norm = lengthOf(strainComponents);
   if (norm <= maximumNorm || norm == 0.0) return;
   // The whole step is shortened, not the cell part alone: the position part of a rational-function step answers
   // the cell part (it takes back the affine deformation of the stiff bonds), and applied in full against a
   // fraction of the strain it stretched or compressed those bonds by the inverse of that fraction.
   const double scale = maximumNorm / norm;
   for (double& value : step.displacement) value *= scale;
-  step.stepNorm =
-      std::sqrt(std::inner_product(step.displacement.begin(), step.displacement.end(), step.displacement.begin(), 0.0));
+  step.stepNorm = lengthOf(step.displacement);
 }

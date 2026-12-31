@@ -10,25 +10,63 @@ import voronoi_network;
 // Union-find over network nodes that also tracks the integer lattice offset of each node
 // relative to its set representative. Merging two nodes that are already connected with a
 // different net offset signals a path that percolates through the periodic boundary.
+//
+// The sets are kept shallow in the two usual ways, as in the percolation of the grids: a find points every node it
+// passed straight at the representative, with the offset that then takes, and of two sets that meet the smaller is
+// hung under the larger. Without either, edges that came in the order of a chain left a set as deep as it was long,
+// and reading the sets off at the end cost the square of the number of nodes.
 struct PeriodicUnionFind
 {
   std::vector<std::size_t> parent;
   std::vector<int3> offset;  // lattice offset of node relative to parent
+  std::vector<std::size_t> size;  // of a representative: the nodes of its set
 
-  explicit PeriodicUnionFind(std::size_t n) : parent(n), offset(n, int3(0, 0, 0))
+  explicit PeriodicUnionFind(std::size_t n) : parent(n), offset(n, int3(0, 0, 0)), size(n, 1)
   {
     std::iota(parent.begin(), parent.end(), std::size_t{0});
   }
 
   std::pair<std::size_t, int3> find(std::size_t x)
   {
+    std::size_t root = x;
     int3 accumulated(0, 0, 0);
-    while (parent[x] != x)
+    while (parent[root] != root)
     {
-      accumulated += offset[x];
-      x = parent[x];
+      accumulated += offset[root];
+      root = parent[root];
     }
-    return {x, accumulated};
+
+    // Point everything along the way straight at the representative, with the offset it needs.
+    std::size_t current = x;
+    int3 remaining = accumulated;
+    while (parent[current] != current)
+    {
+      const std::size_t next = parent[current];
+      const int3 rest = remaining - offset[current];
+      parent[current] = root;
+      offset[current] = remaining;
+      current = next;
+      remaining = rest;
+    }
+    return {root, accumulated};
+  }
+
+  // Makes one set of the sets of two representatives, `shift` being the offset the second takes under the first:
+  // the smaller is hung under the larger, with the offset turned round where that is the first under the second.
+  void unite(std::size_t rootFrom, std::size_t rootTo, const int3 &shift)
+  {
+    if (size[rootFrom] >= size[rootTo])
+    {
+      parent[rootTo] = rootFrom;
+      offset[rootTo] = shift;
+      size[rootFrom] += size[rootTo];
+    }
+    else
+    {
+      parent[rootFrom] = rootTo;
+      offset[rootFrom] = int3(0, 0, 0) - shift;
+      size[rootTo] += size[rootFrom];
+    }
   }
 };
 
@@ -97,8 +135,7 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
     }
     else
     {
-      unionFind.parent[rootTo] = rootFrom;
-      unionFind.offset[rootTo] = accFrom + edge.delta - accTo;
+      unionFind.unite(rootFrom, rootTo, accFrom + edge.delta - accTo);
     }
   }
 

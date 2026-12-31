@@ -32,6 +32,22 @@ double CBRT(double Z)
   return ret;
 }
 
+// Keeps, of the first 'numberOfRoots' entries of X, the ones that are numbers within the range of a double, in the
+// order in which they stand, and returns how many these are. A root beyond the range comes out of the scaling by a
+// power of two or of a division as an infinity: it is no root that can be given, and is left out on every path, as
+// the largest root of widely separated ones is. (It was left out there only: 1e-300 x^2 - 1e300 x + 1e250, with
+// the roots 1e-50 and 1e600, came back with two roots of which one an infinity, 1e-300 x^3 - 1e300 x^2 with three,
+// and 1e-300 x + 1e300 with the one root minus infinity.)
+int rootsWithinRange(double X[3], int numberOfRoots)
+{
+  int kept = 0;
+  for (int root = 0; root < numberOfRoots; ++root)
+  {
+    if (isFiniteValue(X[root])) X[kept++] = X[root];
+  }
+  return kept;
+}
+
 int cubic(double A[4], double X[3], int* L)
 {
   const double THIRD = 1. / 3.;
@@ -95,6 +111,11 @@ int cubic(double A[4], double X[3], int* L)
       {
         // a complex pair on the scale of the coefficients: the one real root is the small one, at which the
         // terms of the second and third degree are beyond the rounding
+        // (This quotient cannot leave the range, so there is nothing to leave out here. One of b and c is the
+        // coefficient that fixed k, and is at least a half or a quarter; with a complex pair b^2 < 4 a c, so that
+        // c is above a sixteenth either way. The root on the scale of 2^k, -d / c, is then below sixteen times the
+        // smallest normal number, and k is at most 1050: beyond that a linear coefficient of this size on the
+        // scale of 2^k would not have been a double. Their product is below 2^33.)
         *L = 0;
         if (A[1] != 0.0)
         {
@@ -221,16 +242,62 @@ int cubic(double A[4], double X[3], int* L)
       }
 
       // a y^2 + b1 y + c2 = 0. Its discriminant (b1 / 2)^2 - a c2 is taken with the rounding errors of the two
-      // products (they cancel when the roots are close).
+      // products (they cancel when the roots are close). The products and their errors are volatile, as in the
+      // quadratic below: fast-math arithmetic is free to fuse a product with the difference, after which the
+      // error of that product is counted twice, and to replace an error term that is written out by zero.
       const double half = -0.5 * b1;
-      const double halfSquared = half * half;
-      const double product = a * c2;
-      double discriminant = halfSquared - product;
+      const volatile double halfSquared = half * half;
+      const volatile double product = a * c2;
+      const volatile double difference = halfSquared - product;
+      double discriminant = difference;
       if (3.0 * std::abs(discriminant) < halfSquared + std::abs(product))
       {
-        discriminant += std::fma(half, half, -halfSquared) - std::fma(a, c2, -product);
+        const volatile double squareError = std::fma(half, half, -halfSquared);
+        const volatile double productError = std::fma(a, c2, -product);
+        discriminant += squareError - productError;
       }
-      if (std::abs(discriminant) <= 2.0 * epsilon * (halfSquared + std::abs(product)))
+      // Within this tolerance the discriminant is zero to the rounding of b1 and c2, which come out of the
+      // division by the first root, and of coefficients that are themselves rounded: its sign alone does not
+      // tell two roots from a double root or from a complex pair.
+      const double tolerance = 2.0 * epsilon * (halfSquared + std::abs(product));
+      // A positive discriminant within the tolerance is that of two separate roots when the cubic itself says so.
+      // With three real roots, the first one outside the other two, the cubic has between the two the sign
+      // opposite to the one it has between the first root and the nearer of them. The mean of the two is a place
+      // between them, and the point halfway from the first root to that mean is one before them when the two
+      // are closer to each other than to the first root. Conversely a cubic that has these two signs at these two
+      // places has a root on either side of the mean, whatever the rounding of b1 and c2: this is proof of two
+      // roots, where a positive discriminant alone is not. A value counts only beyond the rounding of Horner's
+      // rule: each of its three steps rounds a product and a sum by at most half an ulp, and the error of a step
+      // is carried on times y by every later step (the running bound of that rule; a whole ulp is taken, which
+      // covers the rounding of the bound itself). The steps are volatile to keep them the steps that are bounded.
+      // (Every discriminant within the tolerance was a double root: (x + 2) ((x - 1)^2 - 2^-47), where every
+      // operation up to here is exact and the discriminant the true one, had the root 1 twice for the roots
+      // 1 -+ 8.4e-8. Taking every positive discriminant as it comes is no remedy: of the cubics
+      // (p x - q)^2 (r x - s) with integers up to twelve one in five has a discriminant that is rounded upwards,
+      // and its double root would be two roots 1e-8 apart. Two roots whose separation the value of the cubic
+      // does not show beyond its rounding are still given as a double root at their mean.)
+      bool twoSeparateRoots = false;
+      if (discriminant > 0.0 && discriminant <= tolerance)
+      {
+        const auto signOfCubic = [&](double y)
+        {
+          const volatile double first = a * y + b;
+          const volatile double second = first * y + c;
+          const volatile double third = second * y + d;
+          const double size = std::abs(y);
+          const double rounding =
+              std::numeric_limits<double>::epsilon() *
+              (((std::abs(a * y) + std::abs(first)) * size + (std::abs(first * y) + std::abs(second))) * size +
+               (std::abs(second * y) + std::abs(third)));
+          if (std::abs(third) <= rounding) return 0;
+          return third > 0.0 ? 1 : -1;
+        };
+        const double mean = half / a;
+        // the sign of the cubic beyond the two roots, on the side away from the first root
+        const int outer = (mean > root) == (a > 0.0) ? 1 : -1;
+        twoSeparateRoots = mean != root && signOfCubic(mean) == -outer && signOfCubic(0.5 * (root + mean)) == outer;
+      }
+      if (std::abs(discriminant) <= tolerance && !twoSeparateRoots)
       {
         // vanishing discriminant: a double root. It vanishes exactly only when the coefficients are dyadic;
         // otherwise its sign is rounding noise, which would split the double root or drop it as a complex pair.
@@ -270,6 +337,7 @@ int cubic(double A[4], double X[3], int* L)
     }
     if (*L == 3) std::sort(X, X + 3);
     for (i = 0; i < *L; i++) X[i] = std::ldexp(X[i], k);
+    *L = rootsWithinRange(X, *L);
     return 0;
   }
   else if (A[2] != 0.0)
@@ -314,7 +382,7 @@ int cubic(double A[4], double X[3], int* L)
       }
       X[0] = std::min(first, second);
       X[1] = std::max(first, second);
-      *L = 2;
+      *L = rootsWithinRange(X, 2);
     }
     else
     {
@@ -326,7 +394,7 @@ int cubic(double A[4], double X[3], int* L)
   {
     // linear equation A[0] + A[1] x = 0
     X[0] = -A[0] / A[1];
-    *L = 1;
+    *L = rootsWithinRange(X, 1);
   }
   else
   {

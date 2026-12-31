@@ -12,8 +12,11 @@ Run with pytest, or with the standard library:
     python -m unittest discover -s tests/python -p "*_test.py"
 """
 
+import ast
 import math
 import os
+import pathlib
+import re
 import tempfile
 import unittest
 
@@ -129,6 +132,68 @@ class MoveProbabilities(unittest.TestCase):
             raspalib.MCMoveProbabilities(widom_probability=-1.0)
         with self.assertRaises(ValueError):
             raspalib.MCMoveProbabilities()[raspalib.Move.Types.WIDOM] = -1.0
+
+    def test_a_probability_that_is_not_finite_is_refused(self):
+        # (an infinite probability was taken, and made every normalized probability of the table not a number)
+        move = raspalib.Move.Types.TRANSLATION
+        probabilities = raspalib.MCMoveProbabilities(translation_probability=0.5)
+        for value in (math.inf, -math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.MCMoveProbabilities(translation_probability=value)
+            with self.assertRaises(ValueError, msg=str(value)):
+                probabilities[move] = value
+            with self.assertRaises(ValueError, msg=str(value)):
+                probabilities.set_probability(move, value)
+        self.assertEqual(probabilities[move], 0.5)
+
+    def test_the_move_probabilities_of_a_system_are_read_only(self):
+        # The moves of a system are drawn through the tables of its components, which the constructor fills. A
+        # volume move that was set to zero on the table of the system afterwards was still made, and changed the
+        # volume of a system that reported no volume move: the write is refused.
+        force_field = methane_force_field()
+        system = raspalib.System(
+            force_field=force_field,
+            simulation_box=raspalib.SimulationBox(a=25.0, b=25.0, c=25.0),
+            external_temperature=300.0,
+            external_pressure=1.0e7,
+            components=[methane(force_field, "CH4", raspalib.MCMoveProbabilities())],
+            initial_number_of_molecules=[20],
+            system_probabilities=raspalib.MCMoveProbabilities(volume_change_probability=1.0),
+        )
+        volume_change = raspalib.Move.Types.VOLUME_CHANGE
+        table = system.mc_moves_probabilities
+        self.assertIsInstance(table, raspalib.MCMoveProbabilities)
+        self.assertEqual(table[volume_change], 1.0)
+        self.assertEqual(table.get_probability(volume_change), 1.0)
+
+        with self.assertRaises(ValueError):
+            system.mc_moves_probabilities[volume_change] = 0.0
+        with self.assertRaises(ValueError):
+            system.mc_moves_probabilities.set_probability(volume_change, 0.0)
+        with self.assertRaises(ValueError):
+            system.mc_moves_probabilities.join(raspalib.MCMoveProbabilities(hybrid_mc_probability=1.0))
+        self.assertEqual(system.mc_moves_probabilities[volume_change], 1.0)
+        self.assertEqual(system.mc_moves_probabilities[raspalib.Move.Types.HYBRID_MC], 0.0)
+
+        # what the table says is what is run: the volume changes
+        mc = raspalib.MonteCarlo(number_of_cycles=10, systems=[system], random_seed=3)
+        mc.run()
+        self.assertNotEqual(system.simulation_box.volume, 15625.0)
+        self.assertEqual(mc.systems[0].mc_moves_probabilities[volume_change], 1.0)
+        with self.assertRaises(ValueError):
+            mc.systems[0].mc_moves_probabilities[volume_change] = 0.0
+
+        # a table that is read from a system is given to another one like any other
+        copy = raspalib.System(
+            force_field=force_field,
+            simulation_box=raspalib.SimulationBox(a=25.0, b=25.0, c=25.0),
+            external_temperature=300.0,
+            external_pressure=1.0e7,
+            components=[methane(force_field, "CH4", raspalib.MCMoveProbabilities())],
+            initial_number_of_molecules=[20],
+            system_probabilities=system.mc_moves_probabilities,
+        )
+        self.assertEqual(copy.mc_moves_probabilities[volume_change], 1.0)
 
     def test_the_widom_move_is_performed(self):
         moves = raspalib.MCMoveProbabilities(translation_probability=1.0, widom_probability=1.0)
@@ -274,8 +339,105 @@ class ComponentSettings(unittest.TestCase):
             with self.assertRaises(ValueError, msg=name):
                 setattr(component, name, value)
 
+    def test_a_setting_that_is_not_finite_is_refused(self):
+        # (an infinite mole fraction was taken, and so was every value of the two that had no check at all)
+        component = co2_system().components[0]
+        component.ideal_gas_energy = 250.0
+        before = (component.mol_fraction, component.ln_partition_function, component.ideal_gas_energy)
+        for name in ("mol_fraction", "ln_partition_function", "ideal_gas_energy", "pivot_randomization_fraction"):
+            for value in (math.inf, -math.inf, math.nan):
+                with self.assertRaises(ValueError, msg=f"{name} = {value}"):
+                    setattr(component, name, value)
+        self.assertEqual(
+            (component.mol_fraction, component.ln_partition_function, component.ideal_gas_energy), before
+        )
+        # a partition function and an energy of the isolated molecule may have either sign
+        component.ln_partition_function = -3.5
+        self.assertEqual(component.ln_partition_function, -3.5)
+        component.ideal_gas_energy = -250.0
+        self.assertAlmostEqual(component.ideal_gas_energy, -250.0)
+
+    def test_an_atom_has_a_finite_position_charge_and_scaling(self):
+        for value in (math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.Atom(position=(0.0, value, 0.0))
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.Atom(position=(0.0, 0.0, 0.0), charge=value)
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.Atom(position=(0.0, 0.0, 0.0), scaling=value)
+        atom = raspalib.Atom(position=(1.0, 2.0, 3.0), charge=0.5)
+        for value in (math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                atom.position = (value, 0.0, 0.0)
+            with self.assertRaises(ValueError, msg=str(value)):
+                atom.charge = value
+        self.assertEqual((tuple(atom.position), atom.charge), ((1.0, 2.0, 3.0), 0.5))
+        atom.position = (4.0, 5.0, 6.0)
+        atom.charge = -0.5
+        self.assertEqual((tuple(atom.position), atom.charge), ((4.0, 5.0, 6.0), -0.5))
+
+    def test_a_component_is_made_of_finite_numbers(self):
+        force_field = methane_force_field()
+        constants = dict(critical_temperature=190.564, critical_pressure=4599200.0, acentric_factor=0.01142)
+
+        def component(**keywords) -> raspalib.Component:
+            return raspalib.Component(
+                force_field=force_field,
+                component_name="CH4",
+                defined_atoms=[raspalib.Atom(position=(0.0, 0.0, 0.0), charge=0.0, type=0)],
+                **{**constants, **keywords},
+            )
+
+        for keyword in (
+            "critical_temperature",
+            "critical_pressure",
+            "acentric_factor",
+            "intra_14_van_der_waals_scaling",
+            "intra_14_charge_charge_scaling",
+        ):
+            for value in (math.inf, math.nan):
+                with self.assertRaises(ValueError, msg=f"{keyword} = {value}"):
+                    component(**{keyword: value})
+        # no critical constants is no equation of state (an ideal gas), and an acentric factor may be negative
+        ideal = component(critical_temperature=0.0, critical_pressure=0.0, acentric_factor=-0.2)
+        self.assertEqual(ideal.acentric_factor, -0.2)
+
+    def test_the_statistics_of_a_move_take_finite_settings(self):
+        # the maximum change of a move, the acceptance it is tuned to and the limits of the tuning: one number for
+        # a move and three for a move along x, y and z
+        statistics = co2_system().components[0].mc_moves_statistics
+        along_axes = statistics[raspalib.Move.Types.TRANSLATION]
+        single = statistics[raspalib.Move.Types.VOLUME_CHANGE]
+        self.assertIsInstance(along_axes, raspalib.MoveStatisticsDouble3)
+        self.assertIsInstance(single, raspalib.MoveStatisticsDouble)
+        for name in ("max_change", "target_acceptance", "lower_limit", "upper_limit"):
+            for value in (math.inf, math.nan):
+                with self.assertRaises(ValueError, msg=f"{name} = {value}"):
+                    setattr(single, name, value)
+                with self.assertRaises(ValueError, msg=f"{name} = (1.0, {value}, 1.0)"):
+                    setattr(along_axes, name, (1.0, value, 1.0))
+            setattr(single, name, 0.25)
+            self.assertEqual(getattr(single, name), 0.25)
+            setattr(along_axes, name, (0.25, 0.5, 0.75))
+            self.assertEqual(tuple(getattr(along_axes, name)), (0.25, 0.5, 0.75))
+
 
 class ForceFieldSettings(unittest.TestCase):
+    def test_a_pseudo_atom_has_a_finite_mass_charge_and_polarizability(self):
+        def pseudo_atom(**keywords) -> raspalib.PseudoAtom:
+            return raspalib.PseudoAtom(**{**dict(name="A", framework_type=False, mass=16.0, charge=0.0), **keywords})
+
+        for keyword, values in (
+            ("mass", (-1.0, math.inf, math.nan)),
+            ("charge", (math.inf, -math.inf, math.nan)),
+            ("polarizability", (-1.0, math.inf, math.nan)),
+        ):
+            for value in values:
+                with self.assertRaises(ValueError, msg=f"{keyword} = {value}"):
+                    pseudo_atom(**{keyword: value})
+        # a massless site and a negative charge are what force fields have
+        pseudo_atom(mass=0.0, charge=-0.8, polarizability=1.2)
+
     def test_the_charge_method_changes_the_electrostatics(self):
         energies = {}
         for method in (raspalib.ForceField.ChargeMethod.EWALD, raspalib.ForceField.ChargeMethod.WOLF):
@@ -471,6 +633,26 @@ class MolecularDynamicsEnsembles(unittest.TestCase):
         system.set_thermobarostat(None)
         self.assertIsNone(system.thermobarostat)
 
+    def test_a_barostat_takes_the_factorizations_that_exist(self):
+        # The Yoshida-Suzuki factorizations of 1, 3, 5, 7 and 9 steps, as a thermostat has them. Any other number
+        # was taken, and failed only where a system builds its barostat from the settings.
+        npt = raspalib.MolecularDynamicsEnsemble.NPT
+        for steps in (1, 3, 5, 7, 9):
+            barostat = raspalib.Thermobarostat(ensemble=npt, number_of_yoshida_suzuki_steps=steps)
+            self.assertEqual(barostat.number_of_yoshida_suzuki_steps, steps)
+        for steps in (0, 2, 4, 6, 8, 10, 11):
+            with self.assertRaises(ValueError, msg=str(steps)):
+                raspalib.Thermobarostat(ensemble=npt, number_of_yoshida_suzuki_steps=steps)
+
+    def test_a_thermostat_has_a_finite_positive_time_scale(self):
+        for value in (math.inf, -math.inf, math.nan, 0.0, -0.15):
+            with self.assertRaises((ValueError, RuntimeError), msg=str(value)):
+                raspalib.Thermostat(time_scale_parameter=value)
+        for value in (math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.Thermobarostat(ensemble=raspalib.MolecularDynamicsEnsemble.NPT, time_scale_parameter=value)
+        raspalib.Thermostat(time_scale_parameter=1.0e6)
+
 
 class SystemSettings(unittest.TestCase):
     def test_the_settings_of_a_system(self):
@@ -487,6 +669,20 @@ class SystemSettings(unittest.TestCase):
         self.assertEqual(system.number_of_hybrid_mc_steps, 4)
         with self.assertRaises(ValueError):
             system.number_of_hybrid_mc_steps = 0
+
+    def test_a_helium_void_fraction_that_is_not_finite_is_refused(self):
+        force_field = methane_force_field()
+        moves = raspalib.MCMoveProbabilities(translation_probability=1.0)
+        for value in (math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.System(
+                    force_field=force_field,
+                    simulation_box=raspalib.SimulationBox(a=30.0, b=30.0, c=30.0),
+                    external_temperature=300.0,
+                    helium_void_fraction=value,
+                    components=[methane(force_field, "CH4", moves)],
+                    initial_number_of_molecules=[10],
+                )
 
 
 class FugacityCoefficients(unittest.TestCase):
@@ -541,6 +737,182 @@ class FugacityCoefficients(unittest.TestCase):
         )
         closed.external_pressure_diagonal = (-1.0e5, -1.0e5, -1.0e5)
         self.assertEqual(closed.external_pressure_diagonal, (-1.0e5, -1.0e5, -1.0e5))
+
+    def fluid_component(
+        self, name: str, critical_temperature: float, critical_pressure: float, acentric_factor: float
+    ) -> raspalib.Component:
+        # a component that is exchanged with the reservoir, its coefficient left to the equation of state
+        return raspalib.Component(
+            force_field=methane_force_field(),
+            component_name=name,
+            critical_temperature=critical_temperature,
+            critical_pressure=critical_pressure,
+            acentric_factor=acentric_factor,
+            defined_atoms=[raspalib.Atom(position=(0.0, 0.0, 0.0), charge=0.0, type=0)],
+            particle_probabilities=raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5),
+        )
+
+    def test_a_coefficient_set_to_none_on_a_system_is_computed_for_the_run(self):
+        # The components of a system are live objects, and the equation of state is computed when the system is
+        # constructed: a coefficient set to None afterwards stayed None through the run, which the swap moves take
+        # for one, an ideal gas. The driver computes it for the system it takes.
+        system = methane_box([self.fluid_component("CH4", 190.564, 4599200.0, 0.01142)], [0], pressure=5.0e6)
+        computed = system.components[0].fugacity_coefficient
+        self.assertLess(computed, 0.95)
+
+        # one that is given is kept by the driver
+        system.components[0].fugacity_coefficient = 1.0
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12).run()
+        self.assertEqual(system.components[0].fugacity_coefficient, 1.0)
+
+        system.components[0].fugacity_coefficient = None
+        mc = raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12)
+        self.assertEqual(mc.systems[0].components[0].fugacity_coefficient, computed)
+        mc.run()
+        self.assertEqual(system.components[0].fugacity_coefficient, computed)
+
+    def test_a_mole_fraction_set_on_a_system_is_normalized_and_the_fluid_follows_it(self):
+        # A mole fraction set on a component of a system was used as it is: not normalized, next to the fugacity
+        # coefficients of the composition the system was constructed with.
+        methane_constants = (190.564, 4599200.0, 0.01142)
+        carbon_dioxide_constants = (304.1282, 7377300.0, 0.22394)
+        system = methane_box(
+            [self.fluid_component("A", *methane_constants), self.fluid_component("B", *carbon_dioxide_constants)],
+            [0, 0],
+            pressure=5.0e6,
+        )
+        self.assertEqual([component.mol_fraction for component in system.components], [0.5, 0.5])
+        equimolar = [component.fugacity_coefficient for component in system.components]
+
+        system.components[0].mol_fraction = 10.0
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12).run()
+
+        # (to rounding: the build may multiply by the reciprocal of the sum)
+        fractions = [component.mol_fraction for component in system.components]
+        self.assertAlmostEqual(fractions[0], 10.0 / 10.5, places=12)
+        self.assertAlmostEqual(fractions[1], 0.5 / 10.5, places=12)
+
+        # the coefficients are those of the mixture as it is now (the two routines evaluate the same expressions,
+        # and agree to rounding), not those of the equimolar one
+        eos = raspalib.EquationOfState
+        expected = eos.compute_fluid_properties(
+            300.0,
+            5.0e6,
+            [
+                eos.FluidInput(*methane_constants, fractions[0]),
+                eos.FluidInput(*carbon_dioxide_constants, fractions[1]),
+            ],
+        )
+        for component, result, before in zip(system.components, expected, equimolar):
+            self.assertAlmostEqual(component.fugacity_coefficient, result.fugacity_coefficient, places=10)
+            self.assertNotAlmostEqual(component.fugacity_coefficient, before, places=3)
+
+        # a coefficient that is given is kept with the new composition too, and the others are computed
+        system.components[1].fugacity_coefficient = 0.75
+        system.components[0].mol_fraction = 0.25
+        self.assertIsNone(system.components[0].fugacity_coefficient)
+        self.assertEqual(system.components[1].fugacity_coefficient, 0.75)
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12).run()
+        self.assertEqual(system.components[1].fugacity_coefficient, 0.75)
+        self.assertIsNotNone(system.components[0].fugacity_coefficient)
+
+    def test_a_mole_fraction_set_on_the_systems_of_a_driver_is_taken_up(self):
+        # the systems of the driver itself are live objects too: before a phase, and in a call-back during one
+        mixture = [("A", 190.564, 4599200.0, 0.01142), ("B", 304.1282, 7377300.0, 0.22394)]
+
+        def fluid_of(fractions: tuple[float, float]) -> list[tuple[float, float]]:
+            components = [self.fluid_component(*constants) for constants in mixture]
+            for component, fraction in zip(components, fractions):
+                component.mol_fraction = fraction
+            system = methane_box(components, [0, 0], pressure=5.0e6)
+            return [(component.mol_fraction, component.fugacity_coefficient) for component in system.components]
+
+        def assert_fluid(system: raspalib.System, fractions: tuple[float, float]) -> None:
+            for component, (fraction, coefficient) in zip(system.components, fluid_of(fractions)):
+                self.assertAlmostEqual(component.mol_fraction, fraction, places=12)
+                self.assertAlmostEqual(component.fugacity_coefficient, coefficient, places=10)
+
+        system = methane_box([self.fluid_component(*constants) for constants in mixture], [0, 0], pressure=5.0e6)
+        mc = raspalib.MonteCarlo(number_of_cycles=20, systems=[system], random_seed=12)
+        mc.systems[0].components[0].mol_fraction = 1.5
+        mc.setup()
+        assert_fluid(mc.systems[0], (0.75, 0.25))
+
+        mc.systems[0].components[1].fugacity_coefficient = None
+        seen = []
+
+        def call_back() -> None:
+            components = mc.systems[0].components
+            seen.append([component.fugacity_coefficient for component in components])
+            if len(seen) == 1:
+                components[0].mol_fraction = 0.25 / 3.0
+
+        mc.production(call_back_function=call_back, call_back_every=5)
+        self.assertEqual(len(seen), 4)
+        for coefficients, fractions in zip(seen, ((0.75, 0.25), (0.25, 0.75), (0.25, 0.75), (0.25, 0.75))):
+            for coefficient, (_, expected) in zip(coefficients, fluid_of(fractions)):
+                self.assertAlmostEqual(coefficient, expected, places=10)
+        assert_fluid(system, (0.25, 0.75))
+
+    def test_the_excess_molecules_follow_a_mole_fraction_when_every_coefficient_is_given(self):
+        # The molecules of the bulk fluid that are subtracted for the excess loading were those of the old
+        # composition, also where no coefficient had to be computed.
+        def excess_molecules(system: raspalib.System) -> list[float]:
+            descriptions = [
+                component.print_status(index, methane_force_field(), 5.0e6)
+                for index, component in enumerate(system.components)
+            ]
+            return [float(re.search(r"Excess molecules:\s+(\S+)", text).group(1)) for text in descriptions]
+
+        def system_of(fractions: tuple[float, float]) -> raspalib.System:
+            components = [
+                self.fluid_component("A", 190.564, 4599200.0, 0.01142),
+                self.fluid_component("B", 304.1282, 7377300.0, 0.22394),
+            ]
+            for component, fraction in zip(components, fractions):
+                component.mol_fraction = fraction
+                component.fugacity_coefficient = 0.8
+            return methane_box(components, [0, 0], pressure=5.0e6)
+
+        expected = excess_molecules(system_of((0.9, 0.1)))
+        self.assertAlmostEqual(expected[0] / expected[1], 9.0, places=8)
+
+        changed = system_of((0.5, 0.5))
+        for component, fraction in zip(changed.components, (0.9, 0.1)):
+            component.mol_fraction = fraction
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[changed], random_seed=12).run()
+        self.assertEqual([component.fugacity_coefficient for component in changed.components], [0.8, 0.8])
+        for value, reference in zip(excess_molecules(changed), expected):
+            self.assertAlmostEqual(value, reference, places=8)
+
+    def test_a_coefficient_of_another_equation_of_state_is_kept_for_the_run(self):
+        # 'EquationOfState' computes the coefficients of the components of a system with the equation asked for: a
+        # driver takes them as they are, as long as nothing they were computed from is changed on the components
+        system = methane_box([self.fluid_component("CH4", 190.564, 4599200.0, 0.01142)], [0], pressure=5.0e6)
+        peng_robinson = system.components[0].fugacity_coefficient
+        eos = raspalib.EquationOfState
+        eos(
+            eos.EquationOfStateType.SOAVE_REDLICH_KWONG,
+            eos.MixingRules.VAN_DER_WAALS,
+            300.0,
+            5.0e6,
+            system.simulation_box,
+            1.0,
+            system.components,
+        )
+        soave = system.components[0].fugacity_coefficient
+        self.assertNotAlmostEqual(soave, peng_robinson, places=3)
+        for _ in range(2):
+            raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12).run()
+            self.assertEqual(system.components[0].fugacity_coefficient, soave)
+
+        # the mole fraction it has already changes nothing
+        system.components[0].mol_fraction = 1.0
+        self.assertEqual(system.components[0].fugacity_coefficient, soave)
+        # without a coefficient it is that of the system, the Peng-Robinson equation
+        system.components[0].fugacity_coefficient = None
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12).run()
+        self.assertEqual(system.components[0].fugacity_coefficient, peng_robinson)
 
 
 class SimulationBoxCells(unittest.TestCase):
@@ -642,6 +1014,97 @@ class FluidStates(unittest.TestCase):
         self.assertEqual(stable.fluid_state, eos.FluidState.LIQUID)
         self.assertEqual(vapor.fluid_state, eos.FluidState.VAPOR)
         self.assertLess(stable.fugacity_coefficient, vapor.fugacity_coefficient)
+
+    def test_a_state_that_is_no_fluid_is_refused(self):
+        # A negative pressure or mole fraction passed for an ideal gas (a coefficient and a compressibility of one),
+        # a temperature that is not positive divided by zero, and a value that is not a number went through.
+        eos = raspalib.EquationOfState
+
+        def methane_input(**keywords):
+            return [eos.FluidInput(190.564, 4599200.0, 0.01142, **keywords)]
+
+        for pressure in (-1.0e5, math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=f"pressure {pressure}"):
+                eos.compute_fluid_properties(300.0, pressure, methane_input())
+        for temperature in (0.0, -300.0, math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=f"temperature {temperature}"):
+                eos.compute_fluid_properties(temperature, 1.0e5, methane_input())
+
+        for arguments in (
+            (math.nan, 4599200.0, 0.01142),
+            (190.564, math.inf, 0.01142),
+            (190.564, 4599200.0, math.nan),
+            (190.564, 4599200.0, 0.01142, -0.5),
+            (190.564, 4599200.0, 0.01142, math.inf),
+        ):
+            with self.assertRaises(ValueError, msg=str(arguments)):
+                eos.FluidInput(*arguments)
+        # a field that is set afterwards is checked where it is used
+        changed = methane_input()
+        changed[0].mol_fraction = -0.5
+        with self.assertRaises(ValueError):
+            eos.compute_fluid_properties(300.0, 1.0e5, changed)
+
+        # no pressure is an ideal gas, and a component without critical constants one at any pressure
+        without_pressure = eos.compute_fluid_properties(300.0, 0.0, methane_input())[0]
+        self.assertEqual(without_pressure.fugacity_coefficient, 1.0)
+        ideal = eos.compute_fluid_properties(300.0, 1.0e5, [eos.FluidInput(0.0, 0.0, 0.0)])[0]
+        self.assertEqual(ideal.fugacity_coefficient, 1.0)
+
+    def test_a_state_beyond_the_range_of_the_numbers_is_refused(self):
+        # (a finite pressure at which the cubic equation has coefficients that are not: there was no root to read
+        # the results from, and they were read past the end of an empty list)
+        eos = raspalib.EquationOfState
+        for form in (
+            eos.EquationOfStateType.PENG_ROBINSON,
+            eos.EquationOfStateType.PENG_ROBINSON_GASEM,
+            eos.EquationOfStateType.SOAVE_REDLICH_KWONG,
+        ):
+            with self.assertRaises(ValueError, msg=form.name):
+                eos.compute_fluid_properties(300.0, 1.0e200, [eos.FluidInput(190.564, 4599200.0, 0.01142)], type=form)
+
+    def test_an_equation_of_state_of_no_fluid_leaves_the_components_as_they_were(self):
+        # the results are written to the components that are given: nothing is, when what was given is refused
+        eos = raspalib.EquationOfState
+        moves = raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5)
+        component = methane(methane_force_field(), "CH4", moves)
+        component.fugacity_coefficient = None
+        box = raspalib.SimulationBox(a=30.0, b=30.0, c=30.0)
+        peng_robinson = (eos.EquationOfStateType.PENG_ROBINSON, eos.MixingRules.VAN_DER_WAALS)
+
+        eos(*peng_robinson, 300.0, 5.0e6, box, 1.0, [component])
+        computed = component.fugacity_coefficient
+        self.assertLess(computed, 0.95)
+
+        for temperature, pressure, helium_void_fraction in (
+            (300.0, -1.0e5, 1.0),
+            (300.0, math.nan, 1.0),
+            (0.0, 1.0e5, 1.0),
+            (-300.0, 1.0e5, 1.0),
+            (math.inf, 1.0e5, 1.0),
+            (300.0, 1.0e5, math.nan),
+            (300.0, 1.0e5, math.inf),
+        ):
+            with self.assertRaises(ValueError, msg=f"{temperature} K, {pressure} Pa, {helium_void_fraction}"):
+                eos(*peng_robinson, temperature, pressure, box, helium_void_fraction, [component])
+            self.assertEqual(component.fugacity_coefficient, computed)
+
+
+class TypeStubs(unittest.TestCase):
+    def test_the_stub_of_the_package_lists_every_name_the_package_exports(self):
+        # a type checker takes a name that the stub leaves out of '__all__' for one that is not exported
+        stub = pathlib.Path(raspalib.__file__).with_name("__init__.pyi")
+        if not stub.exists():
+            self.skipTest("the package is installed without its stubs")
+        listed = None
+        for statement in ast.parse(stub.read_text()).body:
+            if isinstance(statement, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__" for target in statement.targets
+            ):
+                listed = [element.value for element in statement.value.elts]
+        self.assertIsNotNone(listed)
+        self.assertEqual(sorted(set(raspalib.__all__) - set(listed)), [])
+        self.assertEqual(sorted(set(listed) - set(raspalib.__all__)), [])
 
 
 class TimeCorrelationMoves(unittest.TestCase):

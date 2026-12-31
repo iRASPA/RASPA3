@@ -4,6 +4,7 @@ module spatial_decomposition_device_step;
 
 import std;
 
+import finite_value;
 import double3;
 import double3x3;
 import int3;
@@ -1260,6 +1261,9 @@ void DeviceStep::packPositions(std::size_t part, std::span<const std::uint32_t> 
       const double dx = static_cast<double>(slot[0]) - transported.x;
       const double dy = static_cast<double>(slot[1]) - transported.y;
       const double dz = static_cast<double>(slot[2]) - transported.z;
+      // (every position here is finite, so no value is lost in this maximum: the engine packs positions that
+      // CellList::refreshPositionsAndCheck has just read, and that check asks for the rebuild when one is not
+      // finite, whose binning stops the run before anything is packed)
       maximum = std::max(maximum, dx * dx + dy * dy + dz * dz);
     }
     if (useBonded)
@@ -1410,7 +1414,9 @@ void DeviceStep::enqueueForceRead()
 bool DeviceStep::pruneSkinExhausted(double pruneSkin, double innerCutoff, double shortening, double displacementSquared)
 {
   const double budget = pruneSkin - innerCutoff * shortening;
-  return budget <= 0.0 || displacementSquared > 0.25 * budget * budget;
+  // (a displacement that is not finite has used every skin: no comparison holds for a value that is no number,
+  // and the compacted lists were kept for an atom whose position is not finite)
+  return budget <= 0.0 || !isFiniteValue(displacementSquared) || displacementSquared > 0.25 * budget * budget;
 }
 
 bool DeviceStep::compactionDue(const SimulationBox& box, double displacementSquared) const

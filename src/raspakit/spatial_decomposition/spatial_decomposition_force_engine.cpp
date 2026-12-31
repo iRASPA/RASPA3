@@ -1356,7 +1356,14 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& ph
   secondHalf = {};  // Already complete unless a replay below submits a new kick.
   timing.deviceWait += std::chrono::steady_clock::now() - waitStart;
   const auto displacement = resident.collectDisplacement();
-  if (skinBudget <= 0.0 || displacement.sinceBuild > 0.25 * skinBudget * skinBudget) rebuild = true;
+  // (a displacement that is not finite asks for the rebuild, as in CellList::refreshPositionsAndCheck: its binning
+  // names the atom and stops the run. No comparison holds for a value that is no number, so the lists were kept;
+  // the reduction hands on the largest double for it, and the bit test stands for whatever reaches this line)
+  if (skinBudget <= 0.0 || nonFinite(displacement.sinceBuild) ||
+      displacement.sinceBuild > 0.25 * skinBudget * skinBudget)
+  {
+    rebuild = true;
+  }
   const bool compact = devicePairs.pruning() && devicePairs.compactionDue(box, displacement.sinceCompaction);
   if (reuse)
   {

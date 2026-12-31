@@ -8,6 +8,7 @@ import archive;
 import units;
 import randomnumbers;
 import molecule;
+import finite_value;
 
 /**
  * \brief Represents a Nose-Hoover thermostat for molecular dynamics simulations.
@@ -54,8 +55,8 @@ export struct Thermostat
     {
       throw std::runtime_error("Error: Yoshida-Suzuki-steps should be: 1,3,5,7 or 9\n");
     }
-    // (isFiniteValue is not imported here: a NaN fails the comparison, an infinity the product)
-    if (!(timeScaleParameterThermostat > 0.0) || !(timeScaleParameterThermostat < 1.0e300))
+    // (finite first, read off the bits: with -ffast-math a comparison says nothing of a NaN or an infinity)
+    if (!isFiniteValue(timeScaleParameterThermostat) || !(timeScaleParameterThermostat > 0.0))
     {
       throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
     }

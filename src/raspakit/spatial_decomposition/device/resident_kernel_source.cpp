@@ -419,10 +419,21 @@ DEVICE_FUNCTION void reduceKineticTensor(LOCAL float2* scratch, DF3 v, float2 ma
   reduceSum(scratch, dfMul(p.z, v.z), lid, size, out, first + 5u);
 }
 
+// A value that is no number or infinite, as the largest float. fmax returns its other argument when one of the two
+// is no number, so the maximum of a work-group lost such a value whenever another lane (an atom that is in place, or
+// the zero of the padding) held a number. The largest float comes through every maximum, and it reaches the host as
+// a number that its bit test and its comparison with the skin both see.
+DEVICE_FUNCTION float finiteOrLargest(float value)
+{
+  return (AS_UINT(value) & 0x7f800000u) == 0x7f800000u ? FLT_MAX : value;
+}
+
+// The largest squared displacement of a work-group. The displacement of an atom whose position is not finite is
+// reported as the largest float: lost in the maximum, the lists were kept and the run went on with that position.
 DEVICE_FUNCTION void reduceMax(LOCAL float2* scratch, float2 value, uint lid, uint size, GLOBAL float2* out,
                                uint group)
 {
-  scratch[lid] = value;
+  scratch[lid] = FLOAT2(finiteOrLargest(value.x), finiteOrLargest(value.y));
   LOCAL_BARRIER();
   for (uint s = size / 2; s > 0; s >>= 1)
   {

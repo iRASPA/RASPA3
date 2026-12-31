@@ -211,9 +211,14 @@ std::optional<RunningEnergy> MC_Moves::pivotCBMCMove(RandomNumber &random, Syste
   component.mc_moves_statistics.addSubConstructed(move, bondIndex);
 
   // Acceptance: the Rosenbluth ratio times the Metropolis factor of the part not in the bias.
+  // 'boundedExp' alone decides, as in every other move. It is one or more for an exponent of zero or more, which
+  // the uniform number (below one) is always under, and it reads an exponent that is not a number (a difference of
+  // two infinite weights, an energy of coinciding atoms) off its bits and rejects it. A test 'logAcceptance >= 0.0'
+  // in front of it is a comparison, which with -ffast-math may give either answer for such an exponent: the move
+  // could be accepted on it without 'boundedExp' being asked.
   const double logAcceptance =
       logWeightNew.value() - logWeightOld - system.beta * correction.potentialEnergy();
-  if ((logAcceptance >= 0.0 || random.uniform() < MC_Moves::boundedExp(logAcceptance)) &&
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
       electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);

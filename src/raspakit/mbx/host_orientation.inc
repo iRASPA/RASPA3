@@ -50,6 +50,10 @@ double frameworkOrientation(const ForceField& ff, const SimulationBox& box, std:
     }
   }
   double energy = 0.0;
+  // A pair without a defined axis (a site on an atom of the guest, or a coordinate that is not a number) has no
+  // energy of its own. It counts as an overlap, with the energy the classical terms give one (see the external
+  // field): finite, and large enough that every acceptance rule rejects the trial that holds it.
+  const double overlapEnergy = 10.0 * ff.energyOverlapCriteria;
   const auto& order = ff.orientationRows.front();
   for (std::size_t i=0; i<gas.size(); i+=3)
   {
@@ -82,7 +86,7 @@ double frameworkOrientation(const ForceField& ff, const SimulationBox& box, std:
           const auto b = k==0 ? co1 : co2;
           auto term = angular(d, b, *t.morse, parts ? &(*parts)[RunningEnergy::XMorse] : nullptr,
                               parts ? &(*parts)[RunningEnergy::XLocal] : nullptr);
-          energy += term.energy;
+          energy += term.overlap ? overlapEnergy : term.energy;
           if (strain)
           {
             derivatives[idxC].gradient += term.second;
@@ -95,12 +99,14 @@ double frameworkOrientation(const ForceField& ff, const SimulationBox& box, std:
         }
       if (t.radial.empty()) continue;
       const auto r = box.applyPeriodicBoundaryConditions(site.position-center.position);
-      if (double3::dot(r,r)>=t.rmax2) continue;
+      const double r2 = double3::dot(r,r);
+      // (one that is not finite is not beyond the cut-off: the kernel makes an overlap of it)
+      if (Detail::finiteNumber(r2) && r2>=t.rmax2) continue;
       for (const auto& g : t.radial)
       {
         const auto term = orient(r, axis, g, parts ? &(*parts)[RunningEnergy::LinkRadial] : nullptr,
                                  parts ? &(*parts)[RunningEnergy::LinkP2] : nullptr);
-        energy += term.energy;
+        energy += term.overlap ? overlapEnergy : term.energy;
         if (strain)
         {
           derivatives[idxC].gradient -= term.first;

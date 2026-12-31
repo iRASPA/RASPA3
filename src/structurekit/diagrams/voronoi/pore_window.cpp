@@ -7,6 +7,7 @@ import std;
 import int3;
 import double3;
 import double3x3;
+import finite_value;
 import unit_cell;
 import voronoi_network;
 import channel_analysis;
@@ -23,20 +24,6 @@ struct WindowDisc
   double radius;
   double gap;
 };
-
-// The perpendicular widths of the cell: the distance between the pair of faces normal to each axis.
-// A displacement of d along any direction crosses at most ceil(d / width) cells of the corresponding
-// index, whichever way the cell is sheared.
-static double3 perpendicularWidthsOf(const UnitCell& unitCell)
-{
-  const double3x3 cell = unitCell.cell;
-  double3 a(cell[0].x, cell[0].y, cell[0].z);
-  double3 b(cell[1].x, cell[1].y, cell[1].z);
-  double3 c(cell[2].x, cell[2].y, cell[2].z);
-  double volume = unitCell.volume;
-  return double3(volume / double3::cross(b, c).length(), volume / double3::cross(c, a).length(),
-                 volume / double3::cross(a, b).length());
-}
 
 PoreWindow PoreWindow::measure(const VoronoiNetwork& network, const double3& position, const double3& normal)
 {
@@ -68,7 +55,19 @@ PoreWindow PoreWindow::measure(const VoronoiNetwork& network, const double3& pos
   const double3x3 cell = network.unitCell.cell;
   const double3x3 inverseCell = network.unitCell.inverseCell;
   const std::vector<double>& radii = network.atomRadii;
-  double3 perpendicularWidths = perpendicularWidthsOf(network.unitCell);
+
+  // The lattice of the three cell vectors, worked out from the vectors themselves. What the widths and the
+  // shortest vector below are made of (the volume, the obtuse superbase) is kept by the cell of the network as
+  // well, but a cell put together or altered by hand need not carry it as a constructor leaves it: with a
+  // volume below nought the widths came out negative, and the search for the clearance, which starts at half
+  // the least of them and doubles, went the wrong way for ever. Three vectors in a plane span no lattice, and
+  // there is nothing to follow a window by.
+  const UnitCell lattice(cell);
+  if (!isFiniteValue(lattice.volume) || !(lattice.volume > 0.0)) return window;
+
+  // The distance between the pair of faces normal to each axis. A displacement of d along any direction
+  // crosses at most ceil(d / width) cells of the corresponding index, whichever way the cell is sheared.
+  const double3 perpendicularWidths = lattice.perpendicularWidths();
   double maximumRadius = radii.empty() ? 0.0 : *std::max_element(radii.begin(), radii.end());
   double3 positionFractional = inverseCell * position;
 
@@ -103,12 +102,20 @@ PoreWindow PoreWindow::measure(const VoronoiNetwork& network, const double3& pos
     }
   };
 
-  // How far the window is followed. Beyond half the narrowest width of the cell a direction has left
-  // the neighbourhood of this window for that of its own periodic images, and a window wide enough to
+  // How far the window is followed. Beyond half the way to the nearest of its own periodic images a
+  // direction has left the neighbourhood of this window for that of an image, and a window wide enough to
   // reach that far is not a window. The clearance sets the other end of the scale, since a window is of
   // the order of its own inscribed circle, and the larger of the two is taken so that neither a small
   // cell nor a wide passage cuts the measurement short unnecessarily.
-  double cellReach = 0.5 * std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z});
+  //
+  // The nearest image is the shortest vector of the lattice away, which is the shortest of the seven the
+  // cell keeps of its obtuse superbase (the vectors that bound the set of points nearer the origin than any
+  // other lattice point, the shortest of all among them), and is the same whatever three vectors the lattice
+  // was given by. It was half the least perpendicular width of those three instead. In a box that is the same
+  // number; but a width is the cell's and not the lattice's, and the same crystal given by b + 5a in place of
+  // b has a fifth of the width, so that a long window measured in full in the one cell was cut off as open
+  // in the other. A window that was not cut off is the same by either.
+  const double cellReach = 0.5 * std::sqrt(2.0 * std::ranges::min(lattice.obtuseHalfSquares));
 
   // The clearance first, since it sets the scale of everything else. Half the cell is the natural place
   // to start looking but is not always far enough, a passage in a small cell being able to be wider than

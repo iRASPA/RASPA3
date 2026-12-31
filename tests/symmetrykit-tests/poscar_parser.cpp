@@ -355,3 +355,111 @@ TEST(POSCARParser, NumbersHaveOneSign)
   EXPECT_DOUBLE_EQ(std::get<0>(atoms[0]).x, 0.5);
   EXPECT_DOUBLE_EQ(std::get<0>(atoms[0]).z, 0.25);
 }
+
+namespace
+{
+std::string poscarOfCell(const std::string& scale, const std::string& length, const std::string& mode,
+                         const std::string& atomLine)
+{
+  return std::format("comment\n{0}\n{1} 0.0 0.0\n0.0 {1} 0.0\n0.0 0.0 {1}\nSi\n1\n{2}\n{3}\n", scale, length, mode,
+                     atomLine);
+}
+
+bool isFiniteNumber(double value)
+{
+  volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
+  const std::uint64_t copy = stored;
+  return ((copy >> 52) & 0x7FFu) != 0x7FFu;
+}
+}  // namespace
+
+// Finite numbers whose products are not: lattice vectors of 1e150 scaled to a volume of 100 have an infinite raw
+// volume, which gave a scale of zero, a cell of zeros and positions that are not numbers; vectors of 1e-100 with a
+// factor of 1e-100 a cell without volume; vectors of 1e200 with a factor of 1e200 an infinite cell. All were read
+// without an error.
+TEST(POSCARParser, a_cell_or_a_position_that_overflows_or_vanishes_is_a_parse_error)
+{
+  struct Case
+  {
+    const char* scale;
+    const char* length;
+    const char* mode;
+    const char* atomLine;
+  };
+  for (const Case& c : {Case{"-100.0", "1.0e150", "Cartesian", "0.5 0.5 0.5"},
+                        Case{"-100.0", "1.0e150", "Direct", "0.5 0.5 0.5"},
+                        Case{"1.0e-100", "1.0e-100", "Cartesian", "0.0 0.0 0.0"},
+                        Case{"1.0e-100", "1.0e-100", "Direct", "0.5 0.5 0.5"},
+                        Case{"1.0e200", "1.0e200", "Cartesian", "0.5 0.5 0.5"},
+                        Case{"1.0e200", "1.0e200", "Direct", "0.5 0.5 0.5"},
+                        Case{"1.0e200 1.0e200 1.0e200", "1.0e200", "Direct", "0.5 0.5 0.5"},
+                        Case{"-1.0e-300", "1.0e80", "Direct", "0.5 0.5 0.5"},
+                        Case{"-1.0e300", "1.0e-105", "Direct", "0.5 0.5 0.5"},
+                        Case{"1.0e10", "4.0e-10", "Cartesian", "1.0e300 0.0 0.0"}})
+  {
+    SKPOSCARParser parser(poscarOfCell(c.scale, c.length, c.mode, c.atomLine));
+    EXPECT_THROW(parser.startParsing(), std::runtime_error)
+        << c.scale << " / " << c.length << " / " << c.mode << " / " << c.atomLine;
+  }
+
+  // cells and positions within range are read as before, also far from one: what is kept is finite
+  for (const Case& c : {Case{"1.0", "4.0", "Cartesian", "1.0 2.0 3.0"}, Case{"-64.0", "1.0e100", "Cartesian", "0.25e100 0.5e100 0.75e100"},
+                        Case{"1.0e-50", "4.0e50", "Cartesian", "1.0e50 2.0e50 3.0e50"},
+                        Case{"2.0 1.0 0.5", "4.0", "Cartesian", "1.0 2.0 3.0"}})
+  {
+    SKPOSCARParser parser(poscarOfCell(c.scale, c.length, c.mode, c.atomLine));
+    ASSERT_NO_THROW(parser.startParsing()) << c.scale << " / " << c.length;
+    const double3x3 unitCell = parser.movies().front().front()->cell->unitCell();
+    for (const double entry : {unitCell.ax, unitCell.by, unitCell.cz})
+    {
+      EXPECT_TRUE(isFiniteNumber(entry) && entry > 0.0) << c.scale << " / " << c.length;
+    }
+    const auto atoms = parser.firstTestFrame();
+    ASSERT_EQ(atoms.size(), 1uz);
+    const double3 position = std::get<0>(atoms.front());
+    EXPECT_TRUE(isFiniteNumber(position.x) && isFiniteNumber(position.y) && isFiniteNumber(position.z))
+        << c.scale << " / " << c.length;
+  }
+  // (a volume of 64 is a cell of 4, and the Cartesian positions are scaled with the lattice vectors)
+  SKPOSCARParser scaledToVolume(poscarOfCell("-64.0", "1.0e100", "Cartesian", "0.25e100 0.5e100 0.75e100"));
+  scaledToVolume.startParsing();
+  EXPECT_NEAR(scaledToVolume.movies().front().front()->cell->unitCell().ax, 4.0, 1.0e-12);
+  EXPECT_NEAR(std::get<0>(scaledToVolume.firstTestFrame().front()).x, 0.25, 1.0e-12);
+}
+
+// The second line holds one scaling factor or three. Two numbers are neither: the second was dropped like a comment,
+// so that a line of three factors with one missing scaled the cell by the first alone.
+TEST(POSCARParser, two_scaling_factors_are_a_parse_error)
+{
+  for (const char* scale : {"1.0 2.0", "4.0 5.0 six", "1.0 2"})
+  {
+    SKPOSCARParser parser(poscarOfCell(scale, "4.0", "Direct", "0.5 0.5 0.5"));
+    EXPECT_THROW(parser.startParsing(), std::runtime_error) << scale;
+  }
+  // one factor with a comment after it, and three factors, are read as before
+  for (const auto& [scale, expected] :
+       {std::pair{"2.0", double3(8.0, 8.0, 8.0)}, std::pair{"2.0 lattice constant", double3(8.0, 8.0, 8.0)},
+        std::pair{"2.0 # 3.0", double3(8.0, 8.0, 8.0)}, std::pair{"2.0 ! 3.0 4.0", double3(8.0, 8.0, 8.0)},
+        std::pair{"2.0 3.0 4.0", double3(8.0, 12.0, 16.0)}, std::pair{"2.0 3.0 4.0 Angstrom", double3(8.0, 12.0, 16.0)}})
+  {
+    SKPOSCARParser parser(poscarOfCell(scale, "4.0", "Direct", "0.5 0.5 0.5"));
+    ASSERT_NO_THROW(parser.startParsing()) << scale;
+    const double3x3 unitCell = parser.movies().front().front()->cell->unitCell();
+    EXPECT_DOUBLE_EQ(unitCell.ax, expected.x) << scale;
+    EXPECT_DOUBLE_EQ(unitCell.by, expected.y) << scale;
+    EXPECT_DOUBLE_EQ(unitCell.cz, expected.z) << scale;
+  }
+}
+
+// The positions of the frame are fractional for either coordinate mode of the file, and the atoms say so.
+TEST(POSCARParser, the_atoms_of_the_frame_say_that_their_positions_are_fractional)
+{
+  for (const char* mode : {"Direct", "Cartesian"})
+  {
+    SKPOSCARParser parser(poscarOfCell("1.0", "4.0", mode, "0.5 0.5 0.5"));
+    parser.startParsing();
+    const auto& atoms = parser.movies().front().front()->atoms;
+    ASSERT_EQ(atoms.size(), 1uz) << mode;
+    EXPECT_TRUE(atoms.front()->fractional()) << mode;
+  }
+}

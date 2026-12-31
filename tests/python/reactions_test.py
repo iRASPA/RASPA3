@@ -242,6 +242,10 @@ class ReactionsAndMoves(unittest.TestCase):
             isomerization(maximum_lambda_change=0.0)
         with self.assertRaises(ValueError):
             isomerization(lambda_switch_point=1.5)
+        for keyword in ("maximum_lambda_change", "maximum_lambda_change_products", "lambda_switch_point"):
+            for value in (math.inf, -math.inf, math.nan):
+                with self.assertRaises(ValueError, msg=f"{keyword} = {value}"):
+                    isomerization(**{keyword: value})
 
 
 class PartitionFunctions(unittest.TestCase):

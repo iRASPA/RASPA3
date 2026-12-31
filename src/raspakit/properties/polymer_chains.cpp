@@ -263,13 +263,25 @@ std::vector<PropertyPolymerChains::Chain> PropertyPolymerChains::findChains(cons
     for (const auto &[unit, bonds] : units[id])
     {
       branched = branched || bonds > 2;
-      // the groups of the piece (those whose first atom it holds): the chain is living when one is active, and their
-      // state changes are changes
+      // The groups of the piece, those of which it holds an atom: the chain is living when one is active, and their
+      // state changes are changes. A group whose own bond a reaction broke has its atoms in two pieces and is a
+      // group of both: its state is one for all its atoms, and the table does not record which of the pieces a
+      // radical of the group sits on. Taken by the first atom of the group alone, the piece with the other atoms
+      // had no group: its chain was dead while the group was active and missed the later state changes of the
+      // group, and which of the two pieces that was followed from the order of the roles in the molecule file.
+      // (Where the bonds of the molecule connect the atoms of a group, as in every molecule that no reaction split,
+      // the group is in one piece, the one with its first atom.)
       const PolymerAtomRef ref = table.layout.ref(static_cast<std::uint32_t>(unit));
       for (std::size_t g = 0; g < table.groupsPerMolecule[ref.componentId]; ++g)
       {
         const std::size_t group = table.groupIndex(ref.componentId, ref.moleculeIndex, g);
-        if (unitOf[table.atomOf(group, 0, components)] != unit) continue;
+        const std::size_t numberOfRoles = table.scheme.types[table.typeOf(group)].roles.size();
+        bool held = false;
+        for (std::size_t role = 0; role < numberOfRoles && !held; ++role)
+        {
+          held = unitOf[table.atomOf(group, static_cast<std::uint16_t>(role), components)] == unit;
+        }
+        if (!held) continue;
         chain.living = chain.living || table.active(group);
         if (table.reacted(group)) chain.lastChange = std::max(chain.lastChange, table.groupStep[group]);
       }

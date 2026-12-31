@@ -69,6 +69,19 @@ inline void appendSpatialOrder(const LocalAtom* positions, std::size_t begin, st
   std::sort(scratch.begin(), scratch.end());
   for (const auto& [key, l] : scratch) order.push_back(l);
 }
+
+/// The largest (sigma / r)^6 at which a Lennard-Jones pair of strength 4 epsilon is evaluated in single precision:
+/// the host form of 'lennardJonesBound' of the device kernels (device/lj_switch.inc, where the bound is derived),
+/// bit for bit the same number. The power of two 2^k with k = (108 - e) / 2 rounded down, e the binary exponent of
+/// 4 epsilon (at least 0, at most 108), taken from the exponent bits with integer arithmetic only: with
+/// (sigma / r)^6 <= 2^k and 1 / r^2 <= 1e4 the gradient factor 12 * 4 epsilon (sigma / r)^6 (1/2 - (sigma / r)^6)
+/// / r^2 stays below 2^127, half the largest float. (Biased exponents: 235 = 108 + 127.)
+inline float lennardJonesBound(float epsilon4)
+{
+  const std::uint32_t exponent =
+      std::clamp<std::uint32_t>((std::bit_cast<std::uint32_t>(epsilon4) >> 23) & 0xFFu, 127u, 235u);
+  return std::bit_cast<float>((127u + ((235u - exponent) >> 1)) << 23);
+}
 }  // namespace ClusterKernelDetail
 
 /**
@@ -112,6 +125,9 @@ class ClusterPairKernel
   static constexpr std::size_t clusterJ = std::min<std::size_t>(ClusterKernelDetail::simdBytes / sizeof(Real), 8);
   static_assert(clusterI * clusterJ <= 32, "the interaction mask of a block is 32 bits");
   static constexpr bool analyticEwald = std::is_same_v<Real, float>;
+  /// The Lennard-Jones term of a pair inside the clamp distance needs a bound in single precision only (in double
+  /// the gradient factor at 0.01 A is far inside the range).
+  static constexpr bool singlePrecision = std::is_same_v<Real, float>;
   using Vec = ClusterKernelDetail::Lanes<Real, clusterJ>;
 
   struct Domain
@@ -386,6 +402,8 @@ class ClusterPairKernel
 
   /// Evaluates all blocks of a sub-domain: adds the forces to `force` (indexed like the local atoms, at least
   /// paddedLocalAtoms long), the energies and, with `withVirial`, the strain derivative sum f (x) dr.
+  /// `holdAtBound` is for the function itself: the second evaluation of a domain whose forces were not finite.
+  template <bool holdAtBound = false>
   void compute(std::size_t d, LocalForce* force, bool withVirial, double& energyVDW, double& energyCharge,
                double3x3& strain)
   {
@@ -407,7 +425,7 @@ class ClusterPairKernel
     const std::uint32_t* blockMask = usePruned ? domain.innerMask.data() : domain.pairMask.data();
     constexpr std::uint32_t laneBits = (clusterJ >= 32) ? 0xFFFFFFFFu : ((1u << clusterJ) - 1u);
     // pairs are never this close between molecules; the clamp keeps the masked (padding, beyond-cutoff) lanes
-    // finite
+    // finite, and with the bound on (sigma / r)^6 below the listed pairs that are this close as well
     constexpr Real minimumRR = Real(1e-4);
     // Abramowitz-Stegun 7.1.26: erfc(x) = t (a1 + t (a2 + t (a3 + t (a4 + t a5)))) exp(-x^2), t = 1 / (1 + p x)
     constexpr Real asP = Real(0.3275911);
@@ -481,7 +499,17 @@ class ClusterPairKernel
           const Vec sh = Vec::gather(shf, index);
           const Vec maskVDW = inList * less(rr, cutOffVDWSquared);
           const Vec invRR3 = invRR * invRR * invRR;
-          const Vec rri3 = s6 * invRR3;
+          Vec rri3 = s6 * invRR3;
+          if constexpr (holdAtBound)
+          {
+            // (sigma / r)^6 is held at the bound of the device pair kernel, which keeps the gradient factor below
+            // finite: the force of a pair on one point is zero and its energy says what happened
+            for (std::size_t n = 0; n < clusterJ; ++n)
+            {
+              const Real bound = ClusterKernelDetail::lennardJonesBound(e4.v[n]);
+              rri3.v[n] = rri3.v[n] < bound ? rri3.v[n] : bound;
+            }
+          }
           const Vec rri6 = rri3 * rri3;
           Vec uVDW = e4 * (rri6 - rri3) - sh;
           Vec fVDW = Real(12) * e4 * rri3 * (Real(0.5) - rri3) * invRR;
@@ -491,7 +519,13 @@ class ClusterPairKernel
             const Vec inRegion = maskVDW * (Real(1) - less(rr, switchDistanceSquared));
             if (inRegion.sum() != Real(0))
             {
-              const Vec r = sqrt(rrSafe);
+              // The lanes outside the region stand at its start: what is blended in has no weight there, but nought
+              // times it is only nought where it is finite. For two atoms at the clamp distance next to a pair in
+              // the region it was beyond a float: the polynomial of the potential switch is some 1e4 there, times a
+              // gradient factor that is held just within the range, and the terms of the force switch do not have
+              // that bound. The forces of the domain were then no numbers, in the second evaluation as well.
+              const Vec rrSwitch = rrSafe * inRegion + (Real(1) - inRegion) * switchDistanceSquared;
+              const Vec r = sqrt(rrSwitch);
               Vec uSwitched, fSwitched;
               if (switchMode == 1)
               {
@@ -508,7 +542,7 @@ class ClusterPairKernel
               {
                 const Vec c6 = e4 * s6;
                 const Vec c12 = c6 * s6;
-                const Vec invR3 = reciprocal(r * rrSafe);
+                const Vec invR3 = reciprocal(r * rrSwitch);
                 const Vec invR4 = invR3 * reciprocal(r);
                 const Vec d3 = invR3 - switchInverseCutOff3;
                 const Vec d6 = invR3 * invR3 - switchInverseCutOff3 * switchInverseCutOff3;
@@ -611,6 +645,23 @@ class ClusterPairKernel
       }
       totalVDW += static_cast<double>(eVDW.sum());
       totalCharge += static_cast<double>(eCharge.sum());
+    }
+
+    if constexpr (singlePrecision && !holdAtBound)
+    {
+      // A listed pair inside the clamp distance (two atoms of different molecules on one point, or closer than
+      // 0.01 A): the Lennard-Jones gradient factor is beyond a float there for ordinary parameters (sigma 3.7 A with
+      // epsilon 150 K), and the infinity times a zero component of the separation is no number, in the forces of
+      // both atoms and in the strain. The domain is then evaluated again with (sigma / r)^6 held at a bound. It is
+      // not held in the first place because the compiler, with relaxed arithmetic, groups the products around the
+      // bound differently, which moves the last bits of ordinary pairs.
+      const bool finite = std::all_of(kernelForce, kernelForce + domain.padded, [](const LocalForce& f)
+                                      { return isFiniteValue(f.x) && isFiniteValue(f.y) && isFiniteValue(f.z); });
+      if (!finite)
+      {
+        compute<true>(d, force, withVirial, energyVDW, energyCharge, strain);
+        return;
+      }
     }
 
     energyVDW += totalVDW;

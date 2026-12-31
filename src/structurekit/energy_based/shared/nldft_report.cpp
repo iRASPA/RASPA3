@@ -234,8 +234,9 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   }
   const double volumeSI = framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom;
   const double kT = Units::BoltzmannConstant * temperature;
+  // (a cell without volume holds nothing: nought, rather than the exponential of the logarithm of nought)
   this->henryMoleculesPerCell =
-      (kT > 0.0 && !poses.empty())
+      (kT > 0.0 && volumeSI > 0.0 && !poses.empty())
           ? std::exp(std::min(std::log(nitrogenSaturationPressure * volumeSI / kT) + logBoltzmann, 690.0))
           : 0.0;
 
@@ -348,8 +349,11 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   double3 spacing = double3(this->field.unitCell.cell[0].length() / static_cast<double>(this->field.gridSize.x),
                             this->field.unitCell.cell[1].length() / static_cast<double>(this->field.gridSize.y),
                             this->field.unitCell.cell[2].length() / static_cast<double>(this->field.gridSize.z));
-  double density = 1e-3 * framework.mass / (framework.unitCell.volume * Units::Angstrom * Units::Angstrom *
-                                            Units::Angstrom * Units::AvogadroConstant);
+  // (a cell without volume has no density, rather than a mass divided by nought)
+  double density = framework.unitCell.volume > 0.0
+                       ? 1e-3 * framework.mass / (framework.unitCell.volume * Units::Angstrom * Units::Angstrom *
+                                                  Units::Angstrom * Units::AvogadroConstant)
+                       : 0.0;
 
   // (not for a caller that asked for no files: the report was written whatever the driver was told)
   if (!writeReport) return;
@@ -498,7 +502,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
         (kT > 0.0) ? nitrogenSaturationPressure * volumeSI / kT * boltzmannCapped12 : 0.0;
     // the deep-state weights are relative to the deepest pose (see logShift)
     const double henryFromHoles =
-        (kT > 0.0 && boltzmannBelow40 > 0.0)
+        (kT > 0.0 && volumeSI > 0.0 && boltzmannBelow40 > 0.0)
             ? std::exp(std::min(
                   std::log(nitrogenSaturationPressure * volumeSI / kT) + logShift + std::log(boltzmannBelow40), 690.0))
             : 0.0;

@@ -6,12 +6,21 @@ import std;
 
 import double3;
 import double3x3;
+import finite_value;
 import randomnumbers;
 import sampled_structure;
 
 void MC_PoreSizeDistribution::run(const SampledStructure &structure, std::optional<std::size_t> numberOfIterations,
                                   std::optional<std::size_t> numberOfInnerSteps, std::optional<double> maximumRange)
 {
+  // A range below nought is no range (nought itself is an empty one, which draws nothing). It gave bins of a width
+  // below nought: every point was still sampled, none was drawn, and the curve was written against diameters below
+  // nought. A range that is not a number, or without end, has no bins either.
+  if (maximumRange.has_value() && (!isFiniteValue(maximumRange.value()) || maximumRange.value() < 0.0))
+  {
+    throw std::invalid_argument("MC_PoreSizeDistribution: the maximum range must be a number that is not negative\n");
+  }
+
   RandomNumber random{std::nullopt};
 
   std::size_t number_of_iterations = numberOfIterations.value_or(10000);

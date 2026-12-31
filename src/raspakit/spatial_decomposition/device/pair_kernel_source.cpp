@@ -527,6 +527,12 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
   // masked result (0 times the value) is only zero when the value is finite, and the Lennard-Jones force at the
   // clamp distance overflows single precision for sigma above ~4 A (0 x inf = NaN). Such a lane is evaluated at
   // 1 A instead.
+  // A listed pair inside the clamp distance (two atoms of different molecules on one point, or closer than
+  // 0.01 A) has no such way out: its (sigma / r)^6 is held at lennardJonesBound, which keeps the gradient factor
+  // finite, so that the factor times a zero component of the separation is zero and the energy says what
+  // happened (it was -inf * 0, no number, in the force and the strain). The term is evaluated as it is and
+  // replaced when it is above the bound (see lennardJonesAtBound), after the switching: a pair that close is
+  // inside every switching distance.
 #define PAIR_TERM(j, pj, lj, inList)                                                                          \
   {                                                                                                           \
     float3 dr = pi.xyz - (pj).xyz;                                                                            \
@@ -560,6 +566,13 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
                                           (lj).x, (lj).y, rri3, fVDW, rSw, invRSw, invRR);                    \
       uVDW = switched.x;                                                                                      \
       fVDW = switched.y;                                                                                      \
+    }                                                                                                         \
+    const float rri3Bound = lennardJonesBound((lj).x);                                                        \
+    if (rri3 > rri3Bound)                                                                                     \
+    {                                                                                                         \
+      const float2 held = lennardJonesAtBound((lj).x, rri3Bound, invRR);                                      \
+      uVDW = held.x - (lj).z;                                                                                 \
+      fVDW = held.y;                                                                                          \
     }                                                                                                         \
     ADD_PAIR(eVDW, hostVDW, j, maskVDW * uVDW);                                                                \
     float factor = maskVDW * fVDW;                                                                            \

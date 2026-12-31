@@ -112,6 +112,18 @@ std::vector<Species> gatherSpecies(std::span<const SKPowderDiffraction::Atom> at
   std::vector<Species> species;
   for (const SKPowderDiffraction::Atom& atom : atoms)
   {
+    // (asked of the bits, as for the settings: an infinite temperature factor is exp(-B s^2) = 0 and took the atom
+    // out of the crystal without a word, and a position or an occupancy that is not a number was only noticed when
+    // a reflection fell in the range, by its structure factor)
+    if (!isFiniteValue(atom.fractionalPosition.x) || !isFiniteValue(atom.fractionalPosition.y) ||
+        !isFiniteValue(atom.fractionalPosition.z) || !isFiniteValue(atom.occupancy) ||
+        !isFiniteValue(atom.isotropicB))
+    {
+      throw std::invalid_argument(
+          std::format("powder diffraction: the position, the occupancy and the temperature factor of an atom "
+                      "(element {}) must be finite",
+                      elementSymbol(atom.atomicNumber)));
+    }
     auto found = std::ranges::find_if(species, [&](const Species& s)
                                       { return s.atomicNumber == atom.atomicNumber && s.isotropicB == atom.isotropicB; });
     if (found == species.end())
@@ -266,6 +278,21 @@ std::vector<Shell> shells(std::vector<Reflection> list)
   return result;
 }
 
+// An intensity in hundredths of the strongest of its kind, which is above zero.
+//
+// It was multiplied by 100 / strongest, and that is beyond the range of a double for a strongest intensity below
+// 6e-307, as a small weight of a line or a large displacement factor can make it: the strongest came out as an
+// infinity and the points without intensity as not numbers. Both are taken in units of the power of two next to the
+// strongest first, which changes no digit of the result. (And not by the quotient of the two intensities, which the
+// compiler is free to work out as a product with the reciprocal again.)
+struct PercentOf
+{
+  int exponent{};
+  double factor{};
+  explicit PercentOf(double strongest) { factor = 100.0 / std::frexp(strongest, &exponent); }
+  double operator()(double intensity) const { return std::ldexp(intensity, -exponent) * factor; }
+};
+
 // The profile of a peak of unit area and full width at half maximum `fullWidth`, `distance` from its centre.
 double profile(SKPowderDiffraction::PeakShape shape, double mixing, double fullWidth, double distance)
 {
@@ -376,6 +403,15 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
       if (!(sinTheta > 0.0)) continue;
 
       const double cosTheta = std::cos(theta);
+      // The two branches are not on one scale, and need not be. The Lorentz factor of a powder is, up to a constant,
+      // 1 / (sin(2 theta) sin(theta)) = 1 / (2 sin^2(theta) cos(theta)), and unpolarized X-rays have the polarization
+      // factor (1 + cos^2(2 theta)) / 2 with it. The X-ray branch is their product in the form the textbooks
+      // tabulate, (1 + cos^2(2 theta)) / (sin^2(theta) cos(theta)), which leaves out the two constant halves: four
+      // times the product. Neutrons and electrons have no polarization factor, and their branch is the Lorentz
+      // factor as written first. A constant is of no account here: the table and the pattern are each scaled to
+      // their strongest value, for one radiation at a time. The factor is the dependence on the angle only; its
+      // value in the table of peaks is relative within one pattern and not to be compared between X-rays and
+      // neutrons or electrons.
       const double lorentzPolarization =
           settings.radiation == Radiation::XRay
               ? (1.0 + std::cos(2.0 * theta) * std::cos(2.0 * theta)) / (sinTheta * sinTheta * cosTheta)
@@ -421,7 +457,8 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
   }
   if (strongest > 0.0)
   {
-    for (Peak& peak : result.peaks) peak.intensity *= 100.0 / strongest;
+    const PercentOf percent(strongest);
+    for (Peak& peak : result.peaks) peak.intensity = percent(peak.intensity);
   }
   std::erase_if(result.peaks, [](const Peak& peak) { return !(peak.intensity > 1.0e-10); });
   std::ranges::stable_sort(result.peaks, {}, &Peak::twoTheta);
@@ -435,10 +472,16 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
     {
       // a line only inside the range, as in the table of peaks: one within half a step outside it was rounded onto
       // the first or the last point, a spike in the pattern with no peak in the table
-      const double position = std::round((bragg.twoTheta - settings.twoThetaMin) / settings.twoThetaStep);
-      if (bragg.twoTheta >= settings.twoThetaMin - 1.0e-9 && bragg.twoTheta <= settings.twoThetaMax + 1.0e-9 &&
-          position >= 0.0 && position < static_cast<double>(numberOfPoints))
+      if (bragg.twoTheta >= settings.twoThetaMin - 1.0e-9 && bragg.twoTheta <= settings.twoThetaMax + 1.0e-9)
       {
+        // The nearest point that the grid has. The last point lies below the end of the range when the range is not
+        // a whole number of steps (3 to 50 degrees in steps of 0.3 ends at 49.8), and a line in the last half step
+        // (49.98) then rounds to a point past the end: it was left out of the pattern while the table listed it.
+        // The same at the start, for a line within the 1e-9 below the range that the table allows and a step
+        // smaller than that.
+        const double position =
+            std::clamp(std::round((bragg.twoTheta - settings.twoThetaMin) / settings.twoThetaStep), 0.0,
+                       static_cast<double>(numberOfPoints - 1));
         result.intensity[static_cast<std::size_t>(position)] += bragg.intensity / settings.twoThetaStep;
       }
       continue;
@@ -451,10 +494,19 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
     }
   }
 
+  // Peaks of finite intensity can still add up to a point that is not: a line is drawn with its intensity over the
+  // step, a profile with its intensity over its width, and the profiles of many peaks are summed. The scaling below
+  // then multiplied by 100 / infinity = 0, which made the infinite points not a number and every other point zero.
+  if (!std::ranges::all_of(result.intensity, [](double value) { return isFiniteValue(value); }))
+  {
+    throw std::invalid_argument(
+        "powder diffraction: the pattern is not finite (the intensities are too large for the step or the peak width)");
+  }
   const double highest = result.intensity.empty() ? 0.0 : std::ranges::max(result.intensity);
   if (highest > 0.0)
   {
-    for (double& value : result.intensity) value *= 100.0 / highest;
+    const PercentOf percent(highest);
+    for (double& value : result.intensity) value = percent(value);
   }
 
   return result;

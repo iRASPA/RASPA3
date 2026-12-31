@@ -34,21 +34,29 @@ SurfaceAreaSample sampleAccessibleSurfaceArea(const PoreAccessibility& accessibi
     std::size_t inaccessibleCount = 0;
     for (std::size_t s = 0; s < numberOfSamples; ++s)
     {
-      PointClassification classification;
-      bool buried = false;
-      for (std::size_t attempt = 0; attempt < resampleLimit; ++attempt)
+      // One point a sample. A point under another inflated atom carries no area, and neither that nor a point
+      // the classifier leaves undecided is drawn again: see below.
+      double3 point = accessibility.atomPositions[i] + inflatedRadius * random.randomVectorOnUnitSphere();
+      if (accessibility.overlapsAtom(point, i)) continue;
+
+      const PointClassification classification = pores.classify(point);
+      if (classification.resample)
       {
-        double3 point = accessibility.atomPositions[i] + inflatedRadius * random.randomVectorOnUnitSphere();
-
-        // A point under another inflated atom carries no area, and that is an answer rather than a
-        // failure to decide, so it is kept as one instead of being drawn again.
-        buried = accessibility.overlapsAtom(point, i);
-        if (buried) break;
-
-        classification = pores.classify(point);
-        if (!classification.resample) break;
+        // Left undecided for want of a node with room for the probe anywhere in the network that labels the
+        // sides, which is said of that network and not of the point. The point is exposed, and it faces void:
+        // void no channel reaches, there being no node for a channel to be made of, unless that network is of no
+        // atoms at all, where nothing is in the way of the probe. The network can be without such a node where
+        // there is void: a node that several vertices were gathered into has the least room of them, and none
+        // where one of them had none. Such points were dropped as buried, after being drawn again until one
+        // was, and the area of such a structure came out nought where the measured route has the surface that
+        // seals off void as inaccessible.
+        if (pores.atomPositions.empty())
+          ++accessibleCount;
+        else
+          ++inaccessibleCount;
+        continue;
       }
-      if (buried || classification.resample || classification.inside) continue;
+      if (classification.inside) continue;
       if (classification.accessible)
         ++accessibleCount;
       else

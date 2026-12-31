@@ -65,9 +65,14 @@ MolecularVoidFraction MolecularVoidFraction::fromGrid(const MolecularEnergyGrid 
 
   // The framework's density is what turns an average per unit volume into one per unit mass, which is the
   // form an isotherm is measured in.
-  double density = 1e-3 * framework.mass /
-                   (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
-                    Units::AvogadroConstant);
+  // (A cell without volume has no density, and the average then no Henry coefficient: the mass divided by nought
+  // was an infinity, or with no mass either no number at all, and the test below is not to be relied on for
+  // those.)
+  double density = framework.unitCell.volume > 0.0
+                       ? 1e-3 * framework.mass /
+                             (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
+                              Units::AvogadroConstant)
+                       : 0.0;
   if (density > 0.0)
   {
     // (a saturated average divided by an R T rho below one is past the largest double: held there)
@@ -97,9 +102,12 @@ void MolecularVoidFraction::run(const EnergyBackend &backend, const PairInteract
   if (this->numberOfVoxels == 0) return;
 
   double3 spacing = this->grid.spacing();
-  double density = 1e-3 * framework.mass /
-                   (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
-                    Units::AvogadroConstant);
+  // (as in 'fromGrid': a cell without volume has no density)
+  double density = framework.unitCell.volume > 0.0
+                       ? 1e-3 * framework.mass /
+                             (framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom *
+                              Units::AvogadroConstant)
+                       : 0.0;
 
   std::ofstream myfile;
   myfile.open(framework.name + "." + probe.name + ".energy.vf." + this->grid.backend + ".txt");

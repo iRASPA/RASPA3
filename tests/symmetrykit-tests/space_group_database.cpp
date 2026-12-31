@@ -382,3 +382,222 @@ TEST(SpaceGroupDatabase, EveryPointHasAnImageInTheAsymmetricUnit)
                             << example.z << ") is in the asymmetric unit";
   }
 }
+
+namespace
+{
+// The planes of an orthorhombic setting (0, 1 and 2: those normal to a, b and c, the three positions of its
+// Hermann-Mauguin symbol) that are double glide planes, read off the operations of the setting: two glide
+// reflections in one and the same plane (the same translation along the normal, modulo the cell), one along each
+// of the two axes of the plane.
+std::vector<std::size_t> doubleGlidePlanes(const SKSpaceGroupSetting& setting)
+{
+  std::vector<std::size_t> planes;
+  for (std::size_t axis = 0; axis < 3; ++axis)
+  {
+    // the translations of the reflections in the planes normal to this axis, modulo the cell, in 24ths
+    std::set<std::array<int, 3>> translations;
+    for (const SKSeitzIntegerMatrix& operation : setting.fullSeitzMatrices().operations)
+    {
+      const int3x3& r = operation.rotation.int3x3_m;
+      const std::array<int, 3> diagonal{r.m11, r.m22, r.m33};
+      bool reflection = r.m12 == 0 && r.m13 == 0 && r.m21 == 0 && r.m23 == 0 && r.m31 == 0 && r.m32 == 0;
+      for (std::size_t k = 0; k < 3; ++k) reflection = reflection && diagonal[k] == (k == axis ? -1 : 1);
+      if (!reflection) continue;
+      const int3 t = reducedTranslation(operation.translation);
+      translations.insert({t.x, t.y, t.z});
+    }
+    const std::size_t first = (axis + 1) % 3;
+    const std::size_t second = (axis + 2) % 3;
+    const bool doubleGlide = std::ranges::any_of(translations, [&](const std::array<int, 3>& translation)
+    {
+      std::array<int, 3> partner = translation;
+      partner[first] = 0;
+      partner[second] = 12;
+      return translation[first] == 12 && translation[second] == 0 && translations.contains(partner);
+    });
+    if (doubleGlide) planes.push_back(axis);
+  }
+  return planes;
+}
+
+std::vector<std::string> tokensOf(const std::string& symbol)
+{
+  std::vector<std::string> tokens;
+  std::istringstream stream(symbol);
+  for (std::string token; stream >> token;) tokens.push_back(token);
+  return tokens;
+}
+
+// The symbol of a setting with 'e' at each position that names a double glide plane by one of its two glides (an
+// axial glide where the operations have both): the symbol of the nomenclature of 1992. Worked out from the
+// operations of the setting, not from a list of symbols.
+std::string symbolWithDoubleGlidePlanes(const SKSpaceGroupSetting& setting)
+{
+  std::vector<std::string> tokens = tokensOf(setting.HMString());
+  if (setting.number() < 16 || setting.number() > 74 || tokens.size() != 4) return setting.HMString();
+  for (const std::size_t plane : doubleGlidePlanes(setting))
+  {
+    std::string& letter = tokens[plane + 1];
+    if (letter == "a" || letter == "b" || letter == "c") letter = "e";
+  }
+  return tokens[0] + " " + tokens[1] + " " + tokens[2] + " " + tokens[3];
+}
+
+std::string withoutSpaces(std::string symbol)
+{
+  std::erase(symbol, ' ');
+  return symbol;
+}
+
+// the qualifier of a setting as it is written after a colon for its origin choice: "1" or "2", or none
+std::string originChoice(const SKSpaceGroupSetting& setting)
+{
+  return (setting.ext() == 1 || setting.ext() == 2) ? std::to_string(static_cast<int>(setting.ext())) : std::string{};
+}
+
+// The settings that share the symbol with 'e' of this one, by rising Hall number.
+std::vector<std::size_t> settingsWithTheSymbolOf(const std::string& symbol)
+{
+  std::vector<std::size_t> result;
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    if (symbolWithDoubleGlidePlanes(SKSpaceGroupDataBase::spaceGroupData[hallNumber]) == symbol)
+    {
+      result.push_back(hallNumber);
+    }
+  }
+  return result;
+}
+
+// the Hermann-Mauguin symbols with 'e' of the International Tables (fifth edition and later), all settings
+const std::vector<std::string> symbolsWithE{"Aem2", "Bme2", "B2em", "C2me", "Cm2e", "Ae2m",  // 39
+                                            "Aea2", "Bbe2", "B2eb", "C2ce", "Cc2e", "Ae2a",  // 41
+                                            "Cmce", "Ccme", "Aema", "Aeam", "Bbem", "Bmeb",  // 64
+                                            "Cmme", "Aemm", "Bmem",                          // 67
+                                            "Ccce", "Aeaa", "Bbeb"};                         // 68
+}  // namespace
+
+// The symbols that the nomenclature of 1992 changed are those of the settings in which the old symbol names a double
+// glide plane by one of its two glides, and they are the old symbols with 'e' at that place: checked on the
+// operations of every setting of the table against the list of the International Tables.
+TEST(space_group_database, an_axial_glide_letter_at_a_double_glide_plane_is_the_e_of_the_modern_symbol)
+{
+  std::set<std::string> found;
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const std::string symbol = symbolWithDoubleGlidePlanes(setting);
+    const std::size_t number = setting.number();
+    const bool changedGroup = number == 39 || number == 41 || number == 64 || number == 67 || number == 68;
+    if (!changedGroup)
+    {
+      EXPECT_EQ(symbol, setting.HMString()) << describe(hallNumber);
+      continue;
+    }
+    // one letter of the symbol, and it stands for the only double glide plane that the symbol names
+    const std::vector<std::string> oldTokens = tokensOf(setting.HMString());
+    const std::vector<std::string> newTokens = tokensOf(symbol);
+    ASSERT_EQ(oldTokens.size(), 4uz) << describe(hallNumber);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < 4; ++i) changed += (oldTokens[i] != newTokens[i]) ? 1uz : 0uz;
+    EXPECT_EQ(changed, 1uz) << describe(hallNumber) << " -> " << symbol;
+    EXPECT_EQ(doubleGlidePlanes(setting).size(), 1uz) << describe(hallNumber);
+    found.insert(withoutSpaces(symbol));
+  }
+  EXPECT_EQ(found, std::set<std::string>(symbolsWithE.begin(), symbolsWithE.end()));
+}
+
+// A Hermann-Mauguin symbol with 'e' names the setting whose old symbol has an axial glide at that place: none of
+// them was found. With a qualifier it is the setting of that qualifier, and without one the standard setting of the
+// settings that share the symbol, or else the first of them, as for every other symbol that several settings share.
+TEST(space_group_database, hermann_mauguin_symbols_with_a_double_glide_plane_name_their_settings)
+{
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const std::string symbol = symbolWithDoubleGlidePlanes(setting);
+    if (symbol == setting.HMString()) continue;
+    const std::string where = describe(hallNumber) + " as '" + symbol + "'";
+    const std::vector<std::size_t> sharing = settingsWithTheSymbolOf(symbol);
+    ASSERT_FALSE(sharing.empty()) << where;
+
+    for (const std::string& written : {symbol, withoutSpaces(symbol), "'" + symbol + "'"})
+    {
+      // without a qualifier: the standard setting, or else the first
+      std::size_t expected = sharing.front();
+      for (const std::size_t candidate : sharing)
+      {
+        if (SKSpaceGroupDataBase::spaceGroupData[candidate].standardSetting()) expected = candidate;
+      }
+      EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString(written), std::optional<std::size_t>(expected))
+          << where << ", written '" << written << "'";
+    }
+
+    // with the qualifier of the axes, or of the origin choice: the first setting that has it
+    for (const std::string& qualifier : {setting.qualifier(), originChoice(setting)})
+    {
+      if (qualifier.empty()) continue;
+      std::optional<std::size_t> expected{};
+      for (const std::size_t candidate : sharing)
+      {
+        const SKSpaceGroupSetting& other = SKSpaceGroupDataBase::spaceGroupData[candidate];
+        if (!expected && (other.qualifier() == qualifier || originChoice(other) == qualifier)) expected = candidate;
+      }
+      ASSERT_TRUE(expected.has_value()) << where;
+      for (const std::string& written :
+           {symbol + " :" + qualifier, withoutSpaces(symbol) + ":" + qualifier, "'" + symbol + " :" + qualifier + "'"})
+      {
+        EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString(written), expected) << where << ", written '" << written << "'";
+      }
+      // the setting itself, where the axes and the symbol name one setting (the groups without an origin choice)
+      if (qualifier == setting.qualifier() && setting.ext() == 0) EXPECT_EQ(*expected, hallNumber) << where;
+    }
+
+    // the old symbol names the setting as before
+    const std::optional<std::size_t> old = SKSpaceGroup::HallNumberFromHMString(setting.HMString());
+    ASSERT_TRUE(old.has_value()) << where;
+    EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*old].HMString(), setting.HMString()) << where;
+    if (setting.ext() == 0) EXPECT_EQ(*old, hallNumber) << where;
+    EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString(setting.HMString() + " :" + setting.qualifier()),
+              std::optional<std::size_t>(setting.ext() == 2 ? hallNumber - 1 : hallNumber))
+        << where;
+  }
+
+  // every symbol of the International Tables, with and without spaces
+  for (const std::string& compact : symbolsWithE)
+  {
+    std::string spaced;
+    for (const char character : compact)
+    {
+      if (!spaced.empty()) spaced.push_back(' ');
+      spaced.push_back(character);
+    }
+    const std::optional<std::size_t> found = SKSpaceGroup::HallNumberFromHMString(compact);
+    ASSERT_TRUE(found.has_value()) << compact;
+    EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString(spaced), found) << spaced;
+    EXPECT_EQ(withoutSpaces(symbolWithDoubleGlidePlanes(SKSpaceGroupDataBase::spaceGroupData[*found])), compact);
+  }
+
+  // the settings that the symbols name, as the table numbers them
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("A e m 2"), std::optional<std::size_t>(191));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("Aea2"), std::optional<std::size_t>(203));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C m c e"), std::optional<std::size_t>(304));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("Bmeb"), std::optional<std::size_t>(309));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C m m e"), std::optional<std::size_t>(316));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C m m e :ba-c"), std::optional<std::size_t>(317));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("Aemm"), std::optional<std::size_t>(318));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("Aemm:-cba"), std::optional<std::size_t>(319));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C c c e"), std::optional<std::size_t>(323));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C c c e :1"), std::optional<std::size_t>(322));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("Ccce:2"), std::optional<std::size_t>(323));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C c c e :ba-c"), std::optional<std::size_t>(324));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C m c a"), std::optional<std::size_t>(304));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C c c a"), std::optional<std::size_t>(323));
+  EXPECT_EQ(SKSpaceGroup::HallNumberFromHMString("C c c b :2"), std::optional<std::size_t>(325));
+
+  // a symbol with 'e' where no setting has a double glide plane in its symbol names nothing
+  for (const char* symbol : {"C m m e :cab", "C m e m", "P m m e", "F m m e", "I m m e", "C e c e", "C c c e :3"})
+  {
+    EXPECT_FALSE(SKSpaceGroup::HallNumberFromHMString(symbol).has_value()) << symbol;
+  }
+}

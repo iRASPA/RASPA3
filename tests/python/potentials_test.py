@@ -270,6 +270,57 @@ class PairPotentials(unittest.TestCase):
                 [("A", "C", raspalib.VDWParameters(50.0, 3.2))],
             )
 
+    def test_a_strength_or_a_size_is_finite_and_not_negative(self):
+        # The mixing rules take the root of the product of two strengths: not a number for a negative strength
+        # next to a positive one, and that of the magnitudes for two negative ones.
+        types = raspalib.VDWParameters.Type
+        with_strength_and_size = (
+            types.LENNARD_JONES,
+            types.LENNARD_JONES_SHIFTED_FORCE,
+            types.MM3,
+            types.WEEKS_CHANDLER_ANDERSEN,
+            types.CFF_EPSILON_SIGMA,
+        )
+        for epsilon, sigma in (
+            (-100.0, 3.0),
+            (100.0, -3.0),
+            (math.nan, 3.0),
+            (100.0, math.nan),
+            (math.inf, 3.0),
+            (100.0, math.inf),
+        ):
+            with self.assertRaises(ValueError, msg=f"({epsilon}, {sigma})"):
+                raspalib.VDWParameters(epsilon, sigma)
+            for form in with_strength_and_size:
+                with self.assertRaises(ValueError, msg=f"{form.name} [{epsilon}, {sigma}]"):
+                    raspalib.VDWParameters(type=form, parameters=[epsilon, sigma])
+        with self.assertRaises(ValueError):
+            raspalib.VDWParameters(type=types.FEYNMAN_HIBBS, parameters=[-100.0, 3.0, 2.0])
+
+        # every parameter of every form is a finite number; the forms without a strength and a size have the
+        # signs they are given
+        with self.assertRaises(ValueError):
+            raspalib.VDWParameters(type=types.BUCKINGHAM, parameters=[1.0e7, math.nan, 2.0e5])
+        with self.assertRaises(ValueError):
+            raspalib.VDWParameters(type=types.MORSE, parameters=[150.0, 1.4, math.inf])
+        negative = raspalib.VDWParameters(type=types.POTENTIAL_12_6_2_0, parameters=[9.0e8, -6.0e5, 40.0, 5.0])
+        self.assertEqual(negative.type, types.POTENTIAL_12_6_2_0)
+
+        # a strength or a size of zero is a site without an interaction
+        self.assertEqual(raspalib.VDWParameters(0.0, 3.0).type, types.LENNARD_JONES)
+        self.assertEqual(raspalib.VDWParameters(type=types.MM3, parameters=[50.0, 0.0]).type, types.MM3)
+
+    def test_a_list_longer_than_the_potential_has_parameters_is_refused(self):
+        # (the entries past those of the potential were ignored: a value given to the wrong form went unnoticed)
+        types = raspalib.VDWParameters.Type
+        with self.assertRaises(ValueError):
+            raspalib.VDWParameters(type=types.LENNARD_JONES, parameters=[100.0, 3.0, 2.0])
+        with self.assertRaises(ValueError):
+            raspalib.VDWParameters(type=types.BUCKINGHAM, parameters=[1.0e7, 3.5, 2.0e5, 1.0])
+        # the form of no interaction has no parameters, and takes the two zeros that force-field files give it
+        self.assertEqual(raspalib.VDWParameters(type=types.NONE, parameters=[]).type, types.NONE)
+        self.assertEqual(raspalib.VDWParameters(type=types.NONE, parameters=[0.0, 0.0]).type, types.NONE)
+
 
 def alkane_force_field() -> raspalib.ForceField:
     # D. Dubbeldam et al., J. Phys. Chem. B 2004, 108(33), 12301-12313
@@ -550,6 +601,32 @@ class FlexibleMolecules(unittest.TestCase):
         self.assertEqual(len(potentials.van_der_waals), 1)
         self.assertEqual(len(potentials.coulombs), 1)
 
+    def test_the_parameters_of_a_bonded_term_are_finite(self):
+        for value in (math.inf, -math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.BondPotential(
+                    identifiers=(0, 1), type=raspalib.BondType.HARMONIC, parameters=[96500.0, value]
+                )
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.BendPotential(
+                    identifiers=(0, 1, 2), type=raspalib.BendType.HARMONIC, parameters=[value, 114.0]
+                )
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.CMAPMap(name="map", resolution=4, energies=[0.0] * 15 + [value])
+        raspalib.CMAPMap(name="map", resolution=4, energies=[-1.0] * 16)
+
+    def test_a_pair_inside_a_molecule_has_a_finite_scaling_and_finite_charges(self):
+        parameters = raspalib.VDWParameters(108.0, 3.76)
+        for value in (math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.VanDerWaalsPotential(identifiers=(0, 3), parameters=parameters, scaling=value)
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.CoulombPotential(identifiers=(0, 3), charge_a=0.5, charge_b=-0.5, scaling=value)
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.CoulombPotential(identifiers=(0, 3), charge_a=value, charge_b=-0.5)
+            with self.assertRaises(ValueError, msg=str(value)):
+                raspalib.CoulombPotential(identifiers=(0, 3), charge_a=0.5, charge_b=value)
+
 
 def alkane(
     force_field: raspalib.ForceField,
@@ -786,6 +863,50 @@ class IntraMolecularEnergies(unittest.TestCase):
             system,
             chain_energy(positions, regular, scaling_14=1.0, pair_potential_14=self.mixed(5, methyl=(30.0, 3.4))),
         )
+
+    def test_1_4_parameters_of_no_interaction_keep_the_1_4_pair_switched_off(self):
+        # A methyl group whose own 1-4 parameters give no interaction (a zero strength or size, or the form of no
+        # interaction) has its 1-4 pairs switched off: the mixed 1-4 pair with the methylene group is none because
+        # the 1-4 parameters say so. A given methyl-methylene pair is the regular pair then, and leaves the 1-4
+        # pair as it is, as in a force-field file. (It was taken for a pair that is none for want of an
+        # interaction of the partner, and the 1-4 pairs got the full given interaction.)
+        types = raspalib.VDWParameters.Type
+        for switched_off in (
+            raspalib.VDWParameters(0.0, 3.4),
+            raspalib.VDWParameters(30.0, 0.0),
+            raspalib.VDWParameters(type=types.NONE, parameters=[]),
+        ):
+            force_field = unshifted_alkane_force_field(
+                parameters_14=[switched_off, None],
+                binary_interactions=[("CH3", "CH2", raspalib.VDWParameters(50.0, 3.2))],
+            )
+            for pair in (1, 2):
+                self.assertEqual(force_field.vdw_parameters[pair].type, types.LENNARD_JONES)
+                self.assertEqual(force_field.vdw_parameters_14[pair].type, types.NONE)
+            # (the methylene groups have no 1-4 parameters of their own: their 1-4 pair is the regular one)
+            self.assertEqual(force_field.vdw_parameters_14[3].type, types.LENNARD_JONES)
+
+            # in pentane the two 1-4 pairs are the methyl-methylene pairs: they add nothing, at a scaling of one
+            system = single_molecule(force_field, alkane(force_field, 5, intra_14_van_der_waals_scaling=1.0))
+            positions = self.positions(system)
+
+            def regular(i: int, j: int, distance: float) -> float:
+                kinds = sorted(0 if atom in (0, 4) else 1 for atom in (i, j))
+                if kinds == [0, 1]:
+                    return lennard_jones(50.0, 3.2, distance)
+                return self.mixed(5)(i, j, distance)
+
+            without_14 = chain_energy(positions, regular, scaling_14=0.0)
+            self.assertNotAlmostEqual(without_14, chain_energy(positions, regular, scaling_14=1.0), places=2)
+            self.assert_energy(system, without_14)
+
+        # a 1-4 pair that is given is the 1-4 pair all the same
+        given_14 = unshifted_alkane_force_field(
+            parameters_14=[raspalib.VDWParameters(0.0, 3.4), None],
+            binary_interactions=[("CH3", "CH2", raspalib.VDWParameters(50.0, 3.2))],
+            binary_interactions_14=[("CH3", "CH2", raspalib.VDWParameters(20.0, 3.3))],
+        )
+        self.assertEqual(given_14.vdw_parameters_14[1].type, types.LENNARD_JONES)
 
     def test_a_cmap_term(self):
         # a map of one value adds that value, whatever the two dihedral angles are

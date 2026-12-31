@@ -13,6 +13,7 @@ add_executable(unit_tests_mathkit
   random.cpp
   random_archive.cpp
   special_functions.cpp
+  cubic_eigensolver_and_random_fixes.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_mathkit)

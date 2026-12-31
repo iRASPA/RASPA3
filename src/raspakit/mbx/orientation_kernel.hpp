@@ -4,6 +4,7 @@
 // define ORIENTATION_KERNEL_IMPORT_STD when including it after import std.
 #ifndef ORIENTATION_KERNEL_IMPORT_STD
 #include <cmath>
+#include <cstring>
 #endif
 
 #if defined(__CUDACC__)
@@ -37,6 +38,9 @@ struct PairResult
 {
   double energy;
   V first, second;  // Energy gradients with respect to the two input vectors.
+  // An undefined axis or an exact overlap: the pair has no energy (the energy and gradients are zero), and the
+  // caller has to reject the trial that holds it.
+  bool overlap{false};
 };
 
 namespace Detail
@@ -44,12 +48,24 @@ namespace Detail
 template <class V>
 RASPA_ORIENTATION_HD inline PairResult<V> overlap()
 {
-  // Undefined axes and exact overlaps must reject the trial.
-#ifdef HUGE_VAL
-  return {HUGE_VAL, V{}, V{}};
-#else
-  return {std::numeric_limits<double>::infinity(), V{}, V{}};
-#endif
+  // Undefined axes and exact overlaps must reject the trial. The flag says so, and not an infinite energy: the
+  // callers are compiled with flags under which a function does not return an infinity, and the compiler was
+  // free to take the test that leads here out with it.
+  return {0.0, V{}, V{}, true};
+}
+
+// Whether a squared length is a finite number, read off its bits through a volatile copy. Under the same flags a
+// comparison is made as if its operands are finite, so that a coordinate that is not a number passed the test of
+// the cut-off or the test for a zero length, whichever the compiler made of them. (By reference: those flags also
+// say of an argument taken by value that it is finite.)
+RASPA_ORIENTATION_HD inline bool finiteNumber(const double& value)
+{
+  static_assert(sizeof(unsigned long long) == sizeof(double));
+  unsigned long long pattern;
+  std::memcpy(&pattern, &value, sizeof(pattern));
+  volatile unsigned long long observed = pattern;
+  const unsigned long long bits = observed;
+  return ((bits >> 52) & 0x7FFull) != 0x7FFull;
 }
 
 // The first coordinate has length r, the second has length s. The energy
@@ -69,9 +85,11 @@ RASPA_ORIENTATION_HD inline PairResult<V> angular(V mgMinusO, V cMinusO, const A
                                                   double* morseSum = nullptr, double* localSum = nullptr)
 {
   const double r2 = V::dot(mgMinusO, mgMinusO);
-  if (r2 >= p.cutoff * p.cutoff) return {};
+  // (a length that is not finite is no distance beyond the cut-off: it is undefined, like a zero length)
+  const bool finiteR = Detail::finiteNumber(r2);
+  if (finiteR && r2 >= p.cutoff * p.cutoff) return {};
   const double s2 = V::dot(cMinusO, cMinusO);
-  if (!(r2 > 0.0 && s2 > 0.0)) return Detail::overlap<V>();
+  if (!(finiteR && Detail::finiteNumber(s2) && r2 > 0.0 && s2 > 0.0)) return Detail::overlap<V>();
 
   const double r = std::sqrt(r2), s = std::sqrt(s2);
   const V u = mgMinusO * (1.0 / r), v = cMinusO * (1.0 / s);
@@ -119,9 +137,10 @@ RASPA_ORIENTATION_HD inline PairResult<V> orient(V linkerMinusC, V o1MinusO2, co
                                                  double* radialSum = nullptr, double* p2Sum = nullptr)
 {
   const double r2 = V::dot(linkerMinusC, linkerMinusC);
-  if (r2 >= p.cutoff * p.cutoff) return {};
+  const bool finiteR = Detail::finiteNumber(r2);
+  if (finiteR && r2 >= p.cutoff * p.cutoff) return {};
   const double s2 = V::dot(o1MinusO2, o1MinusO2);
-  if (!(r2 > 0.0 && s2 > 0.0 && p.sigma > 0.0)) return Detail::overlap<V>();
+  if (!(finiteR && Detail::finiteNumber(s2) && r2 > 0.0 && s2 > 0.0 && p.sigma > 0.0)) return Detail::overlap<V>();
 
   const double r = std::sqrt(r2), s = std::sqrt(s2);
   const V u = linkerMinusC * (1.0 / r), v = o1MinusO2 * (1.0 / s);

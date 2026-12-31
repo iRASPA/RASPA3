@@ -44,6 +44,12 @@ add_executable(unit_tests_structurekit
   brute_force_solvent_excluded.cpp
   empty_structures.cpp
   apollonius_pockets_filled.cpp
+  exact_surface_and_void_split_fixes.cpp
+  voronoi_network_and_window_fixes.cpp
+  accessibility_and_sampled_route_fixes.cpp
+  bet_window_and_lattice_fixes.cpp
+  nldft_well_and_sampling_fixes.cpp
+  blocking_sphere_report_fixes.cpp
   main.cpp)
 
 # Only the structural analysis and the three kits below it. What the engine can hand it is tested from

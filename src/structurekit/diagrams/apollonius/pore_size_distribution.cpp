@@ -25,7 +25,11 @@ void ApolloniusPoreSizeDistribution::run(const PairInteractions& interactions, c
   {
     throw std::runtime_error("ApolloniusPoreSizeDistribution: Unknown probe-atom type\n");
   }
-  const double probeRadius = interactions.radius(probeType.value());
+  // The two radii as the sweeps take them, neither below nought, and the routes are divided by these: a floor
+  // below nought under a probe of no size is no floor short of the probe, and takes the direct route as a floor
+  // of nought does (see the radical diagram's driver).
+  const double probeRadius = std::max(0.0, interactions.radius(probeType.value()));
+  floorRadius = std::max(0.0, floorRadius);
 
   std::vector<double3> fractionalPositions;
   std::vector<double> radii;

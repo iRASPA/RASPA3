@@ -31,6 +31,8 @@ namespace
 {
 // The van der Waals cut-off taken when the force field leaves it to be chosen ("auto"), the force field's own default.
 constexpr double defaultAutomaticCutOffVDW = 12.0;
+// The Coulomb cut-off taken when the force field leaves it to be chosen, the force field's own default too.
+constexpr double defaultAutomaticCutOffCoulomb = 12.0;
 
 constexpr std::size_t defaultMolecularOrientations = 128;
 constexpr std::size_t defaultGridExtent = 128;
@@ -208,10 +210,23 @@ void requireLennardJonesPairs(const ForceField& forceField, const Framework& fra
     for (std::size_t other : probeTypes) require(probeType, other);
   }
 }
+
+// The one system of the input. The input reader refuses any other number for this driver; a reader filled in or
+// emptied by a program had the first element of an empty list taken, or all systems but the first dropped without a
+// word.
+System takeSingleSystem(InputReader& reader)
+{
+  if (reader.systems.size() != 1)
+  {
+    throw std::runtime_error(
+        std::format("[NLDFT]: exactly one system is required, {} were declared\n", reader.systems.size()));
+  }
+  return std::move(reader.systems.front());
+}
 }  // namespace
 
 NLDFT::NLDFT(InputReader& reader)
-    : system(std::move(reader.systems.front())),
+    : system(takeSingleSystem(reader)),
       parameters{.gridSize = reader.nldftGridSize,
                  .numberOfOrientations = reader.nldftNumberOfOrientations,
                  .useGPU = reader.nldftUseGPU,
@@ -263,12 +278,24 @@ void NLDFT::setup()
   // inside the well of a nitrogen-oxygen pair. That bound is the minimum-image convention's and not this driver's:
   // the energy grid sums the periodic images out to whatever the cut-off is. The van der Waals cut-off left to be
   // chosen is the force field's default instead.
+  // So is the Coulomb cut-off left to be chosen. It is where the Ewald sum of the framework's potential is split:
+  // the splitting parameter and the largest wave vector are each a number set by the precision divided by the
+  // cut-off, and the near half is summed over the periodic images out to the cut-off like the van der Waals energy.
+  // The sum is the same wherever it is split, but left at half a small cell it was split at 3.7 A on ferrierite,
+  // with a splitting parameter 3.2 times and a count of wave vectors 34 times those of the default, and with a far
+  // half that varies as much faster over the grid it is interpolated from.
   const bool automaticVDW = system.forceField.cutOffFrameworkVDWAutomatic;
+  const bool automaticCoulomb = system.forceField.cutOffCoulombAutomatic;
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   if (automaticVDW && system.forceField.cutOffFrameworkVDW < defaultAutomaticCutOffVDW)
   {
     system.forceField.cutOffFrameworkVDW = defaultAutomaticCutOffVDW;
     system.forceField.preComputeCutOffDependentParameters();
+  }
+  if (automaticCoulomb && system.forceField.cutOffCoulomb < defaultAutomaticCutOffCoulomb)
+  {
+    // (the Ewald parameters of the force field and its real-space table follow the cut-off in the call below)
+    system.forceField.cutOffCoulomb = defaultAutomaticCutOffCoulomb;
   }
   system.forceField.initializeEwaldParameters(system.simulationBox);
   system.computeAutomaticBlockingPockets();

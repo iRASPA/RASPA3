@@ -220,7 +220,10 @@ DEVICE_FUNCTION float bondTerm(uint type, PRIVATE const float* P, float3 posA, f
   const float3 dr = posA - posB;
   const float r = sqrt(dot(dr, dr));
   // two atoms on one point: the terms in 1/r^6 and 1/r^12 are held off zero as in the pair kernel (inf - inf is no
-  // number, and one term spoils the sum of its whole work-group); the gradient has no direction there, see below
+  // number, and one term spoils the sum of its whole work-group); the gradient has no direction there, see below.
+  // The two Lennard-Jones forms hold their 1/r^6 at a bound as the pair kernel does (lennardJonesBound): at 0.01 A
+  // their gradient factor is beyond a float for ordinary parameters, and the infinity times a zero component of a
+  // separation that is not zero is no number.
   const float rr = type >= 5u && type <= 7u ? fmax(dot(dr, dr), 1.0e-4f) : dot(dr, dr);
   float U = 0.0f;
   float DF = 0.0f;
@@ -241,13 +244,16 @@ DEVICE_FUNCTION float bondTerm(uint type, PRIVATE const float* P, float3 posA, f
       DF = 2.0f * P[0] * P[1] * (1.0f - temp) * temp / r;
       break;
     case 5:  // LJ_12_6
-      temp = 1.0f / (rr * rr * rr);
+      temp = fmin(1.0f / (rr * rr * rr), lennardJonesBound(P[0]));
       U = P[0] * temp * temp - P[1] * temp;
       DF = 6.0f * (P[1] * temp - 2.0f * P[0] * temp * temp) / rr;
       break;
     case 6:  // LennardJones
       temp = P[1] * P[1] / rr;  // (sigma/r)^2
-      temp = temp * temp * temp;
+      // (The bound of epsilon, not of 4 epsilon: the factor is 48 epsilon temp^2 / r^2 at most, below 48 * 2^109 * 1e4
+      // = 3.1e38, still a float. A product 4 epsilon formed for it makes a compiler with relaxed arithmetic group
+      // the 24 epsilon below differently, which moves the last bit of a bond at an ordinary length.)
+      temp = fmin(temp * temp * temp, lennardJonesBound(P[0]));
       U = 4.0f * P[0] * (temp * (temp - 1.0f));
       DF = 24.0f * P[0] * (temp * (1.0f - 2.0f * temp)) / rr;
       break;
@@ -589,6 +595,15 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
         u = switched.x;
         f = switched.y;
       }
+      // (held at the bound of the pair kernel: at 0.01 A the gradient factor is beyond a float for ordinary
+      // parameters, and the infinity times a zero component of a separation that is not zero is no number)
+      const float bound = lennardJonesBound(P[0]);
+      if (rri3 > bound)
+      {
+        const float2 held = lennardJonesAtBound(P[0], bound, invRR);
+        u = held.x - P[2];
+        f = held.y;
+      }
       U = u;
       DF = rr > 0.0f ? f : 0.0f;
     }
@@ -598,13 +613,16 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
     const float scaled = p->coulombFactor * posA.w * posB.w * P[0];
     if (scaled != 0.0f)
     {
+      // (the force factor at no less than the 1e-10 A of the energy, as below)
       U = scaled / fmax(sqrt(rr), 1.0e-10f);
-      DF = rr > 0.0f ? -U / rr : 0.0f;
+      DF = rr > 0.0f ? -U / fmax(rr, 1.0e-20f) : 0.0f;
     }
   }
   else if (p->useCharge != 0 && rr < p->cutOffChargeSquared && posA.w * posB.w != 0.0f)
   {
-    // (held off zero in the divisions, and no force without a direction, as Potentials::intraMolecularCoulomb)
+    // (held off zero in the divisions, and no force without a direction, as Potentials::intraMolecularCoulomb. The
+    // force factors are held at the same 1e-10 A as the energy, as there: taken at the separation as it is, 1 / r^3
+    // was beyond a float below 1e-13 A, and the infinity times a zero component of the separation no number.)
     const float r = sqrt(rr);
     const float safeR = fmax(r, 1.0e-10f);
     const float x = p->alpha * r;
@@ -616,7 +634,7 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
       // f/r of a pair of zero scaling is no term (not 0/0)
       const float potential = rr > 0.0f ? erf(x) / r : p->alpha * TWO_OVER_SQRT_PI;
       const float bare = P[0] != 0.0f ? P[0] / safeR : 0.0f;
-      const float bareFactor = P[0] != 0.0f && rr > 0.0f ? P[0] / (rr * r) : 0.0f;
+      const float bareFactor = P[0] != 0.0f && rr > 0.0f ? P[0] / fmax(rr * r, 1.0e-30f) : 0.0f;
       // the exclusion force factor: the series for x <= 0.5, where the closed form cancels and is 0/0 at r = 0
       const float exclusionFactor = x * x <= 0.25f
                                         ? p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(x)
@@ -630,7 +648,8 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
       // of zero scaling has none)
       const float erfcValue = erfc(x);
       U = prefactor * P[0] * erfcValue / safeR;
-      DF = rr > 0.0f ? -prefactor * P[0] * (gaussian / r + erfcValue / rr) / r : 0.0f;
+      // (below 1e-10 A the factor is that of the bare term: the Gaussian and the rest of erfc are below its rounding)
+      DF = rr >= 1.0e-20f ? -prefactor * P[0] * (gaussian / r + erfcValue / rr) / r : rr > 0.0f ? -U * 1.0e20f : 0.0f;
     }
   }
   *gA = DF * dr;

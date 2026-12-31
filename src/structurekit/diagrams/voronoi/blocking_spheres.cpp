@@ -303,6 +303,17 @@ std::string blockingSpheresRefused(const ExactVoidSplit& split)
     return std::format("{} of {} pockets reach further from their centroid than the nearest channel is", uncovered,
                        split.pockets.size());
   }
+
+  // What is tested above is the pocket of the probe's centre, and that is all a measured split is refused on. The
+  // sphere written for a simulation is taken out to the atoms (`cavityBlockingRadius`), and a channel can hold that
+  // one short where it is nearer than the covering radius and twice the probe's (`bareSphereHoldsThePocket` fails).
+  // The sphere then still holds every position of the probe's centre, which is what makes the region a pocket, and
+  // what it leaves is a shell of the cavity, at most the probe's radius thick, that only atoms smaller than the probe
+  // fit in. Part of that shell is within the probe's radius of a position the probe takes in the channel, where such
+  // an atom of a molecule in the channel may be, so no single sphere can take all of it. The pocket is therefore
+  // accepted as measured, and it is `writeBlockingSpheres` that says so in the report, which had a mark for the case
+  // that could never be printed. (The hybrid pore-size routes add the sampled spheres there, `hybridBlockedBalls`;
+  // doing the same here would change the spheres a simulation is given.)
   return {};
 }
 
@@ -564,6 +575,22 @@ void writeBlockingSpheres(const std::string& frameworkName, const std::string& d
     std::print(report, "# `radius` is the sphere written for a simulation. It blocks the whole cavity up to the\n");
     std::print(report, "# atoms: the covering radius plus that of the probe, but no further than the channel\n");
     std::print(report, "# radius less that of the probe, and never less than the lesser of the two measured radii.\n");
+    // The mark on a line was `capped short of the pocket` where the pocket of the probe's centre is not covered. Both
+    // routes that write this table refuse such a split first (`blockingSpheresRefused`), so the mark was never
+    // printed, while the case that does reach the table had none: a sphere that a channel holds short of the atoms.
+    // That one is `bareSphereHoldsThePocket` failing, which is exactly where `cavityBlockingRadius` is less than the
+    // covering radius and the probe's together. A report without such a pocket reads as it did.
+    const auto heldShort = [&](const PocketGeometry& pocket)
+    { return pocket.coversPocket() && !bareSphereHoldsThePocket(pocket, probeRadius); };
+    const std::size_t numberHeldShort = static_cast<std::size_t>(std::ranges::count_if(pockets, heldShort));
+    if (numberHeldShort > 0)
+    {
+      std::print(report, "# {} of {} pockets are marked `held short of the atoms by a channel`: a channel is nearer\n",
+                 numberHeldShort, pockets.size());
+      std::print(report, "# than the covering radius and twice the probe's. The sphere holds every position of the\n");
+      std::print(report, "# centre of the probe and leaves a shell of the cavity, at most the radius of the probe\n");
+      std::print(report, "# thick, open to atoms smaller than the probe.\n");
+    }
     std::print(report, "#     s_a         s_b         s_c      volume [Å³]  covering [Å]  channel [Å]  radius [Å]\n");
     for (const PocketGeometry& pocket : pockets)
     {
@@ -571,7 +598,9 @@ void writeBlockingSpheres(const std::string& frameworkName, const std::string& d
                  pocket.centreFractional.x, pocket.centreFractional.y, pocket.centreFractional.z, pocket.volume,
                  pocket.coveringRadius, pocket.hasChannel() ? std::format("{:9.4f}", pocket.channelRadius) : "none",
                  cavityBlockingRadius(pocket, probeRadius),
-                 pocket.coversPocket() ? "" : "  (capped short of the pocket)");
+                 !pocket.coversPocket() ? "  (capped short of the pocket)"
+                 : heldShort(pocket)    ? "  (held short of the atoms by a channel)"
+                                        : "");
     }
   }
   report.close();

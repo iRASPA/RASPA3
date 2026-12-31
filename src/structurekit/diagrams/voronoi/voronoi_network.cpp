@@ -75,19 +75,28 @@ TangentSpheres tangentSpheresOf(const std::array<double3, 4>& centres, const std
   // that is free, along the normal. Returning nothing for those took a stepping stone away from the walk
   // wherever four atoms of two kinds lie in a plane, which in a crystal is everywhere. They are handed to
   // the diagram's own solve, which takes the line of solutions from the null space of the rows and so has
-  // no such case; it is slower, and this is the one arrangement that needs it.
-  double scaleSquared =
-      std::max({rows[0].length_squared(), rows[1].length_squared(), rows[2].length_squared()});
-  if (scaleSquared <= 0.0) return {};
-  if (determinant * determinant < 1.0e-24 * scaleSquared * scaleSquared * scaleSquared)
+  // no such case; it is slower, and is called for this arrangement and for a root of the solve below that
+  // does not meet the conditions it was solved from.
+  //
+  // Neither solve gives out a sphere wider than 'widestSphere', from where on the numbers its radius and its
+  // centre are written in are further apart than the millionth of an Angstrom a tangency is held to (below).
+  // To four atoms such a sphere is a plane. For four spheres standing on a table the second tangent sphere is
+  // the table, and rounding made a sphere of 1e13 A or more of it in some of the orientations the same four can
+  // be given in, and not in the others.
+  constexpr double widestSphere = 1.0e-6 / std::numeric_limits<double>::epsilon();
+  const auto fromTheNullSpace = [&]()
   {
     TangentSpheres spheres;
     for (const SKApolloniusTangentSphere& sphere : skApolloniusTangentSpheres(centres, radii))
     {
-      spheres.add(ApolloniusSphere{sphere.centre, sphere.radius});
+      if (sphere.radius <= widestSphere) spheres.add(ApolloniusSphere{sphere.centre, sphere.radius});
     }
     return spheres;
-  }
+  };
+  double scaleSquared =
+      std::max({rows[0].length_squared(), rows[1].length_squared(), rows[2].length_squared()});
+  if (scaleSquared <= 0.0) return {};
+  if (determinant * determinant < 1.0e-24 * scaleSquared * scaleSquared * scaleSquared) return fromTheNullSpace();
 
   double inverseDeterminant = 1.0 / determinant;
   // centre at t = 0
@@ -105,9 +114,16 @@ TangentSpheres tangentSpheresOf(const std::array<double3, 4>& centres, const std
 
   std::array<double, 2> roots{};
   std::size_t rootCount = 0;
-  if (std::abs(a) < 1.0e-14)
+  if (a == 0.0)
   {
-    if (std::abs(b) > 1.0e-14) roots[rootCount++] = -c / b;
+    // The equation is linear only where it has no quadratic term at all: the centre then moves exactly as
+    // fast as the radius grows, as for four spheres standing on a table, whose other tangent sphere is the
+    // table itself. It was taken as linear wherever |a| < 1e-14, with b held to the same number although b is a
+    // length. But -c / b is a root of the quadratic only where 4 a c is nothing beside b^2, and between the
+    // two it is not one: four spheres with no tangent sphere (a > 0, b^2 < 4 a c) were given a sphere, and
+    // the sphere there is when a < 0 < c, sqrt(-c / a) in radius, was left out or given as -c / b instead.
+    // The formulas below need no help with a small a, taking each root from the sum that does not cancel.
+    if (b != 0.0) roots[rootCount++] = -c / b;
   }
   else
   {
@@ -143,12 +159,45 @@ TangentSpheres tangentSpheresOf(const std::array<double3, 4>& centres, const std
     }
   }
 
+  // Every root is held to the four conditions it was solved from, |c - x_i| = r_i + t, before it is given out.
+  //
+  // The solve above writes the centre as base - t * direction, and where the four centres are close to one
+  // plane both of those are long, as one over the height of the fourth above the plane of the other three.
+  // The centre is then the difference of two long vectors, and a, b and c are of the size of their squares,
+  // with the discriminant a small difference of large ones. Well above the determinant at which the centres
+  // count as coplanar, the two tangent spheres, one either side of the plane and nearly of one radius, were
+  // taken for a double root and given as a single sphere standing in the plane, as far inside the four as the
+  // two real ones stand off it (centres 4 A apart with the fourth 1e-6 A out of the plane of the others: one
+  // sphere missing the fourth by 1.9 A), and above that the spheres were out by a rounding that grows as the
+  // inverse square of the height. No bound on the determinant says where this begins, since it depends on
+  // the radii as much as on the centres; the conditions themselves do.
+  //
+  // The tolerance is the one the diagram's own solve holds its roots to, a millionth of the tangent distance,
+  // or of an Angstrom where that distance is less than one, so that a sphere is accepted by one rule whichever
+  // solve found it. Where a root fails, all are taken from that solve, which reads the line of solutions off
+  // the null space of the rows and does not lose its digits to centres near one plane. (Compared as squares,
+  // which is the same comparison without a root taken: the distance is to lie between the tangent distance
+  // less the tolerance and the tangent distance plus it.)
   TangentSpheres spheres;
   for (std::size_t r = 0; r < rootCount; ++r)
   {
     double t = roots[r];
-    if (t < 0.0) continue;
-    spheres.add(ApolloniusSphere{base - t * direction, t});
+    if (t < 0.0 || t > widestSphere) continue;
+    const ApolloniusSphere sphere{base - t * direction, t};
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      const double tangentDistance = radii[i] + t;
+      const double allowed = 1.0e-6 * std::max(1.0, tangentDistance);
+      const double nearest = tangentDistance - allowed;
+      const double farthest = tangentDistance + allowed;
+      const double distanceSquared = (sphere.centre - centres[i]).length_squared();
+      if (tangentDistance < 0.0 || distanceSquared > farthest * farthest ||
+          (nearest > 0.0 && distanceSquared < nearest * nearest))
+      {
+        return fromTheNullSpace();
+      }
+    }
+    spheres.add(sphere);
   }
   return spheres;
 }
@@ -161,6 +210,70 @@ std::vector<ApolloniusSphere> apolloniusTangentSpheres(const std::array<double3,
 
   TangentSpheres spheres = tangentSpheresOf(centres, radii, weights);
   return std::vector<ApolloniusSphere>(spheres.begin(), spheres.end());
+}
+
+// Whether the clearance of the network's atoms peaks at a point where it is `radius`.
+//
+// It rises in a direction that turns away from every atom the free sphere there touches, or that is square to
+// some of them and turns away from the rest, and falls in every other. So the point is a peak when there is no
+// such direction, which is when the directions to the atoms touched have it inside their hull. The directions
+// that turn away from all of a set that spans space, where there are any, fill a cone, and an edge of that cone
+// is square to two of the set: so the normals of the pairs, either way round, are all that have to be tried. A
+// set that lies in a plane has the normal of the plane itself for such a direction.
+//
+// Touching is told to a millionth of an Angstrom, which is what the tangent spheres above are held to, and the
+// directions to a millionth as well. A point that is a peak by less than that is not said to be one.
+static bool clearancePeaksAt(const VoronoiNetwork& network, const double3& point, double radius)
+{
+  constexpr double tolerance = 1.0e-6;
+  const UnitCell& unitCell = network.unitCell;
+  if (network.atomRadii.empty() || network.atomRadii.size() != network.atomPositionsFractional.size()) return false;
+
+  // The images of an atom, from the one nearest in fractions on, that a sphere touching the free one can reach.
+  const double farthest = radius + std::ranges::max(network.atomRadii) + tolerance;
+  const double3 widths = unitCell.perpendicularWidths();
+  const int nx = static_cast<int>(farthest / widths.x + 0.5);
+  const int ny = static_cast<int>(farthest / widths.y + 0.5);
+  const int nz = static_cast<int>(farthest / widths.z + 0.5);
+  const double3 pointFractional = unitCell.inverseCell * point;
+  std::vector<double3> touched;
+  for (std::size_t j = 0; j < network.atomRadii.size(); ++j)
+  {
+    const double reach = radius + network.atomRadii[j] + tolerance;
+    const double3 difference = network.atomPositionsFractional[j] - pointFractional;
+    const double3 wrapped = difference - double3::rint(difference);
+    for (int x = -nx; x <= nx; ++x)
+      for (int y = -ny; y <= ny; ++y)
+        for (int z = -nz; z <= nz; ++z)
+        {
+          const double3 way = unitCell.cell * (wrapped + double3(x, y, z));
+          const double distanceSquared = double3::dot(way, way);
+          if (distanceSquared > 0.0 && distanceSquared < reach * reach) touched.push_back(way.normalized());
+        }
+  }
+
+  bool spansAPlane = false;
+  for (std::size_t first = 0; first < touched.size(); ++first)
+  {
+    for (std::size_t second = first + 1; second < touched.size(); ++second)
+    {
+      double3 normal = double3::cross(touched[first], touched[second]);
+      const double length = normal.length();
+      if (length < tolerance) continue;
+      normal = normal / length;
+      spansAPlane = true;
+      bool towards = false;
+      bool away = false;
+      for (const double3& direction : touched)
+      {
+        const double along = double3::dot(normal, direction);
+        towards = towards || along > tolerance;
+        away = away || along < -tolerance;
+      }
+      if (!towards || !away) return false;
+    }
+  }
+  return spansAPlane;
 }
 
 // A slightly split vertex can form a plateau of numerically equal clearances.
@@ -199,12 +312,46 @@ std::vector<std::size_t> VoronoiNetwork::roomMaxima() const
   for (std::size_t i = 0; i < nodes.size(); ++i)
   {
     if (parent[i] != i || rises[i] || nodes[i].maximalRadius <= 0.0) continue;
-    if (unitCell.volume > 0.0 && std::ranges::any_of(rooms, [&](std::size_t j)
+    if (std::fabs(unitCell.volume) > 0.0 && std::ranges::any_of(rooms, [&](std::size_t j)
         {
           return unitCell.shortestImage(nodes[i].maximalPosition - nodes[j].maximalPosition, nullptr).length() < 1.e-6;
         })) continue;
     rooms.push_back(i);
   }
+
+  // All of the above asks it of the vertices, by `radius`, and what a node has for its room is the peak its walk
+  // reached, `maximalRadius` at `maximalPosition`. The two are one in a network whose nodes are the peaks
+  // themselves (the Apollonius and the sampled ones). In the radical one, where the radii of the atoms differ,
+  // the vertex next to a peak stands off it, towards the larger atoms, and has less room than the peak and often
+  // less than the window to the room next door. A room of 2.0 A whose vertex has 1.33 A, beside a room of 1.6 A
+  // behind a window of 1.5 A, is then a node the clearance rises from, to the vertex of the smaller room along an
+  // edge that is nowhere narrower than 1.33 A, and it was left out, the smaller room being listed alone. So was
+  // one of two rooms whose vertices have one clearance and an edge between them that keeps it: a plateau of the
+  // vertices, with peaks in two places.
+  //
+  // So a node that is left out above for its vertex is a room for its peak, where that is one the clearance falls
+  // from every way, and where no node listed has walked to it. That it does fall has to be looked at. The peak
+  // being higher than those of the nodes the vertex leads on to does not say so, as a walk can stop short of the
+  // top, on a slope: a dozen nodes in a cell of MFI stopped half an Angstrom and more from the peak of a channel,
+  // higher than any of the nodes they lead on to, where there is no room but the one that peak stands for. Two
+  // peaks nearer each other than the vertices that are gathered into one node are one room.
+  if (!(std::fabs(unitCell.volume) > 0.0)) return rooms;
+  std::vector<char> listed(nodes.size(), 0);
+  for (const std::size_t i : rooms) listed[i] = 1;
+  for (std::size_t i = 0; i < nodes.size(); ++i)
+  {
+    const VoronoiNode& node = nodes[i];
+    if (listed[i] || node.maximalRadius <= std::max(0.0, node.radius + tolerance(node.radius))) continue;
+    if (std::ranges::any_of(rooms, [&](std::size_t j)
+        {
+          // (the clearance changes by no more than the distance gone, so peaks that differ by more are further apart)
+          return std::abs(node.maximalRadius - nodes[j].maximalRadius) < mergeTolerance &&
+                 unitCell.shortestImage(node.maximalPosition - nodes[j].maximalPosition, nullptr).length() <
+                     mergeTolerance;
+        })) continue;
+    if (clearancePeaksAt(*this, node.maximalPosition, node.maximalRadius)) rooms.push_back(i);
+  }
+  std::ranges::sort(rooms);
   return rooms;
 }
 
@@ -264,7 +411,8 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
   // tolerance of the next is one node however long the row. There is no such row in a diagram short of
   // a vertex of very many cells come apart, and gathering that into one node is what the tolerance is
   // for.
-  double volume = unitCell.volume;
+  // (the size of it: a cell altered by hand can carry a sign, and the widths of the bins would have it too)
+  double volume = std::fabs(unitCell.volume);
   double3 perpendicularWidths(volume / double3::cross(cell[1], cell[2]).length(),
                               volume / double3::cross(cell[2], cell[0]).length(),
                               volume / double3::cross(cell[0], cell[1]).length());
@@ -342,22 +490,44 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
   }
 
   // From one vertex to another of the same home cell by the shortest way round, in fractions. Rounding each
-  // fraction to the nearest whole gives the shortest way for two points nearer than half the width of the cell
-  // along every axis, which those of one node are in any cell but one sheared to next to nothing: a lattice of 5 A
-  // given as a = (5,0,0), b = (1000,5,0), c = (0,0,5) is 0.025 A wide across b and c, vertices 0.02 A apart are
-  // 0.8 of a apart in fractions, and rounded they were 1 A apart: not joined, with their nodes and the shifts of
-  // the edges between them elsewhere. There the shortest image is asked of the cell.
-  const bool roundingIsShortest =
-      std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z}) > 8.0 * mergeTolerance;
-  auto shortestWay = [&](const double3& from, const double3& to)
+  // fraction to the nearest whole gives the shortest way for two points nearer than half the least width of the
+  // cell, and for no others for certain: a lattice of 5 A given as a = (5,0,0), b = (1000,5,0), c = (0,0,5) is
+  // 0.025 A wide across b and c, vertices 0.02 A apart are 0.8 of a apart in fractions, and rounded they were
+  // 1 A apart: not joined, with their nodes and the shifts of the edges between them elsewhere.
+  //
+  // Whether rounding gave the shortest way is read off what it gave. A displacement shorter than half the least
+  // width has every fraction below a half (a fraction is the displacement along the normal of a pair of faces
+  // over the width between them), and two displacements with every fraction below a half that differ by whole
+  // cell vectors are one. So a rounded way that comes out shorter than half the least width is the shortest,
+  // and one that does not is at least that long by any image; then the shortest image is asked of the cell.
+  //
+  // It was decided once for the cell instead, by its least width being more than eight tolerances, on the
+  // ground that the vertices of one node are nearer each other than that. Each is near the next, and that is
+  // all: in a = (5,0,0), b = (145,5,0), c = (0,0,5), 0.172 A wide, a row of six vertices 0.019 A apart is one
+  // node 0.095 A long, more than half the width, and the way from its first vertex to its last was rounded to
+  // one a cell vector out: the node, the mean of its vertices, stood 0.9 A from them, and the edges to it were
+  // up to 0.6 A longer or shorter than they are.
+  const double halfLeastWidth =
+      0.5 * std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z});
+  auto roundedWay = [](const double3& from, const double3& to)
   {
     double3 difference = to - from;
-    if (!roundingIsShortest) return inverseCell * unitCell.shortestImage(cell * difference, nullptr);
     difference.x -= std::round(difference.x);
     difference.y -= std::round(difference.y);
     difference.z -= std::round(difference.z);
     return difference;
   };
+  auto shortestWay = [&](const double3& from, const double3& to)
+  {
+    const double3 rounded = roundedWay(from, to);
+    const double3 cartesian = cell * rounded;
+    if (double3::dot(cartesian, cartesian) < halfLeastWidth * halfLeastWidth) return rounded;
+    return inverseCell * unitCell.shortestImage(cartesian, nullptr);
+  };
+  // Whether two vertices are nearer than the tolerance is settled by the rounded way alone where the tolerance
+  // is within half the least width: shorter than the tolerance it is the shortest way, and otherwise no image
+  // is nearer than half the least width, which is no nearer than the tolerance.
+  const bool roundingSettlesNearness = mergeTolerance <= halfLeastWidth;
 
   // The vertices joined up: each pointing at another of its node until one points at itself.
   std::vector<std::size_t> joinedTo(numberOfCellVertices);
@@ -389,7 +559,8 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
             std::size_t otherHead = headOf(other);
             if (head == otherHead) continue;
 
-            double3 cartesian = cell * shortestWay(vertexWrapped[vertex], vertexWrapped[other]);
+            double3 cartesian = cell * roundedWay(vertexWrapped[vertex], vertexWrapped[other]);
+            if (!roundingSettlesNearness) cartesian = unitCell.shortestImage(cartesian, nullptr);
             if (double3::dot(cartesian, cartesian) < mergeTolerance * mergeTolerance)
             {
               // The lower number heads, so that a node is headed by the first of its vertices.
@@ -477,14 +648,24 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     double3 siteFractional = network.atomPositionsFractional[i];
     double radiusI = radii[i];
 
-    // Fractional coordinate of each vertex (unwrapped) and its node index.
-    std::vector<double3> vertexFractional(polyhedron.verticesCartesian.size());
+    // The node of each vertex, and the whole cell vectors the vertex (unwrapped) stands from it: all of the
+    // way from the node but the little a node is from its own vertices. Rounded where that settles it, as for
+    // the ways between vertices above, and asked of the cell where it does not.
     std::vector<std::size_t> vertexNode(polyhedron.verticesCartesian.size());
+    std::vector<int3> vertexCells(polyhedron.verticesCartesian.size());
     for (std::size_t v = 0; v < polyhedron.verticesCartesian.size(); ++v)
     {
       const double3& relative = polyhedron.verticesCartesian[v];  // relative to the site
-      vertexFractional[v] = siteFractional + inverseCell * relative;
       vertexNode[v] = nodeOfVertex[firstVertexOfCell[i] + v];
+
+      const double3 fromNode = siteFractional + inverseCell * relative - network.nodes[vertexNode[v]].fractional;
+      const double3 whole(std::round(fromNode.x), std::round(fromNode.y), std::round(fromNode.z));
+      const double3 rest = cell * (fromNode - whole);
+      vertexCells[v] = double3::dot(rest, rest) < halfLeastWidth * halfLeastWidth
+                           ? int3(static_cast<std::int32_t>(std::lround(whole.x)),
+                                  static_cast<std::int32_t>(std::lround(whole.y)),
+                                  static_cast<std::int32_t>(std::lround(whole.z)))
+                           : unitCell.translationToShortestImage(cell * fromNode);
 
       network.atomNodeVectors[i].push_back({vertexNode[v], relative});
     }
@@ -497,28 +678,19 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
         std::size_t p = face.vertexIndices[k];
         std::size_t q = face.vertexIndices[(k + 1) % count];
 
-        double3 fractionalP = vertexFractional[p];
-        double3 fractionalQ = vertexFractional[q];
-
         // Lattice shift between the two endpoint nodes along this edge. Using the merged
         // node positions (rather than floor() of each cell's unwrapped vertex coordinate)
         // makes the shift image-invariant, so all cells that share a Voronoi edge register
         // it under the same (node,node,shift) key. That is essential: the edge's bottleneck
         // radius is the minimum contribution over those cells, and a split key would drop
         // the constricting atom and overestimate the throat.
-        double3 nodeA = network.nodes[vertexNode[p]].fractional;
-        double3 nodeB = network.nodes[vertexNode[q]].fractional;
-        double3 shift = (fractionalQ - fractionalP) - (nodeB - nodeA);
-        int3 delta(static_cast<int>(std::lround(shift.x)), static_cast<int>(std::lround(shift.y)),
-                   static_cast<int>(std::lround(shift.z)));
-        if (!roundingIsShortest)
-        {
-          // (each end is whole cell vectors from its node, but for the little that a node is from its vertices,
-          // which is more than half a fraction in a cell this thin)
-          const int3 wholeQ = unitCell.translationToShortestImage(cell * (fractionalQ - nodeB));
-          const int3 wholeP = unitCell.translationToShortestImage(cell * (fractionalP - nodeA));
-          delta = int3(wholeQ.x - wholeP.x, wholeQ.y - wholeP.y, wholeQ.z - wholeP.z);
-        }
+        //
+        // Each end is whole cell vectors from its node, and the shift is the difference of the two. (It was
+        // the difference of the two ways from the nodes, rounded: right while the little that each end is
+        // from its node adds up to less than half a fraction, which in a thin cell two nodes of several
+        // vertices each exceed between them when neither does alone.)
+        const int3 delta(vertexCells[q].x - vertexCells[p].x, vertexCells[q].y - vertexCells[p].y,
+                         vertexCells[q].z - vertexCells[p].z);
 
         double3 relativeP = polyhedron.verticesCartesian[p];
         double3 relativeQ = polyhedron.verticesCartesian[q];

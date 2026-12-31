@@ -93,9 +93,12 @@ struct Operator
     pairs.clear();
     waves.clear();
     alpha.resize(atoms.size());
+    // the polarizabilities at full coupling, for the width of the Thole screening of a pair (see 'add')
+    std::vector<double> unscaled(atoms.size());
     for (std::size_t i = 0; i < atoms.size(); ++i)
     {
       alpha[i] = scaledPolarizability(ff, atoms[i]);
+      unscaled[i] = scaledPolarizability(ff, atoms[i], 1.0);
       if (!isFiniteValue(alpha[i]) || alpha[i] < 0.0)
         throw std::runtime_error("Invalid scaled polarizability in mutual polarization");
       if (alpha[i] > 0.0) active.push_back(i);
@@ -133,7 +136,13 @@ struct Operator
       if (rr >= ff.cutOffCoulomb * ff.cutOffCoulomb) return;
       const bool damp = p.damping != ForceFieldSettings::Polarization::Damping::None;
       if (!damp && rr == 0.0) throw std::runtime_error("Coincident undamped polarizable sites");
-      const auto f = damp ? dampedRadial(a, rr, p.thole / (c * std::sqrt(alpha[i] * alpha[j])))
+      // The width of the screening belongs to the two sites and not to their coupling: it comes from the
+      // polarizabilities at full coupling, as the width of the permanent field does ('permanentRadial') and as the
+      // device kernels take it. With the scaled ones the exponent grew as one over the root of the two couplings:
+      // a site that was being decoupled lost its screening on the way, and its response went to that of the
+      // undamped tensor. (The values are kept per site: at full coupling the exponent is then the number it was,
+      // which a product that is formed in one expression is not under -ffast-math.)
+      const auto f = damp ? dampedRadial(a, rr, p.thole / (c * std::sqrt(unscaled[i] * unscaled[j])))
                           : DipoleTensor::radial(a, rr, false);
       pairs.emplace_back(i, j, r, f[1], f[2], f[3]);
     };

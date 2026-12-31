@@ -678,6 +678,20 @@ double3 wrapFractionalClean(const double3 &raw)
   return s;
 }
 
+/// The perpendicular widths of a box the model can be evaluated in: finite and at least 0.001 A, which a degenerate
+/// cell (a length of zero, an angle that closes the cell) is not. Throws for any other box.
+double3 perpendicularWidthsOfUsableBox(const SimulationBox &simulationBox)
+{
+  const double3 widths = simulationBox.perpendicularWidths();
+  if (!isFiniteValue(widths.x) || !isFiniteValue(widths.y) || !isFiniteValue(widths.z) || !(widths.x >= 1.0e-3) ||
+      !(widths.y >= 1.0e-3) || !(widths.z >= 1.0e-3))
+  {
+    throw std::runtime_error(
+        "[PACMAN]: simulation box perpendicular widths must be finite and at least 0.001 A (non-degenerate cell)\n");
+  }
+  return widths;
+}
+
 std::uint64_t canonicalDoubleBits(double value) noexcept
 {
   return value == 0.0 ? std::uint64_t{0} : std::bit_cast<std::uint64_t>(value);
@@ -893,13 +907,7 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   const std::size_t numAtoms = fractionalFrameworkAtoms.size();
   if (numAtoms == 0) return;
 
-  const double3 widths = simulationBox.perpendicularWidths();
-  if (!isFiniteValue(widths.x) || !isFiniteValue(widths.y) || !isFiniteValue(widths.z) || !(widths.x >= 1.0e-3) ||
-      !(widths.y >= 1.0e-3) || !(widths.z >= 1.0e-3))
-  {
-    throw std::runtime_error(
-        "[PACMAN]: simulation box perpendicular widths must be finite and at least 0.001 A (non-degenerate cell)\n");
-  }
+  const double3 widths = perpendicularWidthsOfUsableBox(simulationBox);
 
   std::vector<std::uint8_t> atomicNumbers(numAtoms);
   std::vector<double3> fracCoords(numAtoms);
@@ -1553,6 +1561,24 @@ void PACMANCharge::computePACMANCharges(const ForceField &forceField, const Simu
                                         std::span<Atom> cartesianFrameworkAtoms, Model model)
 {
   if (cartesianFrameworkAtoms.empty()) return;
+
+  // The box is looked at before its inverse cell is used. The fractional positions below are the inverse cell
+  // times the positions, floored and compared; the inverse of a degenerate cell is the cell divided by a
+  // determinant of zero, and with -ffast-math nothing may be computed from, or compared with, a value that is not
+  // a finite number. Such a box was refused only afterwards, by 'computePACMANChargesFractional', and an inverse
+  // cell that is not finite next to a cell that is was not refused at all: the charges were computed for whatever
+  // the wrapping made of the positions.
+  static_cast<void>(perpendicularWidthsOfUsableBox(simulationBox));
+  for (const double entry :
+       {simulationBox.inverseCell.ax, simulationBox.inverseCell.ay, simulationBox.inverseCell.az,
+        simulationBox.inverseCell.bx, simulationBox.inverseCell.by, simulationBox.inverseCell.bz,
+        simulationBox.inverseCell.cx, simulationBox.inverseCell.cy, simulationBox.inverseCell.cz})
+  {
+    if (!isFiniteValue(entry))
+    {
+      throw std::runtime_error("[PACMAN]: the inverse cell of the simulation box must be finite\n");
+    }
+  }
 
   std::vector<Atom> fractionalAtoms(cartesianFrameworkAtoms.begin(), cartesianFrameworkAtoms.end());
   for (std::size_t i = 0; i < fractionalAtoms.size(); ++i)

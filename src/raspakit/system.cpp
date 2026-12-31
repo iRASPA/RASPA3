@@ -621,6 +621,11 @@ std::optional<std::string> System::staleMoveSetupReason() const
   for (std::size_t move = 0; move != static_cast<std::size_t>(Move::Types::Count); ++move)
   {
     const double probability = mc_moves_probabilities.probabilities[move];
+    // A move the system table does not have is not looked for in the tables of the components: a table of a
+    // component may hold a move that the component was given itself, and a move joined into it is not told from
+    // one. A probability of the system that was set to zero afterwards can therefore not be seen from here, while
+    // the tables of the components keep it. The Python interface hands the table of a system out read only for
+    // that reason.
     if (!(probability > 0.0)) continue;
     for (const Component& component : components)
     {

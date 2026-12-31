@@ -23,9 +23,16 @@ export struct RandomNumber
     normalDistribution = std::normal_distribution<double>();
   }
 
+  /// Two generators that are equal give the same numbers from here on. That takes the normal distribution in: it
+  /// keeps the second value of a Box-Muller pair for the next call of 'Gaussian()', so that of two generators with
+  /// the same engine, seed and count one can have a value in store that the other has to draw (they compared equal,
+  /// and their Gaussian numbers differed from the first one on). Writing a restart file drops that value in the
+  /// generator that is written as well (see the archive operator), so that a generator and the one that is read
+  /// back from its file are equal.
   bool operator==(RandomNumber const &rhs) const
   {
-    return (mt == rhs.mt) && (seed == rhs.seed) && (count == rhs.count);
+    return (mt == rhs.mt) && (seed == rhs.seed) && (count == rhs.count) &&
+           (normalDistribution == rhs.normalDistribution);
   }
 
   /// Marker that starts the archive record (a sanity check that the stream is positioned at a RandomNumber).
@@ -59,6 +66,12 @@ export struct RandomNumber
 
   inline std::size_t uniform_integer(std::size_t first, std::size_t last)
   {
+    // (a range without an integer, for which the distribution of the standard library is not defined: it gave a
+    // number outside both ends)
+    if (first > last)
+    {
+      throw std::invalid_argument("RandomNumber::uniform_integer: the first integer must not exceed the last");
+    }
     ++count;
     std::uniform_int_distribution<std::size_t> distribution(first, last);
     return distribution(mt);
@@ -77,10 +90,21 @@ export struct RandomNumber
     return normal_distribution(mt);
   }
 
+  /// A uniform integer in [i, j], both ends included, from one uniform draw.
   std::size_t integer(std::size_t i, std::size_t j)
   {
+    // (The number of integers was taken as j + 1 - i in std::size_t. For the whole range of that type it is
+    // nought, and every draw gave i; for i > j, a range without an integer, it wraps, and the result lay outside
+    // both ends.)
+    if (i > j)
+    {
+      throw std::invalid_argument("RandomNumber::integer: the first integer must not exceed the last");
+    }
+    const std::size_t span = j - i;
+    const double numberOfIntegers = (span == std::numeric_limits<std::size_t>::max()) ? static_cast<double>(span) + 1.0
+                                                                                      : static_cast<double>(span + 1);
     // (clamped as below: the product can round up to the count itself)
-    return i + std::min(static_cast<std::size_t>(static_cast<double>(j + 1 - i) * uniform()), j - i);
+    return i + std::min(static_cast<std::size_t>(numberOfIntegers * uniform()), span);
   }
 
   std::pair<std::size_t, std::size_t> randomPairAdjacentIntegers(std::size_t size)
@@ -122,7 +146,7 @@ export struct RandomNumber
     // Running sums of the weights themselves, and the draw scaled to their total: dividing each weight by the total
     // first left the last sum a rounding short of one, and a draw above it fell through to the last category even
     // when that had no weight at all. A zero weight adds a zero-width interval, which upper_bound never lands in;
-    // a draw that rounds up to the total steps back to the last category that has weight.
+    // a draw that rounds up to the total steps back to the last category whose interval has a width.
     thread_local std::vector<double> cumulative{};
     thread_local std::vector<std::uint8_t> isInfinite{};
     const std::size_t n = weights.size();
@@ -183,12 +207,20 @@ export struct RandomNumber
     {
       throw std::invalid_argument("RandomNumber::categoricalDistribution: the weights must have a positive sum");
     }
+    // (The draw is not kept below one as 'uniform' keeps it, and need not be: a draw of exactly one, and a product
+    // that rounds up to the total, lie beyond the last sum and are given to the last interval that has a width,
+    // the one in which the draws just below the total lie.)
     const double draw = uniformDistribution(mt) * total;
     std::size_t index =
         static_cast<std::size_t>(std::upper_bound(cumulative.begin(), cumulative.end(), draw) - cumulative.begin());
     if (index >= n) index = n - 1;
-    auto hasWeight = [&](std::size_t i) { return infinite > 0 ? isInfinite[i] != 0 : weights[i] > 0.0; };
-    while (!hasWeight(index)) --index;
+    // A category can be drawn when its interval has a width, which is more than a weight above zero: a weight that
+    // the sum before it swallows (1e-300 after 1) or that the scaling takes to zero (1e-200 after two of 1e308)
+    // has none. Such a category at the end was taken for every draw at the total, with a chance that is not its
+    // own. (The search ends: an index that upper_bound gives has a width itself, and at or before the last index
+    // there is one because the total is positive.)
+    auto hasWidth = [&](std::size_t i) { return cumulative[i] > (i > 0 ? cumulative[i - 1] : 0.0); };
+    while (!hasWidth(index)) --index;
     return index;
   }
 

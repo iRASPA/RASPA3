@@ -224,8 +224,10 @@ export struct CIFReader
   double gamma{90.0};                               ///< Cell angle gamma in degrees.
   /// The charges of a loop of atom types (_atom_type_symbol with _atom_type_partial_charge), by type symbol.
   std::map<std::string, double> atomTypeCharges;
-  /// Per atom read: its type symbol, and whether its row gave a charge (_atom_site_charge).
+  /// Per atom read: its type symbol (empty for a row without one), its label, which names the type of such a row,
+  /// and whether its row gave a charge (_atom_site_charge).
   std::vector<std::string> fractionalAtomTypeSymbols;
+  std::vector<std::string> fractionalAtomSiteLabels;
   std::vector<bool> fractionalAtomHasSiteCharge;
 
   /// Forgets what was read of a data block (cell, symmetry, type charges): a new block starts.

@@ -187,3 +187,167 @@ TEST(special_functions, hypergeometric2F1_with_both_gamma_ratios_of_the_logarith
   // (a c beside it, where neither ratio is at a pole: as before)
   EXPECT_NEAR(hypergeometric2F1(1.5, 1.5, -999999.25, -10.0) / 1.0000225007144051, 1.0, 1.0e-9);
 }
+
+namespace
+{
+// (the NaN is asked for by its bits: the fast-math build folds a comparison with one to a pass)
+void expectRelative(double a, double b, double c, double z, double reference, double tolerance)
+{
+  for (const auto& [first, second] : {std::pair{a, b}, std::pair{b, a}})
+  {
+    const double value = hypergeometric2F1(first, second, c, z);
+    EXPECT_TRUE(isFiniteValue(value)) << first << " " << second << " " << c << " " << z;
+    EXPECT_NEAR(value / reference, 1.0, tolerance) << first << " " << second << " " << c << " " << z;
+  }
+}
+}  // namespace
+
+// Next to a large c the differences c - a and c - a - b are rounded to units of the size of a and b. Pfaff's
+// transformation of the first takes the form next to one at c' - a' - b' = 1.7, which came out as the integer 2, and
+// Gamma(c') / Gamma(c' - 0.3) as one: 3.4e-6 for 0.2273. (References of this test and of those below: gamma
+// functions and series in 80 digits or more, at the doubles that the arguments are.)
+TEST(special_functions, hypergeometric2F1_next_to_a_large_third_parameter)
+{
+  expectRelative(0.3, 2.0, 1.0e16, -1.0e18, 0.22732489963478285, 1.0e-13);
+  expectRelative(-1.5, -2.566633279212944, 9603608605.0, -2806535757364103.0, 43640629965692.130, 1.0e-12);
+  // b as large as c
+  expectRelative(-4.4, 1.0e12 - 3.0, 1.0e12, 0.96, 7.0642158689193831e-7, 1.0e-12);
+  // Gauss's formula, at one
+  expectRelative(0.25, 1.0e16 - 6.0, 1.0e16, 1.0, 6565.3734217769343, 1.0e-13);
+}
+
+// Two gamma functions of large negative arguments close to each other were the difference of two logarithms of the
+// size of |c| ln |c|: the first of these came out as 0.335, with an error estimate of the rounding.
+TEST(special_functions, hypergeometric2F1_next_to_a_large_negative_third_parameter)
+{
+  expectRelative(0.2, 0.5, -1.0e14 + 0.25, -1.0e16, 0.24211730213438715, 1.0e-13);
+  expectRelative(0.25, 0.75, -1.0e15 + 0.5, -1.0e16, 0.66455616321819729, 1.0e-13);
+  expectRelative(10.0, -0.25, -23210790395171.375, -2.0e17, 7.0299761323039049, 1.0e-12);
+  expectRelative(-2.375, -9.0625, -325699792397807.5, -20147790234734.0, 2.8115793878218068, 1.0e-12);
+}
+
+// The same at z = 1 for a polynomial, (c - q)_m / (c)_m, with factors of both signs in the two Pochhammer symbols:
+// the first is (c - 1) / (c + m - 1), and came out as -235 or as -4.3, by the logarithm of the platform.
+TEST(special_functions, hypergeometric2F1_at_one_of_a_polynomial_with_factors_of_both_signs)
+{
+  expectRelative(-2.0e15, 1.0, -1.0e15 - 0.5, 1.0, -1.000000000000003, 1.0e-13);
+  expectRelative(-3.0e12, 2.5, -1.0e12 - 0.25, 1.0, 0.17677669529796271, 1.0e-13);
+  expectRelative(-1.0e15, -1.75, -2.5e14 - 0.125, 1.0, 16.509650557276249, 1.0e-13);
+  // A degree that is multiplied out: c - q is 4.6e-14 from the integer -1001 that its double is, and the factor
+  // c - q + 1001 was nought.
+  expectRelative(-2000.0, 0.7, -1000.3, 1.0, 1.7704575941384113e-13, 1.0e-12);
+}
+
+// c a non-positive integer is a pole of the function. At z = 1 it came out as nought where c - a or c - b is such an
+// integer as well, and as an infinity in other cases, and at every other z as no number.
+TEST(special_functions, hypergeometric2F1_is_not_a_number_at_a_pole_of_c)
+{
+  for (const double z : {1.0, 0.999999, 0.3, -3.0})
+  {
+    EXPECT_TRUE(isNotANumber(hypergeometric2F1(2.0, -4.5, -1.0, z))) << z;
+    EXPECT_TRUE(isNotANumber(hypergeometric2F1(-100.5, -100.5, -100.0, z))) << z;
+    EXPECT_TRUE(isNotANumber(hypergeometric2F1(0.5, -2.5, -1.0, z))) << z;
+    EXPECT_TRUE(isNotANumber(hypergeometric2F1(1.5, 2.5, -3.0, z))) << z;
+  }
+  // a polynomial that ends before the pole has a value there, and c - a at a pole beside a c that is none is a nought
+  EXPECT_NEAR(hypergeometric2F1(-1.0, 2.0, -2.0, 1.0), 2.0, 1.0e-15);
+  EXPECT_EQ(hypergeometric2F1(1.5, -3.0 + 0.25, 0.5, 1.0), 0.0);
+}
+
+// A parameter next to a negative integer with c - a - b an integer, for which the logarithmic form is taken. The
+// logarithm of the library's gamma function has the distance to the pole only as far as the product pi x has it: a
+// relative 8.7e-9 in the first two, 3.5e-6 in the third, with error estimates of 1e-13.
+TEST(special_functions, hypergeometric2F1_next_to_a_negative_integer_in_the_logarithmic_form)
+{
+  expectRelative(-10.0 + 1.0e-9, 500.0 - 1.0e-9, 470.0, 0.6, 3.7632419174238063e-5, 1.0e-11);
+  expectRelative(-30.0 + 1.0e-9, 480.0 - 1.0e-9, 470.0, 0.6, 4.1377282463415262e-13, 1.0e-11);
+  expectRelative(-20.0 + 1.0e-12, 2000.0 - 1.0e-12, 1980.0, 0.78, 3.3557822920246003e-14, 1.0e-11);
+}
+
+// c - a - b an integer to 1e-14, and c - a next to a pole of the gamma function that is itself no further than 3e-11
+// away: the finite sum of the logarithmic form had the gamma function of b + 5 for that of c - a, and the value was
+// off by the quotient of the two distances (4.6e-4, and 3.9e-3 in the second).
+TEST(special_functions, hypergeometric2F1_with_the_distance_to_a_pole_of_c_minus_a)
+{
+  expectRelative(310.999999999967, -19.99999999996699, 296.0, 0.999995, -2.4700018874668457e-47, 1.0e-11);
+  expectRelative(588.0 - 0x1p-38, -22.0 + 0x1p-38 + 0x1p-46, 575.0, 0.99997, -1.2502200638398266e-58, 1.0e-11);
+}
+
+// The digamma functions at n + 1 and n + m + 1 were 2e-14 too low, those at a + n and b + n not for parameters above
+// ten: next to the z where the first bracket of the logarithmic sum is nought that was 7e-14 of the value.
+TEST(special_functions, hypergeometric2F1_with_digamma_functions_to_their_last_digits)
+{
+  expectRelative(15.0, 15.0, 30.0, 0.9985, 841124196.62097527, 2.0e-14);
+  expectRelative(12.0, 18.0, 30.0, 0.9984, 443580554.12959774, 2.0e-14);
+  expectRelative(20.0, 20.0, 40.0, 0.9992, 1018945473201.8433, 2.0e-14);
+  expectRelative(11.5, 14.5, 26.0, 0.998, 41691146.874634276, 2.0e-14);
+}
+
+// Next to a c far above a, b and -z the function is given by the first terms of its series, which fall by z / c each,
+// although the series does not converge for z < -1. Nothing else has the value there: the connection formula cancels
+// terms of 1e58 in the first of these, and the third came out as 1e12.
+TEST(special_functions, hypergeometric2F1_far_below_a_very_large_third_parameter)
+{
+  expectRelative(0.0213, 1.0, 8.65e15, -5.16e13, 0.99987370366414899, 1.0e-14);
+  expectRelative(0.75, 0.25, 1.0e12, -2.0e10, 0.99632883850798012, 1.0e-14);
+  expectRelative(-3.4, 2.5, 1.0e15, -3.0e13, 1.2891868505386773, 1.0e-14);
+  expectRelative(2.5, 1.5, 4.0e14, -9.0e12, 0.92306751633217131, 1.0e-14);
+}
+
+// c - q next to a non-positive integer above the degree of the polynomial, as every pair of decimals can be: -1000.3 -
+// 0.7 is -1001 + 4.6e-14 in doubles. Next to z = 1 the polynomial was ended at the integer that the double of c - q is,
+// and the terms after it are most of the value there: 1.6e-15, 6e-169 and 9e-50 came out, with error estimates of the
+// rounding.
+TEST(special_functions, hypergeometric2F1_of_a_polynomial_next_to_one_with_decimal_parameters)
+{
+  expectRelative(-1005.0, 0.7, -1000.3, 0.9999999, 8.6610663322511733e-12, 1.0e-12);
+  expectRelative(-133.0, 0.3, -0.7, 0.9488672582161743, 5.575711555176711e-17, 1.0e-12);
+  expectRelative(-52.0, 0.7, -14.3, 0.98, -1.4173380527140212e-15, 1.0e-12);
+}
+
+// At z = 1 with c and c - q on either side of -m: one Pochhammer symbol has factors of one sign and the other of both,
+// and the two large gamma functions, of a positive and of a negative argument, are on one side of their ratio. Taken
+// one by one they gave the first value here 2000 times too small, the second 1.4 % and the third 5.3 times too large.
+TEST(special_functions, hypergeometric2F1_at_one_with_the_symbols_on_either_side_of_the_degree)
+{
+  expectRelative(-2.0e15, 2.0, -2.0e15 + 0.5, 1.0, 5.3333333333333387e30, 1.0e-13);
+  expectRelative(-3.0e12, -1.5, -3.0e12 - 0.75, 1.0, 4.8784527358634842e-20, 1.0e-13);
+  expectRelative(-4.0e14, 1.75, -4.0e14 + 0.75, 1.0, 1.2971376343489573e26, 1.0e-13);
+  expectRelative(-5.0e9, 2.25, -5.0e9 + 1.5, 1.0, -2.5641438335118106e22, 1.0e-13);
+  expectRelative(-2.0e15, -2.0, -2.0e15 - 0.5, 1.0, -6.25e-32, 1.0e-13);
+}
+
+// Next to a large negative c the terms of the series fall below the range of a double and come back at the pole of c,
+// where they can be all of the value (references: the whole series in exact enough arithmetic). A term of nought
+// was the end of the series: 1.46, 0.64 and 2.5e-5 came out, with error estimates of the rounding.
+TEST(special_functions, hypergeometric2F1_of_terms_that_leave_the_range_and_come_back)
+{
+  expectRelative(60.5, -13.5, -1002.75, 0.47, -3.168918999668018e28, 1.0e-12);
+  expectRelative(40.25, 30.5, -1200.4, 0.45, -9.3719213222953904e50, 1.0e-12);
+  expectRelative(-206.60307831428932, -201.462746420597, -2785.75, 0.6748856036534803, -2.7111573743522586e54, 1.0e-9);
+  // the pole of the first series of a connection formula, whose other term cancels what comes after it
+  expectRelative(52.47788108561891, -13.5, 1042.75, 0.528583551301688, 0.69568988549569639, 1.0e-13);
+  // and where nothing comes back the end of the terms is the end of the series, as before
+  expectRelative(1.5, 2.0, -900.3, 0.45, 0.99850330702532461, 1.0e-13);
+
+  // some 1e26000: this came out as 0.99995
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(0.9558350433356596, 6.0, -78306.3, 0.6826574888811499)));
+  // the plain series does not have such a value either, and says so
+  EXPECT_FALSE(isFiniteValue(hypergeometric(60.5, -13.5, -1002.75, 0.47)));
+  EXPECT_NEAR(hypergeometric(1.5, 2.0, -900.3, 0.45), 0.99850330702532461, 1.0e-13);
+}
+
+// At nought the series is its first term, whatever c is: next to a c below nought the size of the rest was asked for
+// with the logarithm of nought, and what came back was not a number.
+TEST(special_functions, hypergeometric_at_nought_is_one)
+{
+  for (const double c : {2.5, -0.5, -3.0, -10.5, -1000.25})
+  {
+    for (const double x : {0.0, -0.0})
+    {
+      EXPECT_EQ(hypergeometric(1.5, 2.0, c, x), 1.0) << "c = " << c;
+      EXPECT_EQ(hypergeometric(-4.0, 2.0, c, x), 1.0) << "c = " << c;
+      EXPECT_EQ(hypergeometric2F1(1.5, 2.0, c, x), 1.0) << "c = " << c;
+    }
+  }
+}

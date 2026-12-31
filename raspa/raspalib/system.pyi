@@ -388,7 +388,12 @@ class System:
     @property
     def mc_moves_probabilities(self) -> MCMoveProbabilities:
         """The probabilities of the moves of the system (volume, Gibbs
-        volume, reactions)."""
+        volume, reactions), as they were given to the constructor.
+
+        Read only: the moves of a system are drawn through the tables of
+        its components, which the constructor fills. Setting a probability
+        on the returned table raises ``ValueError``; give the probabilities
+        as ``system_probabilities``."""
         ...
 
     @property

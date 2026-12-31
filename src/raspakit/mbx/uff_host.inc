@@ -25,6 +25,22 @@ inline UffVector uffMinImage(const std::array<double, 6>& box, double dx, double
   v.x-=ax*std::nearbyint(v.x/ax);
   return v;
 }
+// The checks of this file and of the HMC proposal hold a largest deviation against a tolerance. Under the flags
+// this file is compiled with a comparison is made as if its operands are finite, and std::max keeps what it has
+// when the new value is not a number: an energy, force or coordinate that is not a number passed every such
+// check. So each value is asked of its bits (isFiniteDouble) before it is compared or enters a maximum.
+//
+// 'uffWorst' raises 'worst' to |value| and throws 'what' for a value that is not finite; 'uffBelow' is whether
+// 'error' is below 'tolerance', which it is not when either is not finite.
+inline void uffWorst(double& worst, const double& value, const char* what)
+{
+  if(!isFiniteDouble(value)) throw std::runtime_error(what);
+  worst=std::max(worst,std::abs(value));
+}
+inline bool uffBelow(const double& error, const double& tolerance)
+{
+  return isFiniteDouble(error) && isFiniteDouble(tolerance) && error<tolerance;
+}
 double evaluateUFF(const System::UffHost& host, const std::vector<double>& p, int target, bool gpu)
 {
   const auto n=host.sigma.size();
@@ -36,6 +52,8 @@ double evaluateUFF(const System::UffHost& host, const std::vector<double>& p, in
                host.skip.data(),static_cast<int>(host.ids.size()/5),host.ids.data(),host.coeff.data(),
                host.box.data(),target,&energy);
     if(error) throw std::runtime_error(std::format("UFF host CUDA error {}",error));
+    // (as for the sum of the host below: the callers compare and add this energy)
+    if(!isFiniteDouble(energy)) throw std::runtime_error("Nonfinite UFF host energy");
     return energy;
 #else
     throw std::runtime_error("Build with -DBUILD_MBX_UFF_CUDA=ON for MBXGPUFrameworkInternal");
@@ -109,15 +127,20 @@ void System::configureUFFHost(const std::string& file,bool gpu,std::size_t steps
   auto& u=*data;u.gpu=gpu;u.steps=steps;u.equilibrationSteps=equilibrationSteps;u.writeEvery=writeEvery;
   u.amplitude=amplitude;u.verify=verify;u.trace=trace;
   u.mdSteps=mdSteps;u.dtFs=dtFs;
+  require(isFiniteDouble(dtFs) && isFiniteDouble(amplitude));
   require((!mdSteps && dtFs==0.) || (gpu && mdSteps>0 && mdSteps<=256 && dtFs>0. && dtFs<=5.0));
   static std::atomic<std::uint64_t> nextTopologyId{1};
   u.topologyId=nextTopologyId.fetch_add(1,std::memory_order_relaxed);
   double f0{},f1{},f2{};
   in>>n>>f0>>f1>>f2;
   const auto atoms=spanOfFrameworkAtoms();
-  require(in && n>0 && n==atoms.size() && n<=16384 && steps>0 && steps<=10*n && equilibrationSteps<=10*n &&
-          amplitude>0 && amplitude<=2.5);
+  // (The values of the file are asked of their bits before they are compared. A stream that follows the standard
+  // refuses "nan" and "inf" and fails on an overflow, so that a value that is not finite does not get past 'in';
+  // the checks of the signs below do not rest on that.)
+  require(in && isFiniteDouble(f0) && isFiniteDouble(f1) && isFiniteDouble(f2) && n>0 && n==atoms.size() &&
+          n<=16384 && steps>0 && steps<=10*n && equilibrationSteps<=10*n && amplitude>0 && amplitude<=2.5);
   const auto shape=mbxHost().cell;
+  require(std::ranges::all_of(shape,isFiniteDouble));
   require(std::abs(shape[1])<1e-8 && std::abs(shape[2])<1e-8 && std::abs(shape[5])<1e-8);
   const double lenA=std::sqrt(shape[0]*shape[0]+shape[1]*shape[1]+shape[2]*shape[2]);
   const double lenB=std::sqrt(shape[3]*shape[3]+shape[4]*shape[4]+shape[5]*shape[5]);
@@ -144,12 +167,13 @@ void System::configureUFFHost(const std::string& file,bool gpu,std::size_t steps
   {
     int type{};double3 r{}; double q{},s{},e{};
     in>>type>>r.x>>r.y>>r.z>>q>>s>>e;
-    require(in&&type>=0&&s>0&&e>=0);
+    require(in&&type>=0&&isFiniteDouble(r.x)&&isFiniteDouble(r.y)&&isFiniteDouble(r.z)&&isFiniteDouble(q)&&
+            isFiniteDouble(s)&&isFiniteDouble(e)&&s>0&&e>=0);
     std::size_t j=0;
     for(;j<n;j++)if(!assigned[j]&&std::abs(atoms[j].charge-q)<1e-7)
     {
       const double3 d=simulationBox.applyPeriodicBoundaryConditions(atoms[j].position-r);
-      if(double3::dot(d,d)<1e-10) break;
+      if(uffBelow(double3::dot(d,d),1e-10)) break;
     }
     if(j==n) throw std::runtime_error(std::format("UFF atom {} not matched to CIF by position and charge",i));
     if(u.mdSteps){
@@ -166,7 +190,7 @@ void System::configureUFFHost(const std::string& file,bool gpu,std::size_t steps
   for(std::size_t t=0;t<m;t++){
     int kind{},a[4]{};double K{},p{};
     in>>kind>>a[0]>>a[1]>>a[2]>>a[3]>>K>>p;
-    require(in&&kind>=1&&kind<=5&&K>0&&isFiniteDouble(p));
+    require(in&&kind>=1&&kind<=5&&isFiniteDouble(K)&&K>0&&isFiniteDouble(p));
     u.ids.push_back(kind);
     for(int j=0;j<4;j++){
       require(j<(kind==1?2:kind<=3?3:4)?(a[j]>=0&&a[j]<int(n)):a[j]==-1);
@@ -179,15 +203,17 @@ void System::configureUFFHost(const std::string& file,bool gpu,std::size_t steps
   auto xyz=uffPositions(*this);
   const double e=evaluateUFF(u,xyz,-1,gpu);
   const double cpu=evaluateUFF(u,xyz,-1,false);
-  double error=std::abs(cpu-e);
+  const char* const checkFailed="UFF CPU/GPU or local/full energy check failed";
+  double error=0.;
+  uffWorst(error,cpu-e,checkFailed);
   for(int id:{0,int(n/2),int(n-1)}){
     const double prev=evaluateUFF(u,xyz,id,gpu);
     double was=xyz[3*id];xyz[3*id]+=.031;
     const double delta=evaluateUFF(u,xyz,id,gpu)-prev;
-    error=std::max(error,std::abs(evaluateUFF(u,xyz,-1,false)-cpu-delta));xyz[3*id]=was;
+    uffWorst(error,evaluateUFF(u,xyz,-1,false)-cpu-delta,checkFailed);xyz[3*id]=was;
   }
   std::println(std::cout,"UFF_CHECK n={} gpu={} energy={:.15g} max_error={:.9g}",n,gpu,e,error);
-  if(!(error<1.e-7)) throw std::runtime_error("UFF CPU/GPU or local/full energy check failed");
+  if(!uffBelow(error,1.e-7)) throw std::runtime_error(checkFailed);
 }
 
 double System::uffInternalEnergy() const
@@ -243,6 +269,7 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
   tick=ClockHMC::now();
   double integrateMS=0.,extraMS=0.,trialMS=0.,rollbackMS=0.,verifyMS=0.;
   const double oldBare=mbx.frameworkPermanentEnergy;
+  const bool oldBareDeferred=mbx.frameworkPermanentEnergyDeferred;
   const auto prevMol=moleculeData;
   auto guests=spanOfMoleculeAtoms();
   const std::vector<Atom> prevGas(guests.begin(),guests.end());
@@ -296,15 +323,19 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     if(uffKeepSlots && lazyBare && !full) mbx.engine.forgetEnergies();
     else mbx.engine.clear();
     if(!defer)precomputeTotalRigidEnergy();
-    // Field mode adds only the external potential contribution. The
-    // NaN guard makes any accidental Charges subtraction fail closed.
-    if(lazyBare && !full)mbx.frameworkPermanentEnergy=std::numeric_limits<double>::quiet_NaN();
+    // Field mode adds only the external potential contribution, and needs no energy of the bare host: its
+    // evaluation is put off. The flag says so, with a zero for the number, and MBX refuses an evaluation that would
+    // subtract the energy while it is set, so that an accidental Charges subtraction fails closed. (The number
+    // itself was the signal before, as a value that is not a number, which the flags of this file do not allow to
+    // be passed on.)
+    if(lazyBare && !full){mbx.frameworkPermanentEnergy=0.0;mbx.frameworkPermanentEnergyDeferred=true;}
     else refreshMBXFrameworkEnergy();
     return computeMBXEnergies(overlap,{},defer,uffGPUHostGuest && !full,
           u.verify && sub==0 && (cycle<=3 || cycle%50==0));
   };
   bool overlap=false,keep=false;
   double err=0.,correction=0.,replay=0.;
+  const char* const retainedMismatch="UFF/MBX retained state mismatch";
   // Bookkeeping check of the summed local differences against a full evaluation: absolute 1e-7 kcal/mol, widened
   // by the round-off of sums of this size, so that a large host does not stop a long run on rounding alone.
   const auto uffTolerance=[&](double total){return 1.e-7+1.e-12*(std::abs(initial)+std::abs(total)+innerAbs);};
@@ -315,11 +346,12 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     if(hmc && uffReuseEnergy){
       inner=trial.frameworkInternal*conv-initial;
       if(u.verify && sub==0 && (cycle<=3 || cycle%50==0) &&
-         !(std::abs(trial.frameworkInternal*conv-evaluateUFF(u,p,-1,false))<uffTolerance(trial.frameworkInternal*conv)))
+         !uffBelow(std::abs(trial.frameworkInternal*conv-evaluateUFF(u,p,-1,false)),
+                   uffTolerance(trial.frameworkInternal*conv)))
         throw std::runtime_error("Joint HMC trial UFF mismatch");
     }
     err=std::abs(trial.frameworkInternal*conv-initial-inner);
-    if(!(err<uffTolerance(trial.frameworkInternal*conv))) throw std::runtime_error("UFF incremental mismatch");
+    if(!uffBelow(err,uffTolerance(trial.frameworkInternal*conv))) throw std::runtime_error("UFF incremental mismatch");
     if(!overlap){
       correction=(trial.potentialEnergy()-was.potentialEnergy())*conv + (hmc?md.dK:-inner);
       if(!isFiniteDouble(correction)) throw std::runtime_error("Nonfinite UFF correction");
@@ -335,26 +367,28 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
         if(uffKeepSlots && lazyBare)mbx.engine.forgetEnergies();else mbx.engine.clear();
         runningEnergies=was;
         mbx.frameworkPermanentEnergy=oldBare;
+        mbx.frameworkPermanentEnergyDeferred=oldBareDeferred;
         if(!defer)rebuildReference();
       }else runningEnergies=refresh(old,nullptr);
-      replay=std::abs((runningEnergies.potentialEnergy()-was.potentialEnergy())*conv);
+      uffWorst(replay,(runningEnergies.potentialEnergy()-was.potentialEnergy())*conv,retainedMismatch);
     }
     rollbackMS=lap();
     if(u.verify && (cycle<=3 || cycle%50==0)){
       const auto current=keep?p:old;
-      replay=std::max(replay,std::abs(evaluateUFF(u,current,-1,false)-runningEnergies.frameworkInternal*conv));
+      uffWorst(replay,evaluateUFF(u,current,-1,false)-runningEnergies.frameworkInternal*conv,retainedMismatch);
       const auto fresh=refresh(current,nullptr,true);
-      replay=std::max(replay,std::abs((fresh.potentialEnergy()-runningEnergies.potentialEnergy())*conv));
+      uffWorst(replay,(fresh.potentialEnergy()-runningEnergies.potentialEnergy())*conv,retainedMismatch);
     }
-    if(!(replay<1e-6)) throw std::runtime_error("UFF/MBX retained state mismatch");
+    if(!uffBelow(replay,1e-6)) throw std::runtime_error(retainedMismatch);
     verifyMS=lap();
     if(sub+1==repeats){
       if(changed && defer)rebuildReference();
-      if(lazyBare && !isFiniteDouble(mbx.frameworkPermanentEnergy)){
+      if(lazyBare && mbx.frameworkPermanentEnergyDeferred){
         if(uffKeepSlots && lazyBare)mbx.engine.forgetEnergies();else mbx.engine.clear();
         refreshMBXFrameworkEnergy();
       }
-      if(!isFiniteDouble(mbx.frameworkPermanentEnergy))throw std::runtime_error("Unrestored bare host energy");
+      if(mbx.frameworkPermanentEnergyDeferred || !isFiniteDouble(mbx.frameworkPermanentEnergy))
+        throw std::runtime_error("Unrestored bare host energy");
     }
     const double finalizeMS=lap();
     if(perf)

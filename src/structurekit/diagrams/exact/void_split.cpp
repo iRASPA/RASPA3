@@ -38,6 +38,12 @@ struct SurfaceDistances
 {
   double reach{0.0};
   double channel{std::numeric_limits<double>::max()};  // no infinities: the build turns them off
+
+  // Where the nearest of them is: the patch it is on, and the centre of the copy of that patch's atom it was found
+  // on. They mean nothing where there is no channel distance.
+  std::size_t channelAtom{0};
+  std::size_t channelPatch{0};
+  double3 channelSphere{0.0, 0.0, 0.0};
 };
 
 // What the two routes below settle in the same way, once each has said the piece only it can say.
@@ -151,6 +157,21 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
   auto facesAChannel = [&](std::int32_t of)
   { return of >= 0 && of != component && facesChannel[static_cast<std::size_t>(of)] != 0; };
 
+  // A point of a patch that faces a channel, on the copy of its atom about `sphereCentre`: kept where it is the
+  // nearest so far.
+  auto nearer = [&](std::size_t atomIndex, std::size_t patch, const double3& sphereCentre, double radius,
+                    const double3& unitDirection)
+  {
+    const double distance = (sphereCentre + unitDirection * radius - centre).length();
+    if (distance < result.channel)
+    {
+      result.channel = distance;
+      result.channelAtom = atomIndex;
+      result.channelPatch = patch;
+      result.channelSphere = sphereCentre;
+    }
+  };
+
   for (std::size_t atomIndex = 0; atomIndex < components.atoms.size(); ++atomIndex)
   {
     const SphereBoundary& boundary = components.atoms[atomIndex];
@@ -182,7 +203,7 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
     {
       if (!facesAChannel(components.componentOfPatch[atomIndex][patch])) continue;
       forEachExtremum(atomIndex, patch, nearestImage, [&](const double3& unitDirection)
-                      { result.channel = std::min(result.channel, (nearestImage + unitDirection * radius - centre).length()); });
+                      { nearer(atomIndex, patch, nearestImage, radius, unitDirection); });
     }
   }
 
@@ -203,7 +224,7 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
       {
         if (!facesAChannel(components.componentOfPatch[image.index][patch])) continue;
         forEachExtremum(image.index, patch, sphereCentre, [&](const double3& unitDirection)
-                        { result.channel = std::min(result.channel, (sphereCentre + unitDirection * radius - centre).length()); });
+                        { nearer(image.index, patch, sphereCentre, radius, unitDirection); });
       }
     }
   }
@@ -495,6 +516,38 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     }
   }
 
+  // The translation that carries a cluster to the copy of it that stands inside the wall of `wall`, in the frame
+  // that wall was measured in, from a point of the cluster's surface.
+  //
+  // Which copy that is cannot be read off the distance to the wall's centroid. The copy nearest the centroid is
+  // the one inside where the pocket is nowhere further than half the cell from its centroid, and that was taken
+  // for every pocket: a pocket with a wide room at one end and a cluster in a narrow one at the other, more than
+  // half the cell from the centroid, had the copy on the far side of the centroid taken, which is outside the
+  // wall, and its centroid moved away from where the room was taken out, by the length of the cell times the
+  // cluster's share of the volume. The wall itself says which. The copies of a bounded region lie apart from one
+  // another, so a point inside one copy of the wall is outside every other, and the straight line from it to a
+  // point of another copy crosses its own wall first: of all the copies of the wall, the nearest point is on the
+  // one the cluster stands in. The patch that point is on was carried into the wall's frame by a translation
+  // settled when the surface was assembled, and the copy it was found on is known, so the difference of the two
+  // carries the cluster there. The distance is the one the channels are measured by, over every copy and exact.
+  auto intoTheWall = [&](const double3& surfacePoint, std::size_t wall, const double3& wallCentre) -> double3
+  {
+    std::vector<std::uint8_t> isTheWall(components.numberOfComponents, 0);
+    isTheWall[wall] = 1;
+    const SurfaceDistances nearest = surfaceDistances(accessibility, components, isTheWall, -1, surfacePoint);
+    if (!(nearest.channel < 0.5 * std::numeric_limits<double>::max()))
+    {
+      // (a wall with no patch to be near has no frame either: the copy nearest its centroid, as a point has)
+      return nearestDelta(surfacePoint, wallCentre) - (surfacePoint - wallCentre);
+    }
+    const int3 offset = components.offsetOfPatch[nearest.channelAtom][nearest.channelPatch];
+    const double3 inFrame =
+        accessibility.atomPositions[nearest.channelAtom] +
+        accessibility.unitCell.cell *
+            double3(static_cast<double>(offset.x), static_cast<double>(offset.y), static_cast<double>(offset.z));
+    return inFrame - nearest.channelSphere;
+  };
+
   for (std::size_t p = 0; p < split.pockets.size(); ++p)
   {
     if (solidsOfPocket[p].empty()) continue;
@@ -503,18 +556,33 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     // taken at the copy that stands inside this wall. What is read off the centre is then read off again.
     PocketGeometry& pocket = split.pockets[p];
     double3 moment = pocketCentre[p] * pocket.volume;
+    double volume = pocket.volume;
+    double area = pocket.area;
     for (std::size_t solid : solidsOfPocket[p])
     {
       const EnclosedSolid& cluster = solids[solid];
-      const double3 inside = pocketCentre[p] + nearestDelta(cluster.centre, pocketCentre[p]);
+      const double3 inside =
+          cluster.centre + intoTheWall(cluster.surfacePoint, pocketComponent[p], pocketCentre[p]);
       moment -= inside * cluster.volume;
-      pocket.volume -= cluster.volume;
-      pocket.area += cluster.area;
+      volume -= cluster.volume;
+      area += cluster.area;
     }
-    if (pocket.volume > 0.0)
+
+    // Clusters that take up more room than the wall encloses do not stand inside it: a cluster inside a wall is
+    // smaller than what the wall holds. They were charged to the wrong pocket (the reach of a wall is a ball
+    // about its centroid, and a pocket that is not round leaves much of that ball outside itself), and are
+    // counted with the clusters that could be charged to none, on which the blocking spheres are refused. The
+    // pocket is left as its wall alone gives it. It was left with the volume and the area of the subtraction,
+    // a volume of nothing or less, and with the centre and the radii of the wall, which a sphere was then
+    // written from.
+    if (!(volume > 0.0))
     {
-      placePocket(pocket, pocketComponent[p], moment * (1.0 / pocket.volume));
+      split.unplacedSolids += solidsOfPocket[p].size();
+      continue;
     }
+    pocket.volume = volume;
+    pocket.area = area;
+    placePocket(pocket, pocketComponent[p], moment * (1.0 / volume));
   }
 
   std::string reason;

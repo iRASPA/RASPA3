@@ -255,12 +255,14 @@ Minimization::InternalCoordinate Minimization::dihedralInternalCoordinate(const 
   const double cosPhi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   coordinate.value = cosPhi;
 
-  const double3 Pb = double3::cross(Dab, Dcb);
-  const double3 Pc = double3::cross(Dcb, Ddc);
   // IUPAC sign: positive when, looking from B to C, A turns clockwise onto D (sign of b1 . (b2 x b3), with
-  // b1 = B - A, b2 = C - B, b3 = D - C); as AMBER, CHARMM and LAMMPS. The dot product below is minus that.
-  const double sign = -double3::dot(Dcb, double3::cross(Pb, Pc));
-  coordinate.phi = std::copysign(std::acos(cosPhi), sign);
+  // b1 = B - A, b2 = C - B, b3 = D - C); as AMBER, CHARMM and LAMMPS.
+  // The angle from its sine and its cosine together: the two unit vectors across the bond turn about its direction,
+  // so that their cross product is sin(phi) along it, with the sign above. (With Pb = Dab x Dcb and Pc = Dcb x Ddc
+  // this is -Dcb . (Pb x Pc) / (r s), the sign the angle had before.) The angle was the arc cosine of cos(phi) with
+  // that sign, which resolves an angle near cis or trans only to about 1.5e-8 rad: 1e-9 rad came out as nought.
+  const double sinPhiFromCross = double3::dot(Dcb, double3::cross(dr, ds));
+  coordinate.phi = std::atan2(sinPhiFromCross, cosPhi);
   const double sinPhiRaw = std::sin(coordinate.phi);
   coordinate.sinPhi = std::copysign(std::max(1.0e-8, std::fabs(sinPhiRaw)), sinPhiRaw);
 

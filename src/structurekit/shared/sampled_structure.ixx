@@ -92,7 +92,8 @@ export struct SampledStructure
   // True when `position` lies within the contact radius of some atom other than the primary image of
   // `skip`. Enough lattice images are searched that a sphere larger than half a cell edge is still
   // caught (the ordinary minimum-image wrap is not enough then). Pass an index at or past the end to
-  // test against every atom and every image.
+  // test against every atom and every image. Another atom on the centre of `skip` covers the point when it is
+  // larger, or as large and earlier in the list, and not otherwise.
   bool overlaps(const double3 &position, std::size_t skip) const;
 
   // The largest sphere centred on `position` that reaches no atom, or nothing when the position is inside

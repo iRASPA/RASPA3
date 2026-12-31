@@ -499,6 +499,26 @@ void sendJointProduction(TransitionMatrixMultidimensional& matrix)
 }  // namespace
 #endif
 
+namespace
+{
+// Whether the run uses a joint option that the binary restart file does not hold: the fixed number of steps of a
+// cycle, which is the driver's, and the centred bias, the crossing diagnostics and the axis bias of a joint matrix,
+// with all they have learnt and counted. The input reader allows these options in a fresh run without a periodic
+// restart file only ('configureJointDiagnostics').
+bool usesJointOptionsWithoutRestartState(std::size_t jointTMMCStepsPerCycle, const std::vector<System>& systems)
+{
+  if (jointTMMCStepsPerCycle != 0uz) return true;
+  return std::ranges::any_of(systems,
+                             [](const System& system)
+                             {
+                               if (!system.tmmc.joint) return false;
+                               const TransitionMatrixMultidimensional& matrix = *system.tmmc.joint;
+                               return matrix.centerBias || matrix.trackCrossings || matrix.learningRounds != 0uz ||
+                                      matrix.frozenRounds != 0uz;
+                             });
+}
+}  // namespace
+
 void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
 {
   if (simulationStage == SimulationStage::Equilibration || simulationStage == SimulationStage::Production)
@@ -537,6 +557,20 @@ void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
       throw std::runtime_error("Joint ParallelTMMC worker interrupted by termination signal");
     }
 #endif
+    // No file for a joint run with options that it does not hold. It was written all the same, and read back it
+    // gave a run without them and without a word: cycles of the native length up to the production, a bias that
+    // is no longer centred, no crossings, and in the middle of an equilibration the update of the bias from the
+    // joint histogram in place of the axis bias that was being learnt. The run ends as an interrupted one and
+    // says that there is nothing to resume from. (Every other run is checkpointed as before.)
+    if (usesJointOptionsWithoutRestartState(jointTMMCStepsPerCycle, systems))
+    {
+      for (std::ofstream& outputStream : streams) std::flush(outputStream);
+      for (const System& system : systems) system.flushEnergyTermsLog();
+      throw std::runtime_error(
+          "[MonteCarloTransitionMatrix]: interrupted by a termination signal; no binary restart file is written, "
+          "because JointTMMCStepsPerCycle, JointTMMCCenterBias, JointTMMCTrackCrossings and JointTMMCAxisBias have "
+          "no restart state: this run cannot be resumed\n");
+    }
     writeBinaryRestartFile(*this);
     // std::exit skips stack unwinding: flush the text output streams explicitly
     for (std::ofstream& outputStream : streams) std::flush(outputStream);

@@ -1188,7 +1188,11 @@ double MBXSystemInput::minimumImageCutOff() const
   MBXEngine engine{};
   double cutOff = engine.largestCutOff(content);
   if (hasFrameworkTopology) cutOff = std::max(cutOff, 10.0);
-  return cutOff > 0.0 ? std::nextafter(cutOff, std::numeric_limits<double>::infinity()) : 0.0;
+  // One step above the cut-off: the cell is chosen with a width of at least twice this value, and MBX and the host
+  // field ask for more than twice the cut-off. The step is taken towards the largest double and not towards an
+  // infinity: with the flags of this file an infinity is a value that never occurs, and the compiler left that
+  // argument out of the call. The step then went towards whatever was in its register, and could go down.
+  return cutOff > 0.0 ? std::nextafter(cutOff, std::numeric_limits<double>::max()) : 0.0;
 #else
   return 0.0;
 #endif

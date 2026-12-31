@@ -306,8 +306,11 @@ struct Cache {
             energy = fullDimerEnergy(system, xyz, box, inverse, *gpuRebuild);
         else
             energy = order == 2 ? system.TwoBodyEnergy(false) : system.ThreeBodyEnergy(false);
-        remember(std::move(xyz), energy, 0);
         ++rebuilds;
+        // (an energy that is not a number is the answer for this configuration, and no state to update from: it
+        // would take the place of a state that is one)
+        if (!std::isfinite(energy)) return energy;
+        remember(std::move(xyz), energy, 0);
         return energy;
     }
 
@@ -713,7 +716,12 @@ public:
                 if (!std::isfinite(reference) || std::abs(next.total-reference)>1.e-8)
                     throw std::runtime_error("GPU water trimer state disagrees with native MBX");
             }
-        } else next.total = std::accumulate(next.centerEnergy.begin(), next.centerEnergy.end(), 0.0);
+        } else {
+            next.total = std::accumulate(next.centerEnergy.begin(), next.centerEnergy.end(), 0.0);
+            // (as on the device above, where such a sum is an error: it is the answer for this configuration,
+            // and not kept as a state at the cost of one that can be updated from)
+            if (!std::isfinite(next.total)) return next.total;
+        }
         if (states_.size() == 3) states_.pop_back();
         states_.insert(states_.begin(), std::move(next));
         return states_.front().total;

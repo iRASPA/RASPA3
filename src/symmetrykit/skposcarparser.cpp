@@ -4,6 +4,8 @@ module skposcarparser;
 
 import std;
 
+import finite_value;
+
 import skelement;
 import skatom;
 import double3;
@@ -214,6 +216,16 @@ ScaleFactor readScaleFactor(Scanner& scanner)
       return false;
     }
   };
+  // Two numbers are neither: the line holds one factor or three. The second was dropped as if it were a comment
+  // (text after the factor is one, but a number is not text), so that a line of three factors with one of them
+  // missing gave a cell scaled by the first alone, without a word.
+  if (tokens.size() >= 2 && isNumberToken(tokens[1]) && !(tokens.size() >= 3 && isNumberToken(tokens[2])))
+  {
+    throw std::runtime_error(std::format(
+        "POSCAR parse error: two scaling factors ('{}' and '{}'); one universal factor or three factors for x, y "
+        "and z are expected",
+        tokens[0], tokens[1]));
+  }
   if (tokens.size() >= 3 && isNumberToken(tokens[1]) && isNumberToken(tokens[2]))
   {
     const double3 axes(factor.universal, parseNumber(tokens[1], "the scaling factor of y"),
@@ -482,18 +494,56 @@ void SKPOSCARParser::startParsing() noexcept(false)
     rawUnitCell.bz *= axisScale.z;
     rawUnitCell.cz *= axisScale.z;
   }
+  // Every number of the file is finite (parseNumber refuses the others), but what is worked out of them need not be:
+  // a product of scaling factors and lattice vectors overflows, and a volume overflows or vanishes. That is asked of
+  // the bits, because this is compiled with fast floating-point arithmetic, under which an infinite volume passes
+  // the comparison with zero below. Lattice vectors of 1e150 scaled to a volume of 100 (a factor of -100) had an
+  // infinite volume and so a scale of zero, a cell of zeros and Cartesian positions that are not numbers; vectors
+  // of 1e-100 with a factor of 1e-100 a cell without volume, and vectors of 1e200 with a factor of 1e200 an infinite
+  // one. None of them was an error.
+  const auto isFiniteMatrix = [](const double3x3& matrix)
+  {
+    for (const double entry : {matrix.ax, matrix.ay, matrix.az, matrix.bx, matrix.by, matrix.bz, matrix.cx, matrix.cy,
+                               matrix.cz})
+    {
+      if (!isFiniteValue(entry)) return false;
+    }
+    return true;
+  };
+  if (!isFiniteMatrix(rawUnitCell))
+  {
+    throw std::runtime_error("POSCAR parse error: the lattice vectors times the scaling factors are out of range");
+  }
   // a zero scaling factor or a cell without volume gave infinite or NaN coordinates instead of an error
   if (scaleFactor == 0.0)
   {
     throw std::runtime_error("POSCAR parse error: the universal scaling factor is zero");
   }
   const double rawVolume = std::abs(rawUnitCell.determinant());
+  if (!isFiniteValue(rawVolume))
+  {
+    throw std::runtime_error("POSCAR parse error: the volume of the lattice vectors is out of range");
+  }
   if (!(rawVolume > 0.0))
   {
     throw std::runtime_error("POSCAR parse error: the lattice vectors do not span a cell (zero volume)");
   }
   const double scale = scaleFactor < 0.0 ? std::cbrt(-scaleFactor / rawVolume) : scaleFactor;
+  if (!isFiniteValue(scale) || !(scale > 0.0))
+  {
+    throw std::runtime_error(std::format(
+        "POSCAR parse error: the scaling to a cell volume of {} is out of range for these lattice vectors",
+        -scaleFactor));
+  }
   const double3x3 unitCell = scale * rawUnitCell;
+  const double3x3 inverseUnitCell = unitCell.inverse();
+  const double volume = std::abs(unitCell.determinant());
+  if (!isFiniteMatrix(unitCell) || !isFiniteValue(volume) || !(volume > 0.0) || !isFiniteMatrix(inverseUnitCell))
+  {
+    throw std::runtime_error(
+        "POSCAR parse error: the scaled cell is out of range (its vectors, its volume or its inverse is not a "
+        "finite number, or the volume is zero)");
+  }
   const auto [elementLabels, speciesCounts] = readSpeciesLines(_scanner);
 
   bool cartesian = false;
@@ -501,7 +551,6 @@ void SKPOSCARParser::startParsing() noexcept(false)
   readCoordinateModeLine(_scanner, cartesian, hasSelectiveDynamics);
 
   _frame->cell = std::make_shared<SKCell>(unitCell);
-  const double3x3 inverseUnitCell = unitCell.inverse();
 
   for (std::size_t speciesIndex = 0; speciesIndex < speciesCounts.size(); ++speciesIndex)
   {
@@ -521,7 +570,18 @@ void SKPOSCARParser::startParsing() noexcept(false)
       assignAtomElement(atom, chemicalElementString, speciesIndex);
       if (hasSelectiveDynamics) atom->setIsFixed(parseFixedFlags(tokens));
       // Cartesian positions are scaled by the scaling factor like the lattice vectors
-      atom->setPosition(cartesian ? inverseUnitCell * (scale * scaleComponents(position)) : position);
+      const double3 fractionalPosition = cartesian ? inverseUnitCell * (scale * scaleComponents(position)) : position;
+      // (a Cartesian position times the scaling factors can overflow, as the cell can)
+      if (!isFiniteValue(fractionalPosition.x) || !isFiniteValue(fractionalPosition.y) ||
+          !isFiniteValue(fractionalPosition.z))
+      {
+        throw std::runtime_error(
+            std::format("POSCAR parse error: the position on atom line '{}' is out of range", atomLine));
+      }
+      atom->setPosition(fractionalPosition);
+      // the position that is stored is the fractional one, for either coordinate mode of the file, and the atom is
+      // told so: its flag was left at the default, which says that the position is not fractional
+      atom->fractional(true);
       _frame->atoms.push_back(atom);
     }
   }

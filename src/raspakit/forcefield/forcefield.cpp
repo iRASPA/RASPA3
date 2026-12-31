@@ -407,6 +407,14 @@ ForceField::ForceField(std::string filePath)
   std::vector<bool> mixedVDW14(numberOfPseudoAtoms * numberOfPseudoAtoms, false);
   for (std::size_t k = 0; k < std::min(mixedVDW14.size(), data14.size()); ++k)
     mixedVDW14[k] = data14[k].type != VDWParameters::Type::None;
+  // The pseudo-atoms whose own 'parameters14' give no interaction (type "none", or a zero epsilon or sigma, which
+  // the mixing turns into no interaction for every 1-4 pair of the pseudo-atom): their mixed 1-4 pairs are none
+  // because the file says so. They were not told apart from the pairs that are none for want of a regular
+  // interaction of the partner, and a binary interaction of such a pseudo-atom gave its 1-4 pairs, which the file
+  // switches off, the full regular interaction.
+  std::vector<bool> noInteraction14(numberOfPseudoAtoms, false);
+  for (const auto& [index, parameters] : selfInteractions14)
+    noInteraction14[index] = withoutInteractionIfZero(parameters).type == VDWParameters::Type::None;
   // (a pair of a zero epsilon or sigma has no interaction: 'withoutInteractionIfZero')
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
   {
@@ -478,11 +486,14 @@ ForceField::ForceField(std::string filePath)
         // unless the item gives 'parameters14' of its own or one of the pseudo-atoms has explicit 1-4 parameters
         // (then the mixed 1-4 pair was meant). A pair with a pseudo-atom without a self interaction was not mixed,
         // and one with a pseudo-atom of no interaction was mixed to none: its 1-4 pair would be left without an
-        // interaction.
+        // interaction, so it takes the item as well. A mixed 1-4 pair that is none by the explicit 1-4 parameters
+        // of one of the two ('noInteraction14') is the pair that was meant, as any other that is mixed from
+        // explicit 1-4 parameters, and is kept.
         const bool explicit14 =
-            mixedVDW14[*indexA * numberOfPseudoAtoms + *indexB] &&
-            std::ranges::any_of(selfInteractions14, [&](const auto& self)
-                                { return self.first == indexA.value() || self.first == indexB.value(); });
+            (mixedVDW14[*indexA * numberOfPseudoAtoms + *indexB] &&
+             std::ranges::any_of(selfInteractions14, [&](const auto& self)
+                                 { return self.first == indexA.value() || self.first == indexB.value(); })) ||
+            noInteraction14[*indexA] || noInteraction14[*indexB];
         if (!data14.empty() && !item.contains("parameters14") && !explicit14)
         {
           data14[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
@@ -2242,12 +2253,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
       for (std::size_t i = 0; i < 13u; ++i) archive >> row.p[i];
       archive >> row.switchOn;
       const auto& p = row.p;
-      if (row.switchOn != 0.0 && !(row.angular && row.switchOn > 0.0 && row.switchOn < p[9] && isFiniteValue(p[9])))
+      // Every parameter is a finite number, as the reader of the force-field file requires of each one it takes,
+      // and that is read off the bits before anything is compared: with -ffast-math a comparison says nothing of
+      // a NaN or an infinity (a row with one passed the range checks below, which were all there was, and
+      // 'p <= max()' is true of every value the compiler takes to be finite).
+      for (const double parameter : p)
+        if (!isFiniteValue(parameter)) throw std::runtime_error("Nonfinite orientation parameter in restart");
+      if (!isFiniteValue(row.switchOn)) throw std::runtime_error("Nonfinite angular Morse switch radius in restart");
+      if (row.switchOn != 0.0 && !(row.angular && row.switchOn > 0.0 && row.switchOn < p[9]))
         throw std::runtime_error("Invalid angular Morse switch radius in restart");
-      if (p[10] != 0.0 &&
-          !(row.angular && std::abs(p[11]) <= 1.0 && p[12] > 0 && p[12] <= std::numeric_limits<double>::max() &&
-            1.0 / p[12] <= std::numeric_limits<double>::max() && p[2] + p[10] > 0 && p[2] + p[10] < p[9] &&
-            p[2] < p[9]))
+      if (p[10] != 0.0 && !(row.angular && std::abs(p[11]) <= 1.0 && p[12] > 0 && isFiniteValue(1.0 / p[12]) &&
+                            p[2] + p[10] > 0 && p[2] + p[10] < p[9] && p[2] < p[9]))
         throw std::runtime_error("Invalid angular Morse shift in restart");
     }
   }

@@ -225,6 +225,14 @@ VDWParameters VDWParameters::mixPHAST(const VDWParameters &a, const VDWParameter
   return p;
 }
 
+// The forms with an epsilon (p0) and a sigma (p1): those the mixing rules mix.
+static bool hasEpsilonAndSigma(VDWParameters::Type type)
+{
+  return VDWParameters::isLennardJonesForm(type) || type == VDWParameters::Type::WeeksChandlerAndersen ||
+         type == VDWParameters::Type::MM3 || type == VDWParameters::Type::FeynmannHibbs ||
+         type == VDWParameters::Type::CFFEpsilonSigma;
+}
+
 VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double> &values)
     : parameters(0.0, 0.0, 0.0, 0.0),
       shift(0.0),
@@ -254,6 +262,28 @@ VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double>
   {
     throw std::runtime_error(std::format("Potential '{}' requires {} parameters, but only {} were given\n",
                                          nameOfType(type), metadata.count, values.size()));
+  }
+  // What is read is a finite number (read off the bits: with -ffast-math a comparison says nothing of a NaN or an
+  // infinity), and the epsilon and the sigma of a form that has them are not negative. The mixing rules take the
+  // root of the product of two epsilons, which is not a number for a negative one next to a positive one and
+  // that of the magnitudes for two negative ones. Zero is taken: an epsilon or a sigma of zero is a site without
+  // an interaction, as many force fields have them.
+  //
+  // Entries past those of the form stay ignored here, as they were: the force-field files give "type": "none" two
+  // zeros, and one list for several forms may carry a third parameter that only one of them has (the reduced mass
+  // of the Feynman-Hibbs form). A list that is too long is refused where it is typed in, by the Python interface.
+  for (std::size_t i = 0; i < metadata.count; ++i)
+  {
+    if (!isFiniteValue(values[i]))
+    {
+      throw std::runtime_error(
+          std::format("Potential '{}': parameter {} is not a finite number\n", nameOfType(type), i));
+    }
+  }
+  if (hasEpsilonAndSigma(type) && (values[0] < 0.0 || values[1] < 0.0))
+  {
+    throw std::runtime_error(std::format("Potential '{}': epsilon ({}) and sigma ({}) can not be negative\n",
+                                         nameOfType(type), values[0], values[1]));
   }
 
   for (std::size_t i = 0; i < metadata.count; ++i)

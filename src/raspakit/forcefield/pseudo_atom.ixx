@@ -6,6 +6,7 @@ import std;
 
 import archive;
 import units;
+import finite_value;
 
 /**
  * \brief Represents a pseudo-atom in the simulation system.
@@ -47,7 +48,30 @@ export struct PseudoAtom
         polarizability(polarizability),
         atomicNumber(atomicNumber),
         printToPDB(printToPDB),
-        source(source) {};
+        source(source)
+  {
+    // A mass or a polarizability that is negative, and a value that is not a finite number, went into every
+    // kinetic energy, charge sum and induced dipole of the atoms of this type. Finiteness is read off the bits:
+    // with -ffast-math a comparison says nothing of a NaN or an infinity. A mass of zero is taken: it is that of
+    // a massless site, which force fields have, and of a pseudo-atom whose mass a force-field file leaves out.
+    if (!isFiniteValue(mass) || mass < 0.0)
+    {
+      throw std::runtime_error(
+          std::format("[PseudoAtom]: the mass ({}) of pseudo-atom '{}' must be finite and not negative\n", mass,
+                      this->name));
+    }
+    if (!isFiniteValue(charge))
+    {
+      throw std::runtime_error(
+          std::format("[PseudoAtom]: the charge ({}) of pseudo-atom '{}' must be finite\n", charge, this->name));
+    }
+    if (!isFiniteValue(polarizability) || polarizability < 0.0)
+    {
+      throw std::runtime_error(
+          std::format("[PseudoAtom]: the polarizability ({}) of pseudo-atom '{}' must be finite and not negative\n",
+                      polarizability, this->name));
+    }
+  }
 
   std::uint64_t versionNumber{1};  ///< Version number for serialization compatibility.
 

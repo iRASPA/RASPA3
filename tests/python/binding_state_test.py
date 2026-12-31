@@ -110,6 +110,29 @@ class AHistogramGivenToAComponent(unittest.TestCase):
                 number_of_blocks=NUMBER_OF_BLOCKS, number_of_sample_points=NUMBER_OF_LAMBDA_BINS + 1
             )
 
+    def test_a_bias_or_a_count_of_visits_that_is_not_finite_is_refused(self):
+        # the bias goes into the acceptance of every move in lambda, and the visits make the bias: one value that
+        # is not a number spoiled both, and was taken
+        histogram = raspalib.PropertyLambdaProbabilityHistogram(
+            number_of_blocks=NUMBER_OF_BLOCKS, number_of_sample_points=NUMBER_OF_LAMBDA_BINS
+        )
+        bias = [0.05 * bin_ for bin_ in range(NUMBER_OF_LAMBDA_BINS)]
+        visits = [float(bin_) for bin_ in range(NUMBER_OF_LAMBDA_BINS)]
+        histogram.bias_factor = bias
+        histogram.histogram = visits
+        for value in (math.inf, -math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=f"bias {value}"):
+                histogram.bias_factor = bias[:-1] + [value]
+            with self.assertRaises(ValueError, msg=f"visits {value}"):
+                histogram.histogram = visits[:-1] + [value]
+        with self.assertRaises(ValueError):
+            histogram.histogram = visits[:-1] + [-1.0]
+        self.assertEqual(list(histogram.bias_factor), bias)
+        self.assertEqual(list(histogram.histogram), visits)
+        # a bias may have either sign
+        histogram.bias_factor = [-value for value in bias]
+        self.assertEqual(list(histogram.bias_factor), [-value for value in bias])
+
 
 class APairWithoutASizeOrAStrength(unittest.TestCase):
     def force_field(self, pair: raspalib.VDWParameters, **keywords) -> raspalib.ForceField:

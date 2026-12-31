@@ -149,6 +149,13 @@ TangentSpheres solveTangencyRows(const std::array<double3, 3>& rows, const doubl
   std::size_t rootCount = 0;
   if (std::abs(a) < 1.0e-14)
   {
+    // Taken as linear, without the root that a small a sends off to infinity. `along` is a unit vector, so a is a
+    // pure number of rounding size here, and leaving it out moves a root s by a s^2 / b: for a sphere of the size of
+    // a cell, a hundred Angstrom say, by 1e-10 Angstrom^2 over b, which is of the size of the spheres. It is only
+    // for spheres of a hundred thousand Angstrom and more that the square decides what the root is, or whether there
+    // is one. None of those is a vertex (the diagram drops every sphere wider than its bound on an empty one before
+    // it looks at it), and a root that is not on the four spheres is refused by the callers, which measure it
+    // against each of them. The solve of the Voronoi network keeps the square, since it gives out what it finds.
     if (std::abs(b) > 1.0e-14 * scale) roots[rootCount++] = -c / b;
   }
   else
@@ -940,6 +947,45 @@ struct SiteGrid
     return bound;
   }
 
+  // The bins to either side of the bin of its centre that a search of a radius takes in along an axis: those the
+  // radius spans and one more. The number was converted to an integer and added to as it came. Where the radius is
+  // some 2^31 bins or more (radii of 1e10 Angstrom in a cell of 10, or a cell thinner than 1e-9 Angstrom) neither
+  // the conversion nor the sum is a number the integer holds, and what came of them was left to the machine and
+  // the optimiser: a negative number, with which the walks over the bins took no step at all, `forEachNear`
+  // visited no site and `intrudes` found none, so that a sphere full of sites passed for an empty one and became
+  // a vertex; or a walk through 2^32 bins along each axis, which does not end. Such a search cannot be made: it
+  // would go through as many images of every site along the axis. It is refused instead, from half of what the
+  // integer holds on, which leaves room for the offsets of the bins to be added to the index of a bin and to the
+  // number of bins along the axis (`split`), both below 2^20. (The number is read off its bits: a radius that is
+  // not a number compares as the optimiser pleases under -ffast-math. The radius is asked itself, before it is held
+  // at zero: the larger of zero and a value that is not a number is zero, a search of the nearest bins alone. A
+  // radius below zero is counted as one of nought: no site is within it, and `forEachNear` then visits none.)
+  std::int32_t binsOfSearch(std::size_t axis, double searchRadius) const
+  {
+    constexpr double mostBinsOfASearch = static_cast<double>(std::numeric_limits<std::int32_t>::max() / 2);
+    const double spanned = std::ceil(std::max(0.0, searchRadius) / binWidth[axis]);
+    if (!isFiniteValue(searchRadius) || !isFiniteValue(spanned) || !(spanned < mostBinsOfASearch))
+    {
+      throw std::invalid_argument(std::format(
+          "SKApolloniusDiagram: a search of {} Angstrom takes in more bins of the cell than can be counted (the "
+          "radii are too large for the cell, or the cell is too thin)",
+          searchRadius));
+    }
+    return static_cast<std::int32_t>(spanned) + 1;
+  }
+
+  // The radius within which a site can be that is nearer to a point than the clearance there: the clearance and the
+  // largest radius of a site, and nought where that is negative. (What is not a number is handed on as it is, for
+  // `binsOfSearch` to refuse. The larger of zero and the sum, which every caller took, is zero for it: a sphere whose
+  // radius had overflowed would be held against the sites of the nearest bins, by comparisons that say nothing, and
+  // pass for an empty one. No cell or radii are known that come to this: those that `create` lets through give
+  // radii that are numbers.)
+  static double searchRadiusOf(double clearance, double maximumRadius)
+  {
+    const double sum = clearance + maximumRadius;
+    return isFiniteValue(sum) ? std::max(0.0, sum) : sum;
+  }
+
   // Visits every site image whose centre lies within `searchRadius` of `wrappedCentre`, reporting
   // the site index, its image position, and the lattice image it came from. (And some of those beyond it, in
   // the bins that are gone through; in the order of their bins, z outermost.)
@@ -952,8 +998,7 @@ struct SiteGrid
     const std::array<std::int32_t, 3> counts{binCount.x, binCount.y, binCount.z};
 
     std::array<std::int32_t, 3> span;
-    for (std::size_t axis = 0; axis < 3; ++axis)
-      span[axis] = static_cast<std::int32_t>(std::ceil(searchRadius / binWidth[axis])) + 1;
+    for (std::size_t axis = 0; axis < 3; ++axis) span[axis] = binsOfSearch(axis, searchRadius);
 
     // the nearest layer with a site along each axis: beyond the radius along one of them, there is none to visit
     std::array<double, 3> nearest;
@@ -969,7 +1014,8 @@ struct SiteGrid
       if (nearest[axis] > searchRadius) return;
     }
 
-    // the bins to either side along an axis that a reach along its normal takes in
+    // the bins to either side along an axis that a reach along its normal takes in (a reach is at most the search
+    // radius, whose bins were counted above, so its own are a number an integer holds)
     const auto binsWithin = [&](std::size_t axis, double length)
     { return std::min(span[axis], static_cast<std::int32_t>(std::ceil(length / binWidth[axis])) + 1); };
 
@@ -1027,15 +1073,13 @@ struct SiteGrid
       return std::pair<std::int32_t, std::int32_t>{coordinate - image * extent, image};
     };
 
-    double searchRadius = std::max(0.0, radius + maximumRadius);
+    double searchRadius = searchRadiusOf(radius, maximumRadius);
     double3 fractional = inverseCell * wrappedCentre;
     std::int32_t cx = binOf(fractional.x, binCount.x);
     std::int32_t cy = binOf(fractional.y, binCount.y);
     std::int32_t cz = binOf(fractional.z, binCount.z);
 
-    int3 span(static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.x)) + 1,
-              static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.y)) + 1,
-              static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.z)) + 1);
+    int3 span(binsOfSearch(0, searchRadius), binsOfSearch(1, searchRadius), binsOfSearch(2, searchRadius));
     std::int32_t widest = std::max({span.x, span.y, span.z});
 
     for (std::int32_t shell = 0; shell <= widest; ++shell)
@@ -1057,6 +1101,9 @@ struct SiteGrid
 
   // Clearance min_j(|x - x_j| - r_j) at a point, together with the site image that attains it.
   // `upperBound` must be an upper bound on the answer so the search radius can be sized exactly.
+  // (The radius of the search is not held at zero, and need not be: with a bound below -maximumRadius it is
+  // negative, a search that visits no site (`binsOfSearch`), and none is to be found, the clearance to site j
+  // being -r_j at the least. The bound then comes back, with no site. Nothing calls this at present.)
   double clearance(const double3& wrappedPoint, const std::vector<double>& radii, double upperBound,
                    double maximumRadius, std::size_t& nearestIndex, int3& nearestImage) const
   {
@@ -1250,6 +1297,15 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     if (!isFiniteValue(radius) || !isFiniteValue(radius * radius))
     {
       throw std::invalid_argument("SKApolloniusDiagram: a radius is not finite");
+    }
+    // A sphere has no negative radius, and the diagram had no one reading of it: the radical planes and the test
+    // for free space took its square, a sphere of |r|, the tangent spheres and the clearances took it signed, a
+    // point with room to spare, and the largest radius, which sizes every search, left it out. A site of radius
+    // -100 in a cell of 10 was solid throughout, with a clearance of 100 or more everywhere. (No caller passes
+    // one: the radii are those of atoms, with the radius of a probe added.)
+    if (radius < 0.0)
+    {
+      throw std::invalid_argument("SKApolloniusDiagram: a radius is negative");
     }
   }
 
@@ -2706,7 +2762,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
           const double angle = 2.0 * std::numbers::pi * static_cast<double>(sample) /
                                static_cast<double>(2 * traverseSamples);
           double3 wrapped = unitCell * double3::fract(inverseCell * onCircle(angle));
-          grid.forEachNear(wrapped, std::max(0.0, circle->clearance + maximumRadius),
+          grid.forEachNear(wrapped, SiteGrid::searchRadiusOf(circle->clearance, maximumRadius),
                            [&](std::size_t j, const double3& image, const int3&)
                            {
                              if ((wrapped - image).length() - radii[j] < circle->clearance - intrusionTolerance)
@@ -2866,7 +2922,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
           {
             const double3& point = points[std::min(branch, points.size() - 1)];
             double3 wrapped = unitCell * double3::fract(inverseCell * point);
-            grid.forEachNear(wrapped, std::max(0.0, clearance + maximumRadius),
+            grid.forEachNear(wrapped, SiteGrid::searchRadiusOf(clearance, maximumRadius),
                              [&](std::size_t j, const double3& image, const int3&)
                              {
                                if ((wrapped - image).length() - radii[j] < clearance - intrusionTolerance)
@@ -2958,7 +3014,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       std::vector<int3> ringImages(images.begin(), images.end());
       std::vector<double3> ringCentres(centres.begin(), centres.end());
       std::vector<double> ringRadii(tripleRadii.begin(), tripleRadii.end());
-      grid.forEachNear(wrappedOnRing, std::max(0.0, minimumClearance + maximumRadius) + intrusionTolerance,
+      grid.forEachNear(wrappedOnRing, SiteGrid::searchRadiusOf(minimumClearance, maximumRadius) + intrusionTolerance,
                        [&](std::size_t j, const double3& image, const int3& imageOffset)
                        {
                          if (std::abs((wrappedOnRing - image).length() - radii[j] - minimumClearance) > intrusionTolerance)
@@ -3283,7 +3339,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
 
       const double3 wrapped = unitCell * double3::fract(inverseCell * point.value());
       bool kept = true;
-      grid.forEachNear(wrapped, std::max(0.0, clearance + maximumRadius),
+      grid.forEachNear(wrapped, SiteGrid::searchRadiusOf(clearance, maximumRadius),
                        [&](std::size_t j, const double3& image, const int3&)
                        {
                          if ((wrapped - image).length() - radii[j] < clearance - 1.0e-9) kept = false;

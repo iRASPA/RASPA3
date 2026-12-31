@@ -99,6 +99,12 @@ bool eachCapCoveringAtom(const PoreAccessibility& accessibility, std::size_t ato
 
   for (const NeighbourImage& neighbour : neighbours)
   {
+    // A neighbour without a radius is a point and cuts no cap. The cosine below is (r^2 + d^2) / (2 r d) for it,
+    // which is one where the point is on this sphere and more anywhere else, but only as far as the last digit:
+    // with the division done as a product by the reciprocal it came out one digit under one for a point at the
+    // radius, and the sphere had a cap of 1e-8 radians and an arc shared with an atom that has no surface.
+    if (!(neighbour.radius > 0.0)) continue;
+
     const double distance = neighbour.delta.length();
     if (distance < 1.0e-12)
     {

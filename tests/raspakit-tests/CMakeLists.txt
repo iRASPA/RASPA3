@@ -107,6 +107,15 @@ add_executable(unit_tests_raspakit
   dctst_geometry_fixes.cpp
   external_field.cpp
   opencl_device.cpp
+  forcefield_reader_and_export_fixes.cpp
+  minimization_step_and_layout_fixes.cpp
+  device_kernel_overflow_fixes.cpp
+  dctst_and_nldft_driver_fixes.cpp
+  tmmc_ceiling_and_gradient_fixes.cpp
+  pre_isotherm_and_joint_tmmc_fixes.cpp
+  polarization_dipole_and_polymer_fixes.cpp
+  given_value_validation_fixes.cpp
+  mbx_host_and_input_fixes.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_raspakit)

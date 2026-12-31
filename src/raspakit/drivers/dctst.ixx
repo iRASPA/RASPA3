@@ -203,8 +203,8 @@ export struct DcTSTTransmissionAccumulator
   /// molecule included) and its arrival cage at launch: the forward member of a pair hops A -> B with
   /// (m_A + 1, m_B), the time-reversed member B -> A with (m_B + 1, m_A), m the numbers of other molecules at
   /// launch. Both classes of a pair take its difference: kappa(n, n') = sum |qdot| (Delta^+ - Delta^-) / sum |qdot|
-  /// over the pairs in the class (Delta the plateau values of the members) is the occupancy-resolved recrossing
-  /// factor without a
+  /// over the pairs in the class (Delta the plateau values of the members; for 'selfCommitted', where the
+  /// trajectories end on events, their values at the end) is the occupancy-resolved recrossing factor without a
   /// constrained run, and with the conditioned k^TST(n -> n') of the free-energy input gives k(n -> n').
   struct ClassSums
   {

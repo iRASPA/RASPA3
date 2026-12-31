@@ -598,10 +598,15 @@ void Polymerization::activate(std::size_t systemId)
   {
     const ReactionRule& rule = table.scheme.rules[r];
     if (rule.bimolecular() || rule.initialEvents == 0) continue;
+    // A group in the reactant state is eligible when the bonds that the rule breaks are still there: a bond is broken
+    // once (PolymerLinkTable::apply refuses a second time), and an initial event of an earlier rule that left the
+    // group in that state, or returned it there, has broken it already.
     std::vector<std::size_t> eligible{};
     for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
     {
-      if (table.typeOf(i) == rule.reactantType[0] && table.state(i) == rule.reactantState[0]) eligible.push_back(i);
+      if (table.typeOf(i) == rule.reactantType[0] && table.state(i) == rule.reactantState[0] &&
+          table.canBreakBonds(rule, std::span<const std::size_t>(&i, 1), system.components))
+        eligible.push_back(i);
     }
     const std::size_t count = std::min(rule.initialEvents, eligible.size());
     for (std::size_t n = 0; n < count; ++n)
@@ -610,9 +615,12 @@ void Polymerization::activate(std::size_t systemId)
           n + static_cast<std::size_t>(md.random.uniform() * static_cast<double>(eligible.size() - n));
       std::swap(eligible[n], eligible[std::min(pick, eligible.size() - 1)]);
       const std::size_t group = eligible[n];
+      // (two groups with the atoms of the bond in common, which a molecule file cannot have and a component made in
+      // a program can: the event of the first has broken it since the list was made)
+      if (!table.canBreakBonds(rule, std::span<const std::size_t>(&group, 1), system.components)) continue;
       events.push_back(react(systemId, r, std::span<const std::size_t>(&group, 1), {}, {noAtom, noAtom}, 0.0, {}));
+      ++applied[r];
     }
-    applied[r] = count;
   }
   if (md.outputToFiles)
   {
@@ -721,8 +729,22 @@ Polymerization::ReactionEvent Polymerization::react(std::size_t systemId, std::s
   if (system.propertyPolymerChains.has_value() &&
       system.propertyPolymerChains->sampling == PropertyPolymerChains::Sampling::BeforeReaction)
   {
-    system.propertyPolymerChains->sample(table, system.forceField, components, system.simulationBox, atoms,
-                                         std::span<const std::uint32_t>(event.atoms.data(), groups.size()));
+    // The walks start at the atoms of the event, as they always did, and then at every atom of the reacting
+    // groups: a reaction retypes, bonds and parts atoms of its groups, and a group whose own bond an earlier
+    // reaction broke has them in more than one chain. Seeded with the atom of the event alone (the capture atom,
+    // or the first atom of the group of a unimolecular reaction), the chain of the other piece was not measured
+    // before it changed. For a group in one piece the further atoms are in the chain that is found already and
+    // start no walk.
+    std::vector<std::uint32_t> seeds(event.atoms.data(), event.atoms.data() + groups.size());
+    for (const std::size_t group : groups)
+    {
+      const std::size_t numberOfRoles = table.scheme.types[table.typeOf(group)].roles.size();
+      for (std::size_t role = 0; role < numberOfRoles; ++role)
+      {
+        seeds.push_back(table.atomOf(group, static_cast<std::uint16_t>(role), components));
+      }
+    }
+    system.propertyPolymerChains->sample(table, system.forceField, components, system.simulationBox, atoms, seeds);
   }
 
   const std::size_t brokenBefore = table.brokenBonds.size();
@@ -1050,6 +1072,10 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     }
     // two groups whose atoms are bonded already (adjacent groups of a molecule, or a link of an earlier reaction)
     if (!table.canFormBonds(rule, groups, components)) continue;
+    // A group whose bond the rule would break a second time: a rule that leaves the group in its reactant state, or
+    // a scheme that returns it there, offers the group again after the bond is gone. The reaction refuses to break a
+    // broken bond (PolymerLinkTable::apply throws), which ended the run; such a pair is no candidate.
+    if (!table.canBreakBonds(rule, groups, components)) continue;
 
     const std::optional<std::vector<std::int8_t>> chiralities = resolveChiralities(rule, groups);
     if (!chiralities.has_value())
@@ -1129,34 +1155,69 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     // (the groups of these rules are drawn with the first of them)
     if (channels.front() != r) continue;
 
-    double none = 1.0;
-    std::vector<double> rates(channels.size(), 0.0);
-    const bool certain = std::ranges::any_of(channels, [&](std::size_t q) { return probability[q] >= 1.0; });
-    for (std::size_t c = 0; c < channels.size(); ++c)
+    // what a group is drawn with for the channels 'open' to it: the probability that any of them fires, and their
+    // rates
+    struct Decay
     {
-      const double p = probability[channels[c]];
-      none *= std::max(0.0, 1.0 - p);
-      rates[c] = certain ? (p >= 1.0 ? 1.0 : 0.0) : -std::log1p(-p);
-    }
-    const double any = channels.size() == 1 ? probability[r] : 1.0 - none;
-    const double totalRate = std::accumulate(rates.begin(), rates.end(), 0.0);
+      double any{0.0};
+      std::vector<double> rates{};
+      double totalRate{0.0};
+    };
+    const auto decayOf = [&](std::span<const std::size_t> open)
+    {
+      Decay decay{};
+      double none = 1.0;
+      decay.rates.assign(open.size(), 0.0);
+      const bool certain = std::ranges::any_of(open, [&](std::size_t q) { return probability[q] >= 1.0; });
+      for (std::size_t c = 0; c < open.size(); ++c)
+      {
+        const double p = probability[open[c]];
+        none *= std::max(0.0, 1.0 - p);
+        decay.rates[c] = certain ? (p >= 1.0 ? 1.0 : 0.0) : -std::log1p(-p);
+      }
+      decay.any = open.size() == 1 ? probability[open.front()] : 1.0 - none;
+      decay.totalRate = std::accumulate(decay.rates.begin(), decay.rates.end(), 0.0);
+      return decay;
+    };
+    const Decay whole = decayOf(channels);
+    // A channel that breaks a bond is closed to a group whose bond is broken already: a rule that leaves the group
+    // in its reactant state, or a scheme that returns it there, finds the group in that state again after the bond
+    // is gone, and the reaction refuses to break a broken bond (PolymerLinkTable::apply throws), which ended the
+    // run. Such a group is drawn with the channels that are left to it, and not at all when there is none. (Where
+    // every channel is open, which is every group of a scheme that breaks no bonds, the draws are as they were.)
+    const bool breaking =
+        std::ranges::any_of(channels, [&](std::size_t q) { return !scheme.rules[q].breakAtoms.empty(); });
+    std::vector<std::size_t> open{};
 
     for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
     {
       if (table.typeOf(i) != rule.reactantType[0] || table.state(i) != rule.reactantState[0]) continue;
       if (reacted.contains(i)) continue;
-      if (any < 1.0 && md.random.uniform() >= any) continue;
-      std::size_t chosen = 0;
-      if (channels.size() > 1)
+      if (breaking)
       {
-        double remaining = md.random.uniform() * totalRate;
-        while (chosen + 1 < channels.size() && remaining >= rates[chosen])
+        open.clear();
+        for (std::size_t q : channels)
         {
-          remaining -= rates[chosen];
+          if (table.canBreakBonds(scheme.rules[q], std::span<const std::size_t>(&i, 1), components)) open.push_back(q);
+        }
+        if (open.empty()) continue;
+      }
+      const bool narrowed = breaking && open.size() < channels.size();
+      const Decay own = narrowed ? decayOf(open) : Decay{};
+      const Decay& decay = narrowed ? own : whole;
+      const std::vector<std::size_t>& offered = narrowed ? open : channels;
+      if (decay.any < 1.0 && md.random.uniform() >= decay.any) continue;
+      std::size_t chosen = 0;
+      if (offered.size() > 1)
+      {
+        double remaining = md.random.uniform() * decay.totalRate;
+        while (chosen + 1 < offered.size() && remaining >= decay.rates[chosen])
+        {
+          remaining -= decay.rates[chosen];
           ++chosen;
         }
       }
-      drawn.emplace_back(channels[chosen], i);
+      drawn.emplace_back(offered[chosen], i);
       reacted.insert(i);
     }
   }
@@ -1174,6 +1235,9 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   }
   for (const auto& [r, group] : drawn)
   {
+    // (two groups with the atoms of the bond in common, which a molecule file cannot have and a component made in a
+    // program can: the reaction of the first has broken it since the draw)
+    if (!table.canBreakBonds(scheme.rules[r], std::span<const std::size_t>(&group, 1), components)) continue;
     events.push_back(react(systemId, r, std::span<const std::size_t>(&group, 1), {}, {noAtom, noAtom}, 0.0, {}));
   }
   if (!events.empty() && settings.writeBondLog && systemId < bondLogs.size()) std::flush(bondLogs[systemId]);

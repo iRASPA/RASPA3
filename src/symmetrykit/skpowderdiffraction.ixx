@@ -103,6 +103,8 @@ export struct SKPowderDiffraction
     double dSpacing{0.0};                // Angstrom
     double twoTheta{0.0};                // degrees
     double wavelength{0.0};              // Angstrom, the line this peak is of
+    // Relative within one pattern: the X-ray form is four times the Lorentz and polarization factors together, the
+    // neutron form the Lorentz factor alone, and the table and the pattern are each scaled to 100 afterwards.
     double lorentzPolarization{0.0};
     double structureFactorSquared{0.0};  // |F|^2, the mean over the reflections of the peak
     double intensity{0.0};               // the strongest peak of the range is 100

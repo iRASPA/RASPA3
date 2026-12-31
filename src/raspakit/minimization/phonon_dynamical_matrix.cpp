@@ -1073,18 +1073,33 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   // Without a broadening the width is that of a bin, which follows from the padded range itself:
   // bins * width = span + 6 width. (Padded by nothing then, half of the Gaussian of the lowest and of the highest
   // mode fell outside the range, and the density integrated to less than its 3 N modes.)
+  // With six bins or fewer that equation has no width: the padding of three widths on either side is the whole
+  // range and more. The width is then that of a bin of the range of the frequencies themselves, span / bins, and
+  // the padding three of those, so that a bin is wider than the Gaussian (which each bin integrates between its
+  // edges, below). The width was taken as that of a bin of the padded range all the same, against a padding of
+  // 3 span / bins: 1.5 widths for six bins and 3/7 of a width for one, and the lowest and the highest mode lost
+  // 7 to 62 percent of their weight beyond the range.
   double padding = 3.0 * std::max(broadening, 0.0);
+  double widthForFewBins = 0.0;
   if (!(broadening > 0.0))
   {
     const double span = maximumFrequency - minimumFrequency;
-    padding = 3.0 * (span > 0.0 ? span : 1.0) / static_cast<double>(bins > 6 ? bins - 6 : bins);
+    if (bins > 6)
+    {
+      padding = 3.0 * (span > 0.0 ? span : 1.0) / static_cast<double>(bins - 6);
+    }
+    else
+    {
+      widthForFewBins = (span > 0.0 ? span : 1.0) / static_cast<double>(bins);
+      padding = 3.0 * widthForFewBins;
+    }
   }
   minimumFrequency -= padding;
   maximumFrequency += padding;
   if (!(maximumFrequency > minimumFrequency)) maximumFrequency = minimumFrequency + 1.0;
 
   const double binWidth = (maximumFrequency - minimumFrequency) / static_cast<double>(bins);
-  const double sigma = broadening > 0.0 ? broadening : binWidth;
+  const double sigma = broadening > 0.0 ? broadening : (widthForFewBins > 0.0 ? widthForFewBins : binWidth);
   const double rootTwoSigma = sigma * std::numbers::sqrt2;
   const double inverseNumberOfQPoints = 1.0 / static_cast<double>(result.numberOfQPoints);
   const double tailCutoff = 5.0 * sigma;

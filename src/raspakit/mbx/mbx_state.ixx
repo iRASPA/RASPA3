@@ -415,6 +415,10 @@ export struct MBXState
   std::string settings{};
   mutable double frameworkPermanentEnergy{};  // kcal/mol
   mutable bool frameworkPermanentEnergyValid{false};
+  // The number above is not the energy of the bare host but a zero in its place: the joint HMC of a UFF host has put
+  // the evaluation off while the host is taken from its field, which needs none. Set and cleared within one call of
+  // System::sampleUFFHost; like the flag above it is not in a restart file.
+  mutable bool frameworkPermanentEnergyDeferred{false};
   mutable std::array<double, 9> frameworkEnergyHostCell{};
   mutable std::vector<double> frameworkEnergyHostXYZ{};
   std::string settingsFilePath{};

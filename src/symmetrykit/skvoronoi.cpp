@@ -340,6 +340,14 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
     {
       throw std::runtime_error("SKVoronoi: a radius is not finite");
     }
+    // A sphere has no negative radius. Only the square is used here, so -r was taken for a sphere of radius r
+    // without a word, where the caller that hands one on (a radius less something larger, say) means no sphere of
+    // that size; and SKApolloniusDiagram, which seeds its search with this diagram, reads a radius signed. (No
+    // caller passes one: the radii are those of atoms, with the radius of a probe added.)
+    if (radius < 0.0)
+    {
+      throw std::runtime_error("SKVoronoi: a radius is negative");
+    }
   }
 
   // Squared radii; the unweighted diagram is the special case of all radii zero.
@@ -429,6 +437,13 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
 
 SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
 {
+  // (the index was not looked at: one past the sites read beyond the positions and the radii)
+  if (siteIndex >= _positions.size())
+  {
+    throw std::runtime_error(
+        std::format("SKVoronoi: the cell of site {} was asked of {} sites", siteIndex, _positions.size()));
+  }
+
   const double3 site = _positions[siteIndex];
   const double3 siteCartesian = _cartesianPositions[siteIndex];
 

@@ -3,6 +3,7 @@ module;
 module skcell;
 
 import std;
+import finite_value;
 
 import int3;
 import bool3;
@@ -554,9 +555,22 @@ int3 SKCell::numberOfReplicas(double cutoff)
 
   // (as SimulationBox::smallestNumberOfUnitCellsForMinimumImagesConvention: a width added to in the denominator gave
   // one replica too few to a cell just narrower than a multiple of twice the cut-off)
-  int3 replicas = int3(int(std::ceil(2.0 * cutoff / perpendicularWith.x)),
-                       int(std::ceil(2.0 * cutoff / perpendicularWith.y)),
-                       int(std::ceil(2.0 * cutoff / perpendicularWith.z)));
+  //
+  // At least the cell itself along every axis, as UnitCell::smallestNumberOfUnitCellsForMinimumImagesConvention has
+  // it: a cut-off of nought came out as no replica, and one below nought as a negative number of them. The number
+  // is held to what an int counts before it is converted. Where it is no number at all (a cell without a width
+  // along the axis, 0 / 0 for a cut-off of nought and an infinity for any other, or a cut-off that is not finite)
+  // the conversion is anything at all: no number of replicas does for such a cell, and it is left at the cell
+  // itself, as an axis without replicas is elsewhere in this class. (It is read off its bits: a comparison with a
+  // NaN is whatever the optimiser makes of it under -ffast-math.)
+  const auto replicasAlong = [cutoff](double width)
+  {
+    const double count = std::ceil(2.0 * cutoff / width);
+    if (!isFiniteValue(count)) return 1;
+    return static_cast<int>(std::clamp(count, 1.0, static_cast<double>(std::numeric_limits<int>::max())));
+  };
+  int3 replicas =
+      int3(replicasAlong(perpendicularWith.x), replicasAlong(perpendicularWith.y), replicasAlong(perpendicularWith.z));
 
   return replicas;
 }

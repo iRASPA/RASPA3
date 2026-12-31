@@ -100,7 +100,9 @@ import mdspan;
 void CommandLine::run(int argc, char *argv[])
 {
   // variables modified by command-line switches
-  unsigned long num_threads = 1;
+  // (the thread count in the type the option is parsed to and the thread pool takes: an 'unsigned long' is 32 bits
+  // wide on 64-bit Windows, where a count of 2^32 was stored as zero threads)
+  std::size_t num_threads = 1;
   bool use_gridbased_methods{false};
   bool use_geometric_methods{false};
   bool use_monte_carlo_methods{false};
@@ -324,9 +326,10 @@ void CommandLine::run(int argc, char *argv[])
            "part of it",
            [&brute_force_skip_excluded](std::string const &) { brute_force_skip_excluded = true; })
       .reg({"--temperature"}, argparser::required_argument,
-           "Set the temperature the energy properties are reported against [K], default 298 (77.355, the "
-           "nitrogen experiment's, when --surface-area, --well-surface or --bet is "
-           "asked for and this flag is omitted)",
+           "Set the temperature the energy properties are reported against [K]; given, it holds for every "
+           "analysis of the run. Omitted, the energy route of --surface-area, --well-surface and --bet take "
+           "77.355, the nitrogen experiment's, and every other energy analysis takes 298, also when it is asked "
+           "for in the same run as one of those three",
            [&](std::string const &arg)
            {
              temperature = positiveNumber(arg, "--temperature");
@@ -559,7 +562,8 @@ void CommandLine::run(int argc, char *argv[])
            "Directory for the files written by --from-lammps or --from-prmtop (default 'raspa-from-lammps' / "
            "'raspa-from-prmtop')",
            [&conversion_output](std::string const &arg) { conversion_output = arg; })
-      .reg({"--cpu"}, argparser::no_argument, "Compute on the gpu", [&use_cpu](std::string const &) { use_cpu = true; })
+      .reg({"--cpu"}, argparser::no_argument, "Compute on the cpu (the default, unless --gpu is given)",
+           [&use_cpu](std::string const &) { use_cpu = true; })
       .reg({"--gpu"}, argparser::no_argument, "Compute on the gpu", [&use_gpu](std::string const &) { use_gpu = true; })
       // register positional arguments
       .pos("INPUT_CIF_FILE",        // will be used in help to illustrate the argument
@@ -666,9 +670,13 @@ void CommandLine::run(int argc, char *argv[])
   // boiling point rather than to room temperature. It matters: at 298 K the orientational free energy pays
   // an entropy toll in the tight channels that the 77 K measurement never pays, and the sheet reads a tenth
   // small for a reason that has nothing to do with the geometry.
-  const bool wants_surface_area = state.test(State::BET) || state.test(State::WellSurface) ||
-                                  state.test(State::SurfaceArea);
-  if (wants_surface_area && !temperature_set) temperature = nitrogenBETTemperature;
+  // That default is of the three routes that measure such a surface, the energy route of --surface-area,
+  // --well-surface and --bet, and it is handed to those alone. Written over the one temperature of the run, it
+  // was the temperature of every other energy analysis asked for beside a surface area as well, a geometric
+  // one included: the Boltzmann average and the Henry coefficient of the void fraction, the pore volume, the
+  // depth in kT at which a region is blocked and the barrier in kT were then those of 77 K, where on their own
+  // they are those of 298 K. A temperature that is given holds for every analysis.
+  const double surfaceTemperature = temperature_set ? temperature : nitrogenBETTemperature;
 
   if (!use_cpu && !use_gpu) use_cpu = true;
 
@@ -1113,10 +1121,21 @@ void CommandLine::run(int argc, char *argv[])
 
     analysis_blocking.clear();
     forgetMolecularField();
-    const bool wants_energy_blocking =
-        // (the percolation barrier is an energy route as well: without it here its blocking was never computed)
-        apply_blocking && (use_energy_methods || state.test(State::WellSurface) || state.test(State::BET) ||
-                           state.test(State::PercolationBarrier));
+    // Whether an energy route of this run reads the blocked pockets, which is every use below of 'energyBackend',
+    // of 'blockedPockets' and of the spheres themselves. --energy alone does not say so: the energy route to the
+    // blocking spheres reads the field without them ('unblockedEnergyBackend'), the energy pore-size
+    // distribution skips --psd-peaks, and the Ban-Vlugt distribution, the brute-force check and the grids of -e
+    // have no energy route. For --energy with only those the spheres were computed all the same and announced
+    // as applied to a landscape that nothing read.
+    const bool energyRouteReadsBlocking =
+        (use_energy_methods &&
+         (state.test(State::TessellationComputation) || state.test(State::SurfaceArea) ||
+          state.test(State::VoidFraction) || (state.test(State::PSD) && !state.test(State::PSDPeaks)) ||
+          state.test(State::PoreAnalysis))) ||
+        // (these are energy routes without --energy; the percolation barrier is one as well: without it here its
+        // blocking was never computed)
+        state.test(State::WellSurface) || state.test(State::BET) || state.test(State::PercolationBarrier);
+    const bool wants_energy_blocking = apply_blocking && energyRouteReadsBlocking;
     if (wants_energy_blocking)
     {
       // helium, as the surface-area route labels with it: a cage a hard sphere the size of the adsorbate cannot
@@ -1130,8 +1149,14 @@ void CommandLine::run(int argc, char *argv[])
       blocking_ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
       if (!analysis_blocking.empty())
       {
+        // (said of the routes that read them: the energy route to the blocking spheres, when it is asked for
+        // beside one, is not among them)
         std::cout << analysis_blocking.size() << " blocking spheres from the exact surface-area route, applied to "
-                  << "the energy landscape" << std::endl;
+                  << "the energy landscape"
+                  << (state.test(State::BlockingSpheres) && use_energy_methods
+                          ? " (not to the one --blocking-spheres --energy reads)"
+                          : "")
+                  << std::endl;
       }
     }
 
@@ -1373,9 +1398,11 @@ void CommandLine::run(int argc, char *argv[])
 
         if (molecule.has_value())
         {
+          // (The orientations of the molecule in hand. A pseudo-atom named with --molecule is one site: it was
+          // evaluated in every orientation asked for, each the same as the first.)
           MolecularSurfaceArea sa;
           sa.run(energyBackend(true), interactions, crystal, molecule.value(), iso_value, gridSize,
-                 number_of_orientations, temperature);
+                 energyOrientations(molecule.value()), surfaceTemperature);
           std::cout << "free-energy surface: " << sa.gravimetricArea << " m^2/g, minimum-energy surface: "
                     << sa.minimumEnergyGravimetricArea << " m^2/g (orientational excess "
                     << sa.orientationalExcess() << ")" << std::endl;
@@ -1402,7 +1429,8 @@ void CommandLine::run(int argc, char *argv[])
           }
 
           MolecularSurfaceArea sa;
-          sa.run(energyBackend(true), interactions, crystal, single.value(), iso_value, gridSize, 1, temperature);
+          sa.run(energyBackend(true), interactions, crystal, single.value(), iso_value, gridSize, 1,
+                 surfaceTemperature);
           std::cout << "surface: " << sa.gravimetricArea << " m^2/g" << std::endl;
         }
       }
@@ -1415,7 +1443,7 @@ void CommandLine::run(int argc, char *argv[])
 
       MolecularWellSurface wells;
       wells.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(molecule),
-                temperature, analysis_blocking);
+                surfaceTemperature, analysis_blocking);
 
       std::cout << "well surface " << wells.surface.gravimetricArea << " m^2/g, mean well depth "
                 << wells.surface.meanDepth * Units::EnergyToKelvin << " K, Boltzmann-weighted area "
@@ -1430,12 +1458,12 @@ void CommandLine::run(int argc, char *argv[])
     if (state.test(CommandLine::State::BET))
     {
       LinearProbe molecule = energyMolecule("BET area", "probe-N2");
-      std::cout << "Compute the predicted BET surface area for " << molecule.name << " at " << temperature
+      std::cout << "Compute the predicted BET surface area for " << molecule.name << " at " << surfaceTemperature
                 << " K" << std::endl;
 
       BETSurfaceArea bet;
       bet.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(molecule),
-              temperature, analysis_blocking);
+              surfaceTemperature, analysis_blocking);
 
       std::cout << "BET " << bet.gravimetricArea << " m^2/g (C = " << bet.cConstant << ", n_m = "
                 << bet.monolayerCapacity << " / cell, window " << bet.windowLow << "--" << bet.windowHigh
@@ -1546,9 +1574,12 @@ void CommandLine::run(int argc, char *argv[])
 
         if (molecule.has_value())
         {
+          // (The orientations of the molecule in hand. A pseudo-atom named with --molecule is one site: it was
+          // evaluated in every orientation asked for, each the same as the first, and the pore volume below,
+          // which asks for the one, then built the landscape a second time.)
           MolecularVoidFraction vf;
-          vf.run(energyBackend(), interactions, crystal, molecule.value(), gridSize, number_of_orientations,
-                 temperature);
+          vf.run(energyBackend(), interactions, crystal, molecule.value(), gridSize,
+                 energyOrientations(molecule.value()), temperature);
           std::cout << "average of exp(-A/kT): " << vf.boltzmannAverage
                     << (vf.readsAsFraction ? " (reads as a void fraction)"
                                            : " (above one, so a Henry coefficient rather than a fraction)")
@@ -1697,6 +1728,8 @@ void CommandLine::run(int argc, char *argv[])
       {
         if (peaksOnly)
         {
+          // (an energy route to the peaks would read the blocked field: 'energyRouteReadsBlocking' leaves
+          // --psd-peaks out because there is none)
           std::cout << "Warning: --psd-peaks is not implemented for energy-based PSD; skipping" << std::endl;
         }
         else
@@ -1979,11 +2012,9 @@ void CommandLine::run(int argc, char *argv[])
       // A probe with a charge is carried through the same route, as a molecule of one site in its one
       // orientation: the direct route below reads a field of the van der Waals interaction alone, and gave the
       // barrier of an ion without its electrostatics.
-      std::size_t barrierOrientations = number_of_orientations;
       if (!molecule_name.has_value() && probeIsCharged(geometricProbe("probe-N2")))
       {
         molecule = LinearProbe::singleSite(interactions, geometricProbe("probe-N2"));
-        barrierOrientations = 1;
       }
 
       if (molecule_name.has_value() && !molecule.has_value())
@@ -2001,6 +2032,11 @@ void CommandLine::run(int argc, char *argv[])
 
       if (molecule.has_value())
       {
+        // The orientations of the molecule in hand, as on the other routes: the one of a single site, whether
+        // it is the charged probe above or a pseudo-atom named with --molecule. The latter was turned through
+        // every orientation asked for, each the same as the first.
+        const std::size_t barrierOrientations = energyOrientations(molecule.value());
+
         std::cout << "Compute the percolation barrier for " << molecule->name << " over " << barrierOrientations
                   << " orientation" << (barrierOrientations == 1 ? "" : "s") << std::endl;
 

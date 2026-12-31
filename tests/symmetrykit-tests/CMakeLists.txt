@@ -6,6 +6,7 @@ add_executable(unit_tests_symmetrykit
   generated_spacegroups.cpp
   space_group_database.cpp
   powder_diffraction.cpp
+  symmetry_cell_and_diagram_fixes.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_symmetrykit)

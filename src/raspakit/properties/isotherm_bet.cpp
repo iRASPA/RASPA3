@@ -1294,13 +1294,30 @@ LinearSipsFit fitLinearSips(std::span<const SimulatedIsothermPoint> probes, doub
   }
   const double n = static_cast<double>(x.size());
   const double det = n * sumXX - sumX * sumX;
+  // When all the points are at one pressure the determinant is nought, and what is computed is what the rounding
+  // of its two terms leaves, each of the size of n sum(x^2). The first carries n + 1 roundings of half an
+  // epsilon (the squares, their sum, the product with n) and the second 2 n - 1 (the sum, which enters twice, and
+  // the square; (sum |x|)^2 is at most n sum(x^2)): together 3 n / 2 epsilon of n sum(x^2). 2 n is taken, which
+  // covers the terms of second order. A determinant within that bound is nought as far as the arithmetic can
+  // tell. The fixed bound alone caught two probes at one pressure, whose two terms come out equal, and not
+  // three: those left a remainder of the order of 1e-13 at 1e5 Pa, and the slope was one such remainder over
+  // another, with an r^2 below nought.
+  // (The sum of the squares goes into the bound through a volatile copy. Used directly, its product with n is
+  // shared with the determinant, which changes the product that the compiler fuses into the difference there,
+  // and with it the last digits of every fit.)
+  volatile double sumOfSquares = sumXX;
+  const double detRounding = 2.0 * n * std::numeric_limits<double>::epsilon() * (n * sumOfSquares);
   if (forcedExponent > 0.0)
   {
     fit.exponent = forcedExponent;
     fit.intercept = (sumY - fit.exponent * sumX) / n;
   }
-  else if (std::abs(det) < 1.0e-18)
+  else if (std::abs(det) < 1.0e-18 || std::abs(det) <= detRounding)
   {
+    // No line through points at one pressure: not fitted, and said so as below. With the count of the points
+    // left in place the caller took the untouched result (m = 1, r^2 = 0) for a fit: the scan over n_sat kept
+    // it as its best, and the fit at the given n_sat, which is there for a scan without a fit, was not tried.
+    fit.numberOfPoints = 0;
     return fit;
   }
   else
@@ -1441,10 +1458,19 @@ void hillExponents(std::span<const SimulatedIsothermPoint> probes, double nSat, 
   }
   auto yOf = [&](const SimulatedIsothermPoint& point)
   { return std::log(point.moleculesPerCell / (nSat - point.moleculesPerCell)); };
-  const double m01 =
-      (yOf(valid[1]) - yOf(valid[0])) / (std::log(valid[1].pressure) - std::log(valid[0].pressure));
-  const double m12 =
-      (yOf(valid[2]) - yOf(valid[1])) / (std::log(valid[2].pressure) - std::log(valid[1].pressure));
+  // The plot compares two slopes, and two probes at one pressure have none between them: the three probes are
+  // then reported as fewer than three are, flat with slopes of one. The slope was taken all the same, a division
+  // by nought, and an infinity or no number went into the slopes and into the test for flatness, which
+  // -ffast-math does not define for them. (The test is on the divisor itself: the logarithms of two pressures
+  // that differ in their last digit can be equal.)
+  const double logStep01 = std::log(valid[1].pressure) - std::log(valid[0].pressure);
+  const double logStep12 = std::log(valid[2].pressure) - std::log(valid[1].pressure);
+  if (!(logStep01 > 0.0) || !(logStep12 > 0.0))
+  {
+    return;
+  }
+  const double m01 = (yOf(valid[1]) - yOf(valid[0])) / logStep01;
+  const double m12 = (yOf(valid[2]) - yOf(valid[1])) / logStep12;
   low = m01;
   high = m12;
   const double scale = std::max({std::abs(m01), std::abs(m12), 0.5});
@@ -1693,6 +1719,21 @@ std::vector<double> placePressuresByPreIsothermFisher(double lowestPressure, dou
   std::vector<double> placed;
   placed.reserve(numberOfRungs);
   placed.push_back(skeleton.front());
+  // Whether the extra rungs of an interval lie between its two ends in strictly increasing order.
+  auto strictlyOrdered = [](double lo, std::span<const double> extras, double hi)
+  {
+    double previous = lo;
+    for (const double pressure : extras)
+    {
+      if (!(pressure > previous))
+      {
+        return false;
+      }
+      previous = pressure;
+    }
+    return hi > previous;
+  };
+  std::vector<double> extras;
   for (std::size_t i = 0; i < nIntervals; ++i)
   {
     const double lo = skeleton[i];
@@ -1700,10 +1741,14 @@ std::vector<double> placePressuresByPreIsothermFisher(double lowestPressure, dou
     const std::size_t k = extra[i];
     const double fLo = fisherOfPressure(lo);
     const double fHi = fisherOfPressure(hi);
+    // Equal steps of the Fisher coordinate where it rises over the interval, of the logarithm of the pressure
+    // where it does not.
+    const bool rises = fHi > fLo + 1.0e-12;
+    extras.clear();
     for (std::size_t j = 1; j <= k; ++j)
     {
       double pressure = 0.0;
-      if (fHi > fLo + 1.0e-12)
+      if (rises)
       {
         const double target = fLo + static_cast<double>(j) / static_cast<double>(k + 1uz) * (fHi - fLo);
         pressure = invertFisher(target);
@@ -1713,17 +1758,37 @@ std::vector<double> placePressuresByPreIsothermFisher(double lowestPressure, dou
         const double t = static_cast<double>(j) / static_cast<double>(k + 1uz);
         pressure = std::exp(std::log(lo) + t * std::log(hi / lo));
       }
-      pressure = std::min(hi, std::max(lo, pressure));
-      if (!(pressure > placed.back()))
-      {
-        pressure = std::nextafter(placed.back(), hi);
-      }
-      if (pressure >= hi)
-      {
-        pressure = std::nextafter(hi, lo);
-      }
-      placed.push_back(pressure);
+      extras.push_back(pressure);
     }
+    // The inverse is kept where it gives rungs inside the interval in increasing order, as the exact inverse of
+    // a coordinate between those of the two ends does. It does not where the coordinate still rises and the
+    // coverage cannot be inverted: a coverage below 1e-15 (or within 1e-15 of one) is inverted as that bound, and
+    // an inverse beyond the range of a double as an end of the whole ladder. Such rungs came out past an end of
+    // the interval, or on one another, and each was moved to the double next to that end: a Sips isotherm with
+    // m = 3 and b = 1.15e-9 / Pa on 1e-4 to 1e5 Pa (a coverage of 1.5e-12 at the top) gave sixteen rungs of which
+    // two pairs were equal and three more pairs one double apart. An interval that the inverse does not divide
+    // is divided as one without a rise of the coordinate.
+    if (rises && !strictlyOrdered(lo, extras, hi))
+    {
+      for (std::size_t j = 1; j <= k; ++j)
+      {
+        const double t = static_cast<double>(j) / static_cast<double>(k + 1uz);
+        extras[j - 1uz] = std::exp(std::log(lo) + t * std::log(hi / lo));
+      }
+    }
+    // (an interval of a few doubles, in which the rounding of the logarithms puts the steps on one another or on
+    // an end: the doubles next above the lower end, which are in order as long as the interval holds as many as
+    // it has rungs to take)
+    if (!strictlyOrdered(lo, extras, hi))
+    {
+      double previous = lo;
+      for (double& pressure : extras)
+      {
+        pressure = std::nextafter(previous, hi);
+        previous = pressure;
+      }
+    }
+    placed.insert(placed.end(), extras.begin(), extras.end());
     placed.push_back(hi);
   }
   while (placed.size() < numberOfRungs)

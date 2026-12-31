@@ -199,6 +199,9 @@ export struct MBXEngine
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
     FieldSplit* fieldSplit{};  ///< Caller-owned output for this scalar evaluation only.
+    /// The caller has not evaluated the energy of the bare host and passes a zero for it: an evaluation that takes
+    /// the host as explicit charges, and so would subtract that energy, is refused with an exception.
+    bool bareHostEnergyDeferred{false};
     using LocalEnergyModes = std::array<bool, 77>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {

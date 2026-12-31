@@ -123,6 +123,10 @@ export struct VDWParameters
    *
    * \param epsilon The strength parameter of the potential in units of Kelvin.
    * \param sigma The size parameter of the potential in units of Angstrom.
+   *
+   * The two values are not checked here: they are the numbers typed into the code of a built-in force field. What
+   * a force-field file gives goes through the constructor from a list of values, which checks them, and what the
+   * Python interface is given is checked there.
    */
   VDWParameters(double epsilon, double sigma)
       : parameters(double4(epsilon * Units::KelvinToEnergy, sigma, 0.0, 0.0)),

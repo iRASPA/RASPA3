@@ -11,6 +11,7 @@ import atom_dynamics;
 import molecule;
 import simulationbox;
 import forcefield;
+import finite_value;
 export import property_block_average;
 
 // Force-based (Borgis) radial distribution function from known site gradients.
@@ -34,8 +35,8 @@ export struct PropertyRadialDistributionFunction
         pairCount(numberOfPseudoAtoms * numberOfPseudoAtoms),
         pairCountPerBlock(numberOfBlocks, std::vector<double>(numberOfPseudoAtoms * numberOfPseudoAtoms))
   {
-    // (no bins or no range: as PropertyConventionalRadialDistributionFunction)
-    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+    // (no bins or no range: as PropertyConventionalRadialDistributionFunction, finiteness read off the bits)
+    if (numberOfBins == 0uz || !isFiniteValue(range) || !(range > 0.0))
       throw std::runtime_error("PropertyRadialDistributionFunction: the number of bins and the range must be positive "
                                "(and the range finite)\n");
     // an interval of zero is a division by zero at the first sample

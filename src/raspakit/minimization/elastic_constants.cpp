@@ -349,11 +349,41 @@ double3x3 computeMolecularKineticVirial(const System& system, BarostatCoupling c
         if (system.framework->isFlexibleAtom(i))
           add(system.forceField.pseudoAtoms[atoms[i].type].mass, dynamics[i].velocity);
       }
+      // A rigid group is one coupled point, its centre of mass, with the velocity of its state where the system
+      // keeps the states of the groups ('System::initializeFrameworkGroupData'). A system that was built and not
+      // prepared for dynamics keeps none: the velocity of the centre of mass is then the mass-weighted mean of the
+      // velocities of the atoms of the group, as 'moleculeCenterOfMass' takes that of a semi-flexible molecule
+      // without group data. The state was read whether it was there or not, beyond the end of an empty list. States
+      // for another number of groups than the framework has are those of another framework.
+      const std::size_t numberOfRigidGroups = static_cast<std::size_t>(std::ranges::count_if(
+          system.framework->groups, [](const FrameworkGroup& group) { return group.isRigidBody(); }));
+      if (!frameworkGroups.empty() && frameworkGroups.size() != numberOfRigidGroups)
+      {
+        throw std::invalid_argument(
+            std::format("computeMolecularKineticVirial: {} rigid-group states for the {} rigid groups of the framework",
+                        frameworkGroups.size(), numberOfRigidGroups));
+      }
       std::size_t rigidRank{};
       for (const FrameworkGroup& group : system.framework->groups)
       {
         if (!group.isRigidBody()) continue;
-        add(group.mass, frameworkGroups[rigidRank].velocity);
+        if (!frameworkGroups.empty())
+        {
+          add(group.mass, frameworkGroups[rigidRank].velocity);
+        }
+        else
+        {
+          double mass{};
+          double3 momentum{};
+          for (const std::size_t atom : group.atoms)
+          {
+            const double atomMass = system.forceField.pseudoAtoms[atoms[atom].type].mass;
+            mass += atomMass;
+            momentum += atomMass * dynamics[atom].velocity;
+          }
+          // (a group of massless sites has no momentum)
+          if (mass > 0.0) add(mass, momentum / mass);
+        }
         ++rigidRank;
       }
     }
