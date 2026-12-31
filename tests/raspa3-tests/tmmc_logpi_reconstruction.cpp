@@ -236,6 +236,39 @@ TEST(TMMC_CEILING, a_declining_tail_tells_how_many_loadings_to_add)
   EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, slopes, slopes)->proposal, 15uz);
 }
 
+// An extension that may be longer than four loadings adds what the tail needs, and no more. For a Gaussian with a mean
+// of 170 and a variance of 30, a range up to 187 molecules misses less than 1e-4 of the loading.
+TEST(TMMC_CEILING, a_long_extension_ends_where_a_gaussian_tail_does)
+{
+  auto gaussian = [](std::size_t upper)
+  {
+    std::vector<double> slopes;
+    for (std::size_t n = 140; n < upper; ++n) slopes.push_back((169.5 - static_cast<double>(n)) / 30.0);
+    return slopes;
+  };
+  auto proposal = [&](std::size_t upper, std::size_t longest)
+  {
+    const auto slopes = gaussian(upper);
+    return tmmcEstimateCeiling(140, 140, 300, slopes, slopes, 1.e-4, longest)->proposal;
+  };
+  // (below the mean nothing tells where the tail ends)
+  EXPECT_EQ(proposal(162, 4), 166uz);
+  EXPECT_EQ(proposal(162, 16), 178uz);
+  EXPECT_EQ(proposal(178, 4), 182uz);
+  // Just past the mean the extension goes too far rather than not far enough: the mean of the measured part lies below
+  // that of the whole distribution, and its tail seems to steepen more slowly.
+  for (const auto& [upper, highest] : {std::pair{174uz, 197uz}, std::pair{178uz, 192uz}, std::pair{182uz, 192uz}})
+    for (const auto longest : {32uz, 64uz})
+    {
+      EXPECT_GE(proposal(upper, longest), 186uz) << upper;
+      EXPECT_LE(proposal(upper, longest), highest) << upper;
+    }
+  // The tail of a full pore needs one loading, however long the extension may be.
+  std::vector<double> full(12, 1.0);
+  full[10] = full[11] = -std::log(10.0);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 100, full, full, 1.e-4, 64)->proposal, 13uz);
+}
+
 // In optimized builds an infinity used as the initial running maximum
 // could suppress every contraction on a steep but well-supported tail.
 TEST(TMMC_CEILING, steep_nonuniform_tail_reaches_the_scout_floor)

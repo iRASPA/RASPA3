@@ -1082,8 +1082,15 @@ Both pools must support the same direction of change at two successive
 checks. If each misses more of the loading than the limit above,
 the window grows within the Gurvich cap. The measured tail tells by how
 many molecules: with the flatter of its last two steps, as few as leave
-less than the limit to a further extension, and at most four. A tail that
-does not decline adds four. In a full pore each further molecule can be ten
+less than the limit to a further extension, and at most four at first. A tail
+that does not decline adds the most allowed. After an extension that proved
+too short, the next one may be twice as long as that one. A range that starts
+far too low then takes a few extensions, each of which waits for a stable
+bias at the new wall. Beyond four molecules the tail is taken to steepen as
+it did from the mean loading to the wall, which is exact for a Gaussian. For
+CFCMC of argon in MWF at 87 K the scout ended at 598 atoms, while WHAM has up
+to 616 at saturation. In steps of at most four the range had reached 628 atoms
+after 695,000 cycles. In a full pore each further molecule can be ten
 times less probable than the one before, and its insertions are accepted a
 few times in a million attempts. A molecule that is added without need
 lengthens equilibration there, and removing it again restarts the tests of
@@ -1240,8 +1247,9 @@ The first counts of a new wall can put the dense states many orders of
 magnitude too low. With HybridTM they do not overrule earlier checks with
 a stable, well-supported wall until the bias at the present wall is
 stable too: a maximum to which such a check gave a probability above
-\f$10^{-5}\f$ is kept, and one that exceeded the edge limit is not
-returned to.
+\f$10^{-5}\f$ is kept, and one that missed too much of the loading is not
+returned to. If the counts reach up to the new wall, the range also keeps
+the whole extension that such a check asked for.
 For a reversible HybridTM extension the current edge must be below
 \f$10^{-6}\f$, and both the retained edge and extrapolated omitted mass
 must be at most \f$10^{-5}\f$. The previous wall remains the lower limit.

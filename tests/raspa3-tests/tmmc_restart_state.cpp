@@ -1034,6 +1034,88 @@ TEST(TMMC_SHARED_BIAS, first_counts_never_overrule_a_settled_ceiling)
   }
 }
 
+// The check that extended a range tells how far it has to go. The first counts at the new top, before its bias is
+// stable, may not take the extension back but for one loading: for CFCMC of argon in MWF a range went from 623 to 627
+// atoms and back to 624 within 10,000 cycles, and had to grow to 628 when its bias was stable, 45,000 cycles later.
+TEST(TMMC_SHARED_BIAS, first_counts_do_not_take_an_extension_back)
+{
+  for (const bool stable : {false, true})
+  {
+    SCOPED_TRACE(stable);
+    ParallelTMMCParameters p;
+    p.automaticWindows = p.automaticEquilibration = true;
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = 1000000;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+    driver.ceilingFloor = 18;
+    driver.ceilingLimit = 28;
+    auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 5.0;
+    scout.saturationPressure = driver.referencePressure;
+    driver.windowTravelTests.resize(1);
+    driver.walkerJsons.resize(1);
+    driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"].push_back(
+        {{"cycle", 5000}, {"maximum", 20}, {"pooledEdge", 0.0141}, {"missingLoading", 9.7e-4}, {"tailSupport", 1000.0},
+         {"tailProposal", 24}, {"wallReady", true}, {"wallStable", true}});
+    driver.resizeCeiling(24, 5000);
+    driver.windowTravelTests.front().refining = true;
+    driver.windowTravelTests.front().stableIntervals = stable;
+    for (auto cycle : {10000uz, 15000uz})
+    {
+      std::ranges::fill(driver.systems.front().tmmc.cmatrix,
+                        double3(1000, 1000, 10) * static_cast<double>(cycle / 5000uz));
+      driver.refineCeiling(cycle);
+    }
+    // (a stable bias may shorten the range again)
+    EXPECT_EQ(driver.maxMacrostate, stable ? 20uz : 24uz);
+  }
+}
+
+// A range that starts far too low used to grow by at most four loadings at a time, and each extension has to wait for a
+// stable bias. After one that proved too short the next can be twice as long. A range that was shortened, or never
+// extended, starts with four.
+TEST(TMMC_SHARED_BIAS, an_extension_that_was_too_short_is_followed_by_a_longer_one)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+  driver.ceilingFloor = 20;
+  driver.ceilingLimit = 100;
+  auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+  scout.meanOccupancy = 5.0;
+  scout.saturationPressure = driver.referencePressure;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  std::size_t cycle = 0;
+  auto grow = [&]
+  {
+    const auto before = driver.maxMacrostate;
+    for (std::size_t check = 1; check <= 3 && driver.maxMacrostate == before; ++check)
+    {
+      driver.windowTravelTests.front().refining = true;
+      driver.windowTravelTests.front().stableIntervals = 1;
+      // Every loading is more probable than the one before.
+      std::ranges::fill(driver.systems.front().tmmc.cmatrix, double3(100, 700, 200) * static_cast<double>(check));
+      driver.refineCeiling(cycle += 5000);
+    }
+    return driver.maxMacrostate;
+  };
+  ASSERT_EQ(driver.maxMacrostate, 20uz);
+  EXPECT_EQ(grow(), 24uz);
+  EXPECT_EQ(grow(), 32uz);
+  EXPECT_EQ(grow(), 48uz);
+  driver.ceilingFloor = 40;
+  driver.resizeCeiling(44, cycle);
+  ASSERT_EQ(driver.maxMacrostate, 44uz);
+  EXPECT_EQ(grow(), 48uz);
+}
+
 // Late growth resets windows that may not qualify again in time. Once all of them have passed, though, an excess at the
 // edge is all that holds back production. The driver used to wait for the end of the equilibration, and then stopped.
 TEST(TMMC_SHARED_BIAS, a_late_excess_extends_the_range_once_every_window_has_passed)

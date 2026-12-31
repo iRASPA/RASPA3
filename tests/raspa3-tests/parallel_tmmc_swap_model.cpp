@@ -8,6 +8,7 @@ import atom;
 import component;
 import double3;
 import forcefield;
+import isotherm_bet;
 import json;
 import mc_moves_move_types;
 import mc_moves_probabilities;
@@ -336,4 +337,56 @@ TEST(TMMC_SWAP_MODEL, a_large_range_is_divided_over_all_windows)
   }
   // An even division gives about 33 increments to each window.
   EXPECT_LE(widest, 3uz * (maximum / windows)) << bounds;
+}
+
+// The scout from the empty pores can end far below the loading at saturation: for argon in MWF at 598 atoms, where WHAM
+// has up to 616. The range has to reach the end of the isotherm in a few extensions, because each of them waits for a
+// stable bias. With seeds 1 to 12 this took 191,000 to 272,000 cycles. With extensions of four loadings at most, eleven
+// of these twelve runs had not finished after 400,000.
+TEST(TMMC_SWAP_MODEL, a_range_that_starts_far_too_low_reaches_its_end_in_a_few_extensions)
+{
+  ScopedDirectory scratch("tmmc_swap_model_top");
+  // ln Pi is a parabola at the reference fugacity, with a mean of 80 molecules and a variance of 20.
+  const std::size_t start = 62, limit = 140;
+  SwapModel model;
+  for (std::size_t N = 0; N < limit; ++N)
+  {
+    const double loading = static_cast<double>(N) + 0.5;
+    model.increment.push_back((80.0 - loading) / 20.0);
+    model.accessible.push_back(0.4 * std::exp(-4.0 * std::min(1.0, loading / 80.0)));
+    model.width.push_back(3.0 + 2.0 * std::min(1.0, loading / 80.0));
+  }
+  ParallelTMMC driver(makeSystem(start), {87.302}, makeParameters(5));
+  driver.swapModel = model;
+  driver.setup();
+  // What the scouts of a BET run leave behind.
+  driver.nitrogenBETFillingCeiling =
+      NitrogenBETFillingCeiling{.maxMacrostate = start, .meanOccupancy = 54.0, .standardDeviation = 1.5,
+                                .peakOccupancy = 58, .cycles = 5000, .converged = true, .gurvichCap = limit,
+                                .saturationPressure = 101325.0};
+  driver.nitrogenBETPressurePlan = NitrogenBETPressurePlan{
+      .lowestPressure = 1e-3, .highestPressure = 101325.0, .samplingPressures = {1.0, 100.0, 101325.0}};
+  driver.adaptiveCeiling = driver.denseScoutDone = true;
+  driver.ceilingFloor = 61;
+  driver.ceilingLimit = limit;
+  driver.runStage(ParallelTMMC::SimulationStage::PreInitialization, 0);
+  driver.runStage(ParallelTMMC::SimulationStage::Initialization, driver.numberOfInitializationCycles);
+  driver.runStage(ParallelTMMC::SimulationStage::Equilibration, driver.numberOfEquilibrationCycles);
+  for (const auto& test : driver.windowTravelTests) EXPECT_TRUE(test.passed);
+  // The loading at saturation that the range gives, and the exact one.
+  auto mean = [&](std::size_t top)
+  {
+    double logPi = 0.0, sum = 1.0, moment = 0.0;
+    for (std::size_t N = 0; N < top; ++N)
+    {
+      logPi += model.increment[N];
+      sum += std::exp(logPi - 160.0);
+      moment += static_cast<double>(N + 1) * std::exp(logPi - 160.0);
+    }
+    return moment / sum;
+  };
+  EXPECT_NEAR(mean(driver.maxMacrostate), mean(limit), 5e-4 * mean(limit)) << driver.maxMacrostate;
+  EXPECT_LE(driver.maxMacrostate, 110uz);
+  const auto& updates = driver.outputJson["output"]["tmmc"]["ceilingUpdates"];
+  EXPECT_LE(updates.size(), 6uz) << updates.dump();
 }
