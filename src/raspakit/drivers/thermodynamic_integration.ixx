@@ -93,6 +93,8 @@ export struct ThermodynamicIntegration
    * \brief Performs a single Monte Carlo cycle (no lambda-changing moves, no Wang-Landau).
    */
   void performCycle();
+  /// Samples and writes the evolution of the number of molecules and of the volume at a cycle counted over all stages.
+  void sampleEvolution(std::size_t absoluteCycle);
 
   void initialize();
   void equilibrate();

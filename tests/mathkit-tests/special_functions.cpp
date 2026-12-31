@@ -351,3 +351,85 @@ TEST(special_functions, hypergeometric_at_nought_is_one)
     }
   }
 }
+
+// A term that is small because a parameter is grows by the ratios of the other one. The terms were taken to fall from
+// there on wherever c + n is positive, and the series ended at one (references: the whole series in 170 digits).
+TEST(special_functions, hypergeometric2F1_of_a_small_parameter_beside_a_large_one)
+{
+  expectRelative(1.0e-280, 1000.0, 1.0, 0.5, 1.07365808147340252e18, 1.0e-12);
+  expectRelative(1.0e-275, 1500.0, 1.0, 0.5, 2.34143480868417711e173, 1.0e-12);
+  expectRelative(1.0e-280, -2000.5, 1.0, -0.5, 2.79886207280692229e69, 1.0e-12);
+  // and it is one where nothing grows, also where the terms are below the range of a double altogether
+  EXPECT_EQ(hypergeometric2F1(1.0e-200, 1.0e-200, 1.0, 0.5), 1.0);
+  EXPECT_EQ(hypergeometric2F1(1.0e-200, 1.0e-150, 1.0, 0.5), 1.0);
+  EXPECT_NEAR(hypergeometric2F1(1.0e-280, 1000.0, 1.0, -0.5), 1.0, 1.0e-13);
+  // some 1e606 and 1e888
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(1.0e-290, 900.0, 1.0, 0.9)));
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(1.0e-300, 3000.0, 1.5, 0.6)));
+}
+
+// What comes back after the pole of c is far larger for a c just above a negative integer than for one just below, and
+// was not looked at for that: 0.986 came out for the first two. (References as above.)
+TEST(special_functions, hypergeometric2F1_with_c_just_above_a_large_negative_integer)
+{
+  expectRelative(5.5, 5.5, std::nextafter(-1000.0, 0.0), 0.4758, 2.6308181823455676, 1.0e-12);
+  expectRelative(5.5, 5.5, -1000.0 + 1.0e-12, 0.4758, 1.1685358681523437, 1.0e-12);
+  expectRelative(0.3, 0.4, -1200.75, 0.3, 0.99997002555730763, 1.0e-13);
+  // a polynomial that ends before the pole of c, whose last terms are not its smallest
+  expectRelative(-990.0, 3.5, -1000.5, 0.3, 3.4302754173478792, 1.0e-12);
+  expectRelative(-990.0, 0.5, -1000.5, 0.02, 1.0100443837460510, 1.0e-13);
+}
+
+// The terms next to a large positive c fall by a thousand and more each, and are nought long before the factors of a
+// and b themselves have stopped growing: what is left of the series is nought there.
+TEST(special_functions, hypergeometric_with_a_large_positive_c_ends_where_its_terms_are_nought)
+{
+  EXPECT_NEAR(hypergeometric(313.33392963468134, -1620.0, 193827581226797.47, 0.9999790303150681), 0.9999999973812276,
+              1.0e-14);
+  EXPECT_NEAR(hypergeometric(1739.1418359916386, -10226.330684045219, 8319475.8959137015, 0.8706672129554438),
+              0.15560239711869966, 1.0e-13);
+  EXPECT_NEAR(hypergeometric2F1(1409882.1089515127, -269.0, 1774274564524529.2, -0.2901933296610583),
+              1.0000000620299874, 1.0e-13);
+}
+
+// With c next to -1e305 the terms where the series would come back have logarithms beyond the range of a double. They
+// were left out of the bound on what is left of the series, and forms of the function that are not known were put
+// together from such sums: 1.0000226 and 0.9999977 came out, where the first terms of the series add up to one.
+TEST(special_functions, hypergeometric2F1_is_not_given_where_the_rest_of_its_series_is_not_known)
+{
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(1.1665776926995493e+145, 7.797713762508916e+207,
+                                               -7.410786444677349e+305, -1.9389389018001166e-150)));
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(1.1274240265399363e+288, 9.841754927798521e+260,
+                                               -2.9697994852140364e+305, 2.3071495269918646e-267)));
+}
+
+// Where every form of the function loses all its digits the best of them was returned like any other value: 2.8e68 for
+// the first of these, which is 1.79e-7, and -22621 for the second, which is -3067. The third is a polynomial.
+TEST(special_functions, hypergeometric2F1_is_not_given_where_no_form_of_it_has_a_digit)
+{
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(-173.9442900852407, 172.16287110389754, 3.3949603783475357,
+                                               0.5619864647614781)));
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(-58.580071907907104, -25.91027737669745, 26.83233292878903,
+                                               -2.022133361704161)));
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(-43.0, -76.75, -1.0982704889611947, -0.41604420205805925)));
+
+  // The error of a value next to a zero of the function is as large as the value too, and small beside the terms: the
+  // zero is given. (The second is the Legendre polynomial of degree five at one of its zeros.)
+  EXPECT_NEAR(hypergeometric2F1(-1.0, 2.0, 1.0, 0.5), 0.0, 1.0e-15);
+  EXPECT_NEAR(hypergeometric2F1(-5.0, 6.0, 1.0, 0.5 * (1.0 - 0.53846931010568309)), 0.0, 1.0e-14);
+}
+
+// The series of the connection formula is a polynomial here that ends at an integer which is no double, next to 3e18:
+// the term at the double after its end is nought and has no logarithm, which is not a term that is not known. For b and
+// c this large the function is (1 - z b / c)^-a.
+TEST(special_functions, hypergeometric2F1_with_a_polynomial_that_ends_between_two_doubles)
+{
+  for (const auto& [a, b, c, z] :
+       {std::array{0.041278970412977116, 3.029257439683094e+18, 1.6473730277872554e+17, -52709.54595635765},
+        std::array{-0.7531489866041611, 2.283835161492806e+19, 1.959858396089147e+17, -4032.9815220367564},
+        std::array{16.917329586515834, 4.585398274264597e+16, 3518694157876363.0, -4.696392887232001}})
+  {
+    const double expected = std::pow(1.0 - z * (b / c), -a);
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / expected, 1.0, 1.0e-11) << a;
+  }
+}

@@ -8321,6 +8321,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // (the drivers check it as well, for systems that are built in code)
+  if (simulationType == SimulationType::ThermodynamicIntegration ||
+      simulationType == SimulationType::ParallelThermodynamicIntegration)
+  {
+    System::requireWithoutLambdaMoves(systems, "Input reader");
+  }
+
   // dcTST: a single declared system (replicated into independent replicas by the driver), a rigid
   // framework (the trajectories propagate the molecules only), a tagged component with molecules, and a
   // rigid or fully flexible tagged molecule (the reaction-bead velocity of a semi-flexible molecule is not

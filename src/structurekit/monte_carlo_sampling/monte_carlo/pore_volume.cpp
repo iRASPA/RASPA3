@@ -50,8 +50,9 @@ void MC_PoreVolume::run(const SampledStructure &structure, const SampledRoadmap 
   double perNode = volumeNodes > 0 ? this->voidFraction / static_cast<double>(volumeNodes) : 0.0;
   this->accessibleVolumeFraction = perNode * static_cast<double>(reachable);
   this->inaccessibleVolumeFraction = perNode * static_cast<double>(shutIn);
-  this->unsettledVolumeFraction =
-      this->voidFraction - this->accessibleVolumeFraction - this->inaccessibleVolumeFraction;
+  // (from the count of what is left, and not as the difference of the fractions, which rounds: with every point
+  // settled it came out as some -1e-16 of the cell, a negative volume in the report)
+  this->unsettledVolumeFraction = perNode * static_cast<double>(volumeNodes - reachable - shutIn);
 
   double volume = structure.unitCell.volume;
   this->voidVolume = this->voidFraction * volume;

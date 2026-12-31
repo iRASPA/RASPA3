@@ -979,6 +979,12 @@ reported separately at the end of the simulation.
     integrating ⟨∂U/∂λ⟩ from λ=0 to λ=1 yields the excess chemical potential
     via thermodynamic integration.
 
+    Moves that change the λ of a fractional molecule (every CFCMC and
+    CB/CFCMC move) are refused, for the components of the bath too: such a λ
+    would be walked without a bias, and be in the average at every coupling.
+    Moves that insert or delete whole molecules are allowed. The same holds
+    for `"ParallelThermodynamicIntegration"`.
+
 -   `"SimulationType" : "ParallelThermodynamicIntegration"`\
     Computes the full ⟨∂U/∂λ⟩(λ) curve and the excess chemical potential in a
     single multithreaded run. Exactly one system is declared in the input; it

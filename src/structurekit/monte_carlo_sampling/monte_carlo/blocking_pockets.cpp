@@ -124,49 +124,59 @@ void MC_BlockingPockets::run(const SampledStructure &structure, const SampledRoa
         closestChannel = std::min(closestChannel, periodicDistance(unitCell, center, point));
 
       // Reaching the outermost point left to cover is all that is wanted, and there is nothing to gain by
-      // going further.
-      double wanted = furthestPocket + this->resolution;
+      // going further. The points are positions of the probe's centre, and a simulation tests the centres of atoms
+      // that can be smaller: the cavity goes on a probe radius past the outermost of them.
+      double wanted = furthestPocket + this->resolution + structure.probeRadius;
 
       // A sphere may not reach a position the probe can occupy from a channel, or the simulation loses part
       // of its pore rather than a pocket. Nothing else constrains it: swallowing the atoms around the
       // pocket is harmless, and so is swallowing a neighbouring pocket, since no molecule belongs in
       // either. That is why a pocket in a structure with no channel at all gets one sphere over the whole
-      // of it.
-      double admissible =
-          reachable.empty() ? std::numeric_limits<double>::max() : closestChannel - channelMargin;
+      // of it. The ball of a probe in the channel comes its radius nearer than its centre does.
+      double admissible = reachable.empty() ? std::numeric_limits<double>::max()
+                                            : closestChannel - channelMargin - structure.probeRadius;
 
-      // Whatever those two say, a sphere of the clearance at the centre is always safe, by the argument in
-      // the interface. That floor is what keeps a pocket from being abandoned when the sample puts a
-      // reachable point improbably close to its centre.
-      double radius = std::max(pocket[i].clearance, std::min(wanted, admissible));
+      // Whatever those two say, a sphere of the clearance at the centre holds no position of the probe's centre in a
+      // channel, by the argument in the interface, and one of a probe radius less holds nothing of the ball of the
+      // probe at any of them. That floor is what keeps a pocket from being abandoned when the sample puts a
+      // reachable point improbably close to its centre. (With the clearance itself for the floor, and with the
+      // centres of the probe alone for the limit, a sphere that a channel holds short went a probe radius into the
+      // room of the molecules of that channel. This is the rule of the spheres from the diagram, see
+      // 'computeBlockingSpheres'.)
+      double radius = std::max(pocket[i].clearance - structure.probeRadius, std::min(wanted, admissible));
+
+      // How far the sphere reaches among the positions of the probe's centre: it holds the whole ball of the probe
+      // at a position only where that is a probe radius short of its surface.
+      double reach = radius - structure.probeRadius;
+
+      // (a sphere of no radius blocks nothing: the first sphere of a pocket is otherwise written whatever its size)
+      if (!(radius > 0.0))
+      {
+        covered[i] = 1;
+        continue;
+      }
 
       // Near the rim of a pocket there is no room for a sphere worth writing, and the classification there
       // is the least certain anyway. Leaving those points uncovered is what bounds the count: the clearance
       // falls to zero at the boundary, so insisting on covering the last of it would take unboundedly many
       // ever smaller spheres. What is given up are positions where the probe is already touching an atom.
-      // The first sphere of a pocket is exempt, a pocket narrow throughout being still a pocket.
-      if (radius < this->resolution && !first)
+      // The first sphere of a pocket is exempt, a pocket narrow throughout being still a pocket. It is the reach that
+      // is held to the resolution: the radius of any sphere that deals with a point at all is more than the probe's.
+      if (reach < this->resolution && !first)
       {
         covered[i] = 1;
         continue;
       }
       first = false;
 
-      // The points are positions of the probe's centre, and a simulation tests the centres of atoms that can be
-      // smaller: the sphere that is written holds the ball of the probe at each of them, as far as the channel allows.
-      // The floor of the radius is part of what is enlarged: the ball of the clearance holds centres of the probe
-      // alone, and the cavity around it is the radius of the probe wider. With the reach of the points alone, a
-      // pocket whose points all lie close to its centre (a clearance of 2 with the reach at 0.2, for a probe of
-      // 1.5) was written with the radius of the centres, 2 instead of 3.5. The reach includes the spacing of the
-      // samples, so that this takes a sample far denser than the points in the pocket suggest: it is rare.
-      const double cavity = std::max(radius, std::min(std::max(wanted, pocket[i].clearance) + structure.probeRadius,
-                                                      admissible - structure.probeRadius));
-      this->spheres.push_back(BlockingSphere{double3::fract(unitCell.inverseCell * center), cavity});
+      this->spheres.push_back(BlockingSphere{double3::fract(unitCell.inverseCell * center), radius});
       wrote = true;
 
+      // A point is dealt with once its whole ball is inside the sphere: struck off as soon as the point itself was,
+      // the cavity kept a rind of the probe's radius outside every sphere that a channel holds short.
       for (std::size_t j = i; j < pocket.size(); ++j)
       {
-        if (covered[j] == 0 && periodicDistance(unitCell, center, pocket[j].position) < radius) covered[j] = 1;
+        if (covered[j] == 0 && periodicDistance(unitCell, center, pocket[j].position) < reach) covered[j] = 1;
       }
     }
 
@@ -190,8 +200,8 @@ void MC_BlockingPockets::run(const SampledStructure &structure, const SampledRoa
   std::print(report, "# centre, so it reaches as far as the furthest point of its pocket left uncovered plus the\n");
   std::print(report, "# radius of the probe ({} [Å]), but not into the ball of a probe in a channel, as finely\n",
              structure.probeRadius);
-  std::print(report, "# as the sample can tell. It is never less than the clearance at its own centre, which is\n");
-  std::print(report, "# inside the pocket by construction.\n");
+  std::print(report, "# as the sample can tell. It is never less than the clearance at its own centre less that\n");
+  std::print(report, "# radius, which is clear of the probe in every channel by construction.\n");
   std::print(report, "#\n");
   std::print(report, "# A pocket no point landed in is a pocket left open, which is what this route can do\n");
   std::print(report, "# that the surface routes cannot. The counts below are what says whether the sample was\n");

@@ -370,6 +370,9 @@ void Minimization::setup()
 
   if (outputToFiles)
   {
+    // a second call (a run after a set-up) replaces the streams: appended ones were never indexed, and opening them
+    // emptied the files that the first ones went on writing to
+    streams.clear();
     std::filesystem::create_directories("output");
     for (std::size_t systemIndex = 0; systemIndex < systems.size(); ++systemIndex)
     {

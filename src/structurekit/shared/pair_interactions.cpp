@@ -12,6 +12,15 @@ std::optional<std::size_t> PairInteractions::findType(const std::string& name) c
   return static_cast<std::size_t>(std::distance(this->names.begin(), match));
 }
 
+std::string PairInteractions::reachabilityProbe(const std::string& surfaceProbe) const
+{
+  const std::optional<std::size_t> helium = this->findType("probe-He");
+  const std::optional<std::size_t> surface = this->findType(surfaceProbe);
+  if (!helium.has_value()) return surfaceProbe;
+  if (!surface.has_value()) return "probe-He";
+  return this->radius(helium.value()) > this->radius(surface.value()) ? surfaceProbe : "probe-He";
+}
+
 void PairInteractions::refuseEnergyOf(std::size_t row, std::size_t column) const
 {
   throw std::runtime_error(

@@ -11,6 +11,7 @@ import blocking_spheres;
 import energy_shared_linear_probe;
 import energy_shared_well_field;
 import energy_shared_blocking_mask;
+import energy_shared_electrostatic_potential_grid;
 import energy_well_field;
 import energy_opencl_well_field;
 import energy_probe_energy_grid;
@@ -18,6 +19,13 @@ import energy_shared_probe_energy_grid;
 import energy_shared_molecular_energy_grid;
 import energy_shared_molecular_void_fraction;
 import energy_shared_energy_barrier;
+import energy_shared_energy_backend;
+import energy_shared_tessellation;
+import energy_molecular_energy_grid;
+import energy_opencl_probe_energy_grid;
+import energy_opencl_molecular_energy_grid;
+import energy_backend;
+import energy_opencl_backend;
 import units;
 import opencl;
 
@@ -451,4 +459,166 @@ TEST(energy_barrier, a_temperature_that_is_not_above_zero_is_refused)
   }
   EXPECT_NO_THROW(barrier.run(interactions, framework, grid, 300.0));
   std::filesystem::remove(framework.name + ".grid.barrier." + grid.backend + ".txt");
+}
+
+// The blocking spheres that are given are part of the field of a framework without atoms as well, for either builder
+// and for the vertices that are refined on it, and no point of it has a direction to a wall.
+TEST(energy_well_field, blocking_spheres_block_in_a_framework_without_atoms)
+{
+  PairInteractions interactions = probeAndAtom();
+  Crystal framework;
+  framework.name = "empty";
+  framework.unitCell = UnitCell(edge, edge, edge);
+  const std::vector<BlockingSphere> spheres{BlockingSphere{double3(0.0, 0.0, 0.0), 3.0}};
+
+  NeighbourhoodParameters parameters{};
+  parameters.probe = dumbbell(0.5, false);
+  parameters.numberOfOrientations = 4;
+  parameters.thermalEnergy = 1.0;
+  parameters.blockedEnergyPerAngstrom = 1000.0;
+  parameters.ceiling = ceiling;
+  // A charged probe keeps its orientations, for the potential of a framework that has none; without a site that sees the
+  // framework there is one.
+  LinearProbe charged = dumbbell(0.5, false);
+  charged.sites[0].charge = 0.4;
+  charged.sites[1].charge = -0.4;
+  ElectrostaticPotentialGrid potential;
+  potential.gridSize = gridSize;
+  potential.unitCell = framework.unitCell;
+  potential.smoothPotential.assign(125, 0.0f);
+  const std::vector<double3> start{double3(0.1, 0.0, 0.0), double3(0.5, 0.5, 0.5)};
+
+  const auto check = [&](const WellField &field, const std::vector<double> &energies)
+  {
+    ASSERT_EQ(field.numberOfVoxels(), 125uz);
+    // the grid has a spacing of 2 Å: the center is 3 Å deep in the sphere and its neighbour 1 Å
+    EXPECT_FLOAT_EQ(field.energy[0], 3000.0f);
+    EXPECT_FLOAT_EQ(field.energy[1], 1000.0f);
+    EXPECT_FLOAT_EQ(field.distance[1], -1.0f);
+    EXPECT_EQ(field.energy[2], 0.0f);
+    EXPECT_FLOAT_EQ(field.distance[2], 1.0f);
+    if (field.probe.isCharged())
+    {
+      ASSERT_GT(field.numberOfOrientations, 1uz);
+      ASSERT_EQ(field.orientationEnergy.size(), 125uz * field.numberOfOrientations);
+      EXPECT_FLOAT_EQ(field.orientationEnergy[field.numberOfOrientations], 1000.0f);
+      EXPECT_EQ(field.orientationEnergy[2uz * field.numberOfOrientations], 0.0f);
+    }
+    for (const float reliability : field.reliability) EXPECT_EQ(reliability, 0.0f);
+    ASSERT_EQ(energies.size(), 2uz);
+    // (a vertex at a depth of 2 Å, less the last step of its refinement)
+    EXPECT_NEAR(energies[0], 2000.0, 0.01);
+    EXPECT_EQ(energies[1], 0.0);
+  };
+
+  {
+    const WellField field = WellFieldCPU::compute(interactions, framework, parameters.probe, gridSize, 4, 1.0, spheres,
+                                                  1000.0, ceiling);
+    std::vector<double3> corners = start;
+    std::vector<double> energies;
+    WellFieldCPU::refineVertices(corners, energies, interactions, framework, parameters, spheres, -50.0);
+    check(field, energies);
+    check(WellFieldCPU::compute(interactions, framework, charged, gridSize, 4, 1.0, spheres, 1000.0, ceiling,
+                                &potential, 1.0),
+          energies);
+  }
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value()) return;
+  {
+    const WellField field = WellFieldOpenCL::compute(interactions, framework, parameters.probe, gridSize, 4, 1.0,
+                                                     spheres, 1000.0, ceiling);
+    std::vector<double3> corners = start;
+    std::vector<double> energies;
+    WellFieldOpenCL::refineVertices(corners, energies, interactions, framework, parameters, spheres, -50.0);
+    check(field, energies);
+    check(WellFieldOpenCL::compute(interactions, framework, charged, gridSize, 4, 1.0, spheres, 1000.0, ceiling,
+                                &potential, 1.0),
+          energies);
+  }
+}
+
+// A list of fractional positions that is not one for every atom was read past its end; and a position some cells away
+// is the same one, also for the device, which took it as a float before it was brought into the cell.
+TEST(energy_well_field, the_fractional_positions_are_one_for_every_atom_and_of_any_cell)
+{
+  PairInteractions interactions = probeAndAtom();
+  LinearProbe probe = LinearProbe::singleSite(interactions, "X").value();
+  Crystal framework = threeAtomsOnTheOrigin();
+  const WellField reference =
+      WellFieldCPU::compute(interactions, framework, probe, gridSize, 1, 0.0, {}, 1000.0, ceiling);
+
+  Crystal elsewhere = framework;
+  for (double3 &position : elsewhere.fractionalPositions) position += double3(4096.0, -4096.0, 8192.0);
+  Crystal cropped = framework;
+  cropped.fractionalPositions.resize(1);
+
+  const auto expectReference = [&](const WellField &field)
+  {
+    for (std::size_t i = 0; i < reference.energy.size(); ++i)
+      EXPECT_NEAR(field.energy[i], reference.energy[i], 1.0e-4 * std::max(1.0f, std::fabs(reference.energy[i]))) << i;
+  };
+  expectReference(WellFieldCPU::compute(interactions, elsewhere, probe, gridSize, 1, 0.0, {}, 1000.0, ceiling));
+  EXPECT_THROW((void)WellFieldCPU::compute(interactions, cropped, probe, gridSize, 1, 0.0, {}, 1000.0, ceiling),
+               std::runtime_error);
+
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value()) return;
+  expectReference(WellFieldOpenCL::compute(interactions, elsewhere, probe, gridSize, 1, 0.0, {}, 1000.0, ceiling));
+  EXPECT_THROW((void)WellFieldOpenCL::compute(interactions, cropped, probe, gridSize, 1, 0.0, {}, 1000.0, ceiling),
+               std::runtime_error);
+}
+
+// The middle of a pore wider than twice the cutoff has no atom within reach of it, and is the nearest atom's: it was no
+// atom's, and the volume of the pore was left out of the shares and of their total. (Here the cutoff is 4 Å in a cell of
+// 10 Å with atoms in one corner: the opposite one is 8.6 Å away.)
+TEST(energy_well_field, a_voxel_without_an_atom_within_the_cutoff_is_the_nearest_one_s)
+{
+  PairInteractions interactions = probeAndAtom();
+  Crystal framework = oneAtomAt(double3(0.0, 0.0, 0.0), true);
+  framework.name = "wide_pore_labels";
+  framework.atoms.push_back(CrystalAtom{double3(1.5, 0.0, 0.0), 0.0, 1});
+  framework.fractionalPositions.push_back(double3(0.15, 0.0, 0.0));
+  const std::size_t middle = (2 * 5 + 2) * 5 + 2;  // at 4 Å along each axis: 6.2 Å from the second atom, 6.9 Å from the first
+  const std::size_t beyond = (2 * 5 + 2) * 5 + 4;  // at 8 Å along x, nearest to the image of the first atom at 10 Å
+
+  const auto checkLabels = [&](const std::vector<std::int32_t> &labels)
+  {
+    ASSERT_EQ(labels.size(), 125uz);
+    for (const std::int32_t label : labels) EXPECT_GE(label, 0);
+    EXPECT_EQ(labels[middle], 1);
+    EXPECT_EQ(labels[beyond], 0);
+  };
+  const auto checkBackend = [&](const EnergyBackend &backend)
+  {
+    EnergyTessellation tessellation;
+    tessellation.run(backend, interactions, framework, "X", 0.0, gridSize);
+    ASSERT_EQ(tessellation.atoms.size(), 2uz);
+    EXPECT_EQ(tessellation.atoms[0].numberOfVoxels + tessellation.atoms[1].numberOfVoxels, 125uz);
+    std::size_t open = 0;
+    for (const float energy : tessellation.grid.energy) open += energy <= 0.0f ? 1uz : 0uz;
+    EXPECT_NEAR(tessellation.totalVoidVolume, 8.0 * static_cast<double>(open), 1.0e-9);
+    EXPECT_NEAR(tessellation.atoms[0].voidVolume + tessellation.atoms[1].voidVolume, tessellation.totalVoidVolume,
+                1.0e-9);
+
+    // without atoms every point is void, and nobody's
+    Crystal empty;
+    empty.name = framework.name;
+    empty.unitCell = UnitCell(edge, edge, edge);
+    EnergyTessellation nobody;
+    nobody.run(backend, interactions, empty, "X", 0.0, gridSize);
+    EXPECT_NEAR(nobody.totalVoidVolume, 1000.0, 1.0e-9);
+    for (const char *kind : {"tessellation", "shares"})
+      std::filesystem::remove(std::format("{}.X.energy.{}.{}.txt", framework.name, kind, tessellation.grid.backend));
+  };
+
+  checkLabels(ProbeEnergyGridCPU::compute(interactions, framework, "X", gridSize).strongestAtom);
+  checkLabels(MolecularEnergyGridCPU::strongestAtoms(interactions, framework, dumbbell(0.5, true), gridSize, 6, 77.0));
+  checkBackend(cpuEnergyBackend());
+
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value()) return;
+  checkLabels(ProbeEnergyGridOpenCL::compute(interactions, framework, "X", gridSize).strongestAtom);
+  checkLabels(
+      MolecularEnergyGridOpenCL::strongestAtoms(interactions, framework, dumbbell(0.5, true), gridSize, 6, 77.0));
+  checkBackend(openCLEnergyBackend());
 }

@@ -176,6 +176,11 @@ the number can be compared with experiment on equal terms.
 - **A model fluid.** The fluid is a hard sphere with a Lennard-Jones tail (or
   a fused dumbbell for nitrogen), with parameters fitted to the bulk fluid.
   The interactions between adsorbate molecules do not include electrostatics.
+- **The external potential** is the dispersion energy with the framework and,
+  for a probe with charges, the full Ewald sum of its electrostatic potential.
+  Polarization, an external field, and with charges another
+  `"ChargeMethod"` or `"OmitEwaldFourier"` are refused
+  (`"NLDFTUseElectrostatics" : false` leaves the charges out).
 - **Deep wells.** For a spherical probe the external potential is clipped
   from below, since a spherical density cannot represent the orientational
   confinement that makes such wells narrow.

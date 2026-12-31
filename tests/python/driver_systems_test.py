@@ -205,6 +205,66 @@ class MonteCarloCopiesOut(unittest.TestCase):
         self.assertEqual(average_energy(mc.systems[0]), average_energy(md.systems[0]))
 
 
+class ChangesOfTheSystemsOfADriver(unittest.TestCase):
+    """What is changed on 'driver.systems' is checked as it is for the systems that a driver is given."""
+
+    # (a move of a fractional molecule, which the system was not built with: it ran without one, on the atoms of
+    # another molecule)
+    move = raspalib.Move.Types.SWAP_CFCMC
+
+    def driver(self) -> raspalib.MonteCarlo:
+        return raspalib.MonteCarlo(
+            number_of_cycles=20, number_of_initialization_cycles=10, systems=[co2_system()], random_seed=12
+        )
+
+    def switch_on(self, mc: raspalib.MonteCarlo) -> None:
+        mc.systems[0].components[0].mc_moves_probabilities[self.move] = 1.0
+
+    def test_before_a_run_and_before_a_phase(self):
+        for call in ("run", "setup"):
+            mc = self.driver()
+            self.switch_on(mc)
+            with self.assertRaises(ValueError, msg=call):
+                getattr(mc, call)()
+        mc = self.driver()
+        mc.setup()
+        mc.initialize()
+        self.switch_on(mc)
+        with self.assertRaises(ValueError):
+            mc.production()
+
+    def test_in_a_call_back_and_between_two_cycles(self):
+        mc = self.driver()
+        mc.setup()
+        with self.assertRaises(ValueError):
+            mc.initialize(call_back_function=lambda: self.switch_on(mc), call_back_every=5)
+        mc = self.driver()
+        mc.setup()
+        mc.cycle()
+        self.switch_on(mc)
+        with self.assertRaises(ValueError):
+            mc.cycle()
+
+    def test_a_partition_function_of_a_species_is_that_of_the_temperature(self):
+        # (the species alone was taken over, and the number was that of the species before)
+        mc = self.driver()
+        mc.systems[0].components[0].set_ln_partition_function_species("CO2")
+        mc.setup()
+        mc.cycle()
+        self.assertAlmostEqual(
+            mc.systems[0].components[0].ln_partition_function, raspalib.ln_partition_function("CO2", 300.0), places=10
+        )
+
+    def test_a_change_that_is_allowed_is_taken_up(self):
+        mc = self.driver()
+        mc.setup()
+        mc.systems[0].components[0].mc_moves_probabilities[raspalib.Move.Types.TRANSLATION] = 1.0
+        mc.cycle()
+        mc.initialize()
+        mc.production()
+        self.assertNotEqual(average_energy(mc.systems[0]), 0.0)
+
+
 class MolecularDynamicsCopiesOut(unittest.TestCase):
     def test_sampled_properties_are_read_from_the_given_system(self):
         system = co2_system()

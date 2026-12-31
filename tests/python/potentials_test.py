@@ -466,6 +466,34 @@ class FlexibleMolecules(unittest.TestCase):
         statistics = system.components[0].mc_moves_statistics[raspalib.Move.Types.REINSERTION_CBMC]
         self.assertGreater(statistics.total_accepted, 0)
 
+    def test_a_rosenbluth_weight_that_is_given_is_not_one_that_was_computed(self):
+        # a run computes the weight of the isolated molecule, with a record of how; the record stayed beside a weight
+        # that was given afterwards, was printed with it, and dropped it at another temperature
+        moves = raspalib.MCMoveProbabilities(translation_probability=1.0, swap_cbmc_probability=1.0)
+        system = butane_box(moves, 2)
+        raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=5).run()
+        component = system.components[0]
+        self.assertIsNotNone(component.ideal_gas_rosenbluth_weight)
+        self.assertIn("grows of the isolated molecule", component.print_status(0, alkane_force_field(), 0.0))
+        component.ideal_gas_rosenbluth_weight = 0.125
+        self.assertEqual(component.ideal_gas_rosenbluth_weight, 0.125)
+        self.assertNotIn("grows of the isolated molecule", component.print_status(0, alkane_force_field(), 0.0))
+
+    def test_the_segments_of_the_crankshaft_follow_their_maximum_size(self):
+        # the segments are worked out at the first move: a size that was set after that had no effect. The two runs
+        # are the same up to the change, and their random numbers after it.
+        def energy(size: int | None) -> float:
+            system = butane_box(raspalib.MCMoveProbabilities(crankshaft_probability=1.0))
+            system.components[0].crankshaft_max_segment_size = 1
+            raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=5).run()
+            if size is not None:
+                system.components[0].crankshaft_max_segment_size = size
+            raspalib.MonteCarlo(number_of_cycles=5, systems=[system], random_seed=6).run()
+            return system.compute_total_energies().potential_energy()
+
+        self.assertEqual(energy(None), energy(1))
+        self.assertNotEqual(energy(None), energy(2))
+
     def test_molecular_dynamics_of_the_flexible_molecule(self):
         system = butane_box(raspalib.MCMoveProbabilities(translation_probability=1.0, reinsertion_cbmc_probability=1.0))
         system.time_step = 0.0005

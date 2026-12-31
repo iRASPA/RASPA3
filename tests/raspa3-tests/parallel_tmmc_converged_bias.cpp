@@ -3814,6 +3814,112 @@ TEST(TMMC_MIXED, a_jackknife_replicate_does_not_fall_back_where_the_full_estimat
   EXPECT_GT(supported.front(), -1.e299);
 }
 
+// A step of the fractional chain that the walker of a window has not taken is not waited for when its helpers have: they
+// are independent samples of the same window at the same bias. It was waited for in a window with direct insertions
+// beside its chain, whose direct counts say nothing about the chain.
+TEST(TMMC_MIXED, a_fractional_step_that_the_helpers_have_measured_does_not_extend_the_window)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_helper_steps"));
+  auto p = makeParameters();
+  p.automaticProduction = true;
+  p.numberOfWindows = 1;
+  p.numberOfBlocks = 3;
+  p.reweightingPressureRange = {10.0, 100.0};
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.productionTravel.resize(1);
+  driver.productionTravel.front().crossings = p.requiredWindowCrossings;
+  auto& m = driver.systems.front().tmmc;
+  ASSERT_FALSE(m.directCBMC.empty());
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  const std::size_t bins = m.lambdaBinCount();
+  // two states in the middle of the path between N = 1 and N = 2, where the walker never was
+  const std::size_t step = bins + bins / 2uz;
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+  {
+    for (auto& row : m.lambdaAttempts) row += double3(2000, 0, 2000);
+    for (auto& row : m.cmatrix) row += double3(1000, 2000, 1000);
+    for (const std::size_t state : {step, step + 1uz}) m.lambdaAttempts[state] = m.cmatrix[state] = double3{};
+    for (auto& row : m.directCBMC) row += double3(1000, 2000, 1000);
+    driver.blockCollectionMatrices.front().push_back(driver.productionCollectionMatrix(0));
+  }
+  EXPECT_FALSE(driver.checkProduction(10000));
+  EXPECT_EQ(driver.activeWalkers, std::vector<std::size_t>{1uz});
+
+  // the same counts of a helper, which has been there
+  std::vector<double3> rows(m.cmatrix.size(), double3(1000, 2000, 1000));
+  rows.insert(rows.end(), m.directCBMC.size(), double3(1000, 2000, 1000));
+  rows.insert(rows.end(), m.lambdaAttempts.size(), double3(2000, 0, 2000));
+  driver.helperTargets = {0uz};
+  driver.helperBlocks = {std::vector<std::vector<double3>>(p.numberOfBlocks, rows)};
+  EXPECT_TRUE(driver.checkProduction(20000)) << driver.outputJson["output"]["tmmc"]["productionChecks"].dump();
+
+  // two pathways of the walker that disagree still ask for more samples of it
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b) m.directCBMC[3] += double3(0, -2000, 2000);
+  EXPECT_FALSE(driver.checkProduction(30000));
+}
+
+// The counts of the helpers that are taken for those of a walker are held to the comparison of the two pathways that
+// those of a walker are. The pooled comparison has the counts of the other walkers of the window as well: a difference
+// between the pathways of these was lost in a hundred times as many counts of another walker, and the window was done.
+TEST(TMMC_MIXED, pathways_that_differ_in_the_counts_of_the_helpers_extend_the_window)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_helper_pathways"));
+  auto p = makeParameters();
+  p.automaticProduction = true;
+  p.numberOfWindows = 1;
+  p.minimumWalkersPerWindow = 2;
+  p.numberOfBlocks = 3;
+  p.reweightingPressureRange = {10.0, 100.0};
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.productionTravel.resize(2);
+  for (auto& travel : driver.productionTravel) travel.crossings = p.requiredWindowCrossings;
+  driver.productionStartCollectionMatrices.clear();
+  for (auto& system : driver.systems)
+  {
+    ASSERT_FALSE(system.tmmc.directCBMC.empty());
+    driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+    system.tmmc.lambdaAttempts.resize(system.tmmc.cmatrix.size());
+  }
+  // the first walker was never at two states in the middle of the path between N = 1 and N = 2
+  const std::size_t bins = driver.systems.front().tmmc.lambdaBinCount();
+  const std::size_t step = bins + bins / 2uz;
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+  {
+    for (std::size_t id = 0; id < 2uz; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      const double weight = id == 0uz ? 1.0 : 100.0;
+      for (auto& row : m.lambdaAttempts) row += weight * double3(2000, 0, 2000);
+      for (auto& row : m.cmatrix) row += weight * double3(1000, 2000, 1000);
+      for (auto& row : m.directCBMC) row += weight * double3(1000, 2000, 1000);
+      if (id == 0uz)
+        for (const std::size_t state : {step, step + 1uz}) m.lambdaAttempts[state] = m.cmatrix[state] = double3{};
+      driver.blockCollectionMatrices[id].push_back(driver.productionCollectionMatrix(id));
+    }
+  }
+  const auto& m = driver.systems.front().tmmc;
+  std::vector<double3> rows(m.cmatrix.size(), double3(1000, 2000, 1000));
+  rows.insert(rows.end(), m.directCBMC.size(), double3(1000, 2000, 1000));
+  rows.insert(rows.end(), m.lambdaAttempts.size(), double3(2000, 0, 2000));
+  driver.helperTargets = {0uz};
+  driver.helperBlocks = {std::vector<std::vector<double3>>(p.numberOfBlocks, rows)};
+  EXPECT_TRUE(driver.checkProduction(10000)) << driver.outputJson["output"]["tmmc"]["productionChecks"].dump();
+
+  // the direct insertions of the helper at N = 3 now say three times as much as its fractional chain
+  rows[m.cmatrix.size() + 3uz] = double3(1000, 0, 3000);
+  driver.helperBlocks = {std::vector<std::vector<double3>>(p.numberOfBlocks, rows)};
+  std::vector<std::size_t> pooled;
+  driver.pooledLogPi(0, std::nullopt, false, false, &pooled);
+  EXPECT_TRUE(pooled.empty());
+  EXPECT_FALSE(driver.checkProduction(20000));
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{1uz, 0uz}));
+}
+
 TEST(TMMC_LOCAL_FUGACITY, mixed_production_checks_compare_corrected_uncombined_estimates)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_local_check"));

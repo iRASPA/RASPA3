@@ -75,6 +75,54 @@ static bool pinsFixedLambda(const Component &component, Component::FixedLambdaCo
   return component.fixedLambdaBin.has_value() && component.fixedLambdaCoordinate == coordinate;
 }
 
+// The drivers of thermodynamic integration pin the lambda of one component and have no biasing: a component of the bath
+// with a move of its own fractional molecule has a lambda that is walked without its bias being built or its histogram
+// being kept, and that takes part in no average at lambda = 1. The input was accepted, and the integrand was that of a
+// bath with a partly coupled molecule in it. (In the bath the moves that insert whole molecules do the same.)
+void System::requireWithoutLambdaMoves(std::span<const System> systems, std::string_view driver)
+{
+  using enum Move::Types;
+  static constexpr std::array lambdaMoves{SwapCFCMC,
+                                          SwapCBCFCMC,
+                                          WidomCFCMC,
+                                          WidomCBCFCMC,
+                                          GibbsSwapCFCMC,
+                                          GibbsSwapCBCFCMC,
+                                          GibbsConventionalCFCMC,
+                                          GibbsConventionalCBCFCMC,
+                                          PairSwapCFCMC,
+                                          PairSwapCBCFCMC,
+                                          GroupSwapCFCMC,
+                                          GroupSwapCBCFCMC,
+                                          ReactionCFCMC,
+                                          ReactionCBCFCMC,
+                                          ReactionConventionalCFCMC,
+                                          ReactionConventionalCBCFCMC};
+  for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
+  {
+    const System &system = systems[systemId];
+    const auto check = [&](const MCMoveProbabilities &moves, const std::string &owner)
+    {
+      for (const Move::Types move : lambdaMoves)
+      {
+        if (moves.getProbability(move) > 0.0)
+        {
+          throw std::runtime_error(std::format(
+              "[{}]: the move '{}' of {} (system {}) changes the lambda of a fractional molecule, and this driver "
+              "keeps the one lambda it has pinned and has no biasing for another; use a move without a fractional "
+              "molecule (such as 'SwapProbability' or 'SwapCBMCProbability')\n",
+              driver, Move::moveNames[std::to_underlying(move)], owner, systemId));
+        }
+      }
+    };
+    check(system.mc_moves_probabilities, "the system");
+    for (const Component &component : system.components)
+    {
+      check(component.mc_moves_probabilities, std::format("component '{}'", component.name));
+    }
+  }
+}
+
 std::optional<std::string> System::missingFractionalMoleculeReason() const
 {
   for (std::size_t i = 0; i < components.size(); ++i)

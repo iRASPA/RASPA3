@@ -265,6 +265,14 @@ NLDFT::NLDFT(System systemIn, NLDFTParameters parametersIn)
   }
 }
 
+// Whether the charges of the probe are in the external potential.
+bool NLDFT::usesElectrostatics() const
+{
+  if (!parameters.useElectrostatics.value_or(system.forceField.useCharge)) return false;
+  return makeProbe(StructureInput::makeInteractions(system.forceField), system.forceField, system.components.front())
+      .isCharged();
+}
+
 void NLDFT::run()
 {
   setup();
@@ -274,6 +282,26 @@ void NLDFT::run()
 
 void NLDFT::setup()
 {
+  // The external potential is the van der Waals energy of the probe with the framework, and with charges the Ewald
+  // sum of the framework's potential in full. What else the force field asks for has no part in it: it was read, printed
+  // in the header, and left out of the isotherm without a word.
+  InputReader::validateElectrostatics(system, InputReader::SimulationType::NLDFT);
+  if (system.forceField.computePolarization)
+  {
+    throw std::runtime_error("[NLDFT]: polarization ('ComputePolarization') is not part of the external potential\n");
+  }
+  if (system.hasExternalField)
+  {
+    throw std::runtime_error("[NLDFT]: an external field ('ExternalField') is not part of the external potential\n");
+  }
+  if (usesElectrostatics() &&
+      (system.forceField.chargeMethod != ForceField::ChargeMethod::Ewald || system.forceField.omitEwaldFourier))
+  {
+    throw std::runtime_error(
+        "[NLDFT]: the electrostatic potential of the framework is the full Ewald sum: use 'ChargeMethod' \"Ewald\" "
+        "without 'OmitEwaldFourier', or leave the charges out with 'NLDFTUseElectrostatics' false\n");
+  }
+
   // An automatic cut-off is half the smallest width of the box, which here is one unit cell: 3.7 A on ferrierite,
   // inside the well of a nitrogen-oxygen pair. That bound is the minimum-image convention's and not this driver's:
   // the energy grid sums the periodic images out to whatever the cut-off is. The van der Waals cut-off left to be
@@ -333,8 +361,7 @@ void NLDFT::solve()
     orientations = probe.sites.size() > 1 ? defaultMolecularOrientations : 1;
   }
 
-  const bool useElectrostatics =
-      parameters.useElectrostatics.value_or(system.forceField.useCharge) && probe.isCharged();
+  const bool useElectrostatics = usesElectrostatics();
   const double relativePrecision = parameters.relativePrecision.value_or(system.forceField.EwaldPrecision);
 
   EnergyBackend backend = parameters.useGPU ? openCLEnergyBackend() : cpuEnergyBackend();

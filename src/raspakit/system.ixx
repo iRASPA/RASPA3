@@ -172,6 +172,9 @@ export struct System
   /// Throws when one of 'systems' uses MBX: for the drivers whose exchanges and estimators take the classical
   /// energy (the input reader refuses them; a system handed over through the library did not pass it).
   static void requireWithoutMBX(std::span<const System> systems, std::string_view driver);
+  /// Throws when one of 'systems' has a move that changes the lambda of a fractional molecule (CFCMC or CB/CFCMC) in
+  /// its tables: for the drivers of a pinned lambda, thermodynamic integration and its replica-exchange form.
+  static void requireWithoutLambdaMoves(std::span<const System> systems, std::string_view driver);
   void configureMBX(const std::string& path);
   /// Returns the text of the MBX settings with the values of mbx.settingOverrides. Without such a value the
   /// text stays unchanged.

@@ -202,6 +202,8 @@ ProbeEnergyGrid ProbeEnergyGridCPU::compute(const PairInteractions &interactions
         }
       });
 
+  labelByNearestAtom(framework, gridSize, grid.strongestAtom);
+
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   grid.seconds = elapsed.count();
 

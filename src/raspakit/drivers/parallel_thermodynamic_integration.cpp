@@ -98,6 +98,7 @@ void ParallelThermodynamicIntegration::run()
 void ParallelThermodynamicIntegration::setup()
 {
   System::requireWithoutMBX(systems, "ParallelThermodynamicIntegration");
+  System::requireWithoutLambdaMoves(systems, "ParallelThermodynamicIntegration");
   for (System& system : systems)
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
@@ -489,13 +490,18 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
   };
   std::barrier synchronizationPoint(static_cast<std::ptrdiff_t>(numberOfLambdaBins), onAllArrived);
 
+  // the cycles of the stages before this one, for what is recorded over the cycles of all stages
+  const std::size_t firstCycle =
+      (stage == SimulationStage::Initialization ? 0uz : numberOfInitializationCycles) +
+      (stage == SimulationStage::Production ? numberOfEquilibrationCycles : 0uz);
+
   {
     std::vector<std::jthread> threads;
     threads.reserve(numberOfLambdaBins);
     for (std::size_t replicaId = 0; replicaId < numberOfLambdaBins; ++replicaId)
     {
       threads.emplace_back(
-          [this, replicaId, stage, numberOfCycles, startCycle, &synchronizationPoint]()
+          [this, replicaId, stage, numberOfCycles, startCycle, firstCycle, &synchronizationPoint]()
           {
             System& system = systems[replicaId];
 
@@ -516,6 +522,13 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
               }
 
               performReplicaCycle(replicaId, stage, estimation.currentBin);
+
+              // The evolution of the number of molecules and of the volume over the cycles of all stages. It was set up
+              // by the input reader and never sampled here. It is that of a lambda, as the other sampled properties:
+              // the files are named by the lambda-bin the replica holds.
+              system.samplePropertiesEvolution(firstCycle + cycle);
+              system.writePropertiesEvolution(system.components[tiComponentId].fixedLambdaBin.value(),
+                                              firstCycle + cycle);
 
               if (stage == SimulationStage::Production)
               {
@@ -636,6 +649,18 @@ static double isolatedPathEnergy(const System& system, std::size_t driver)
   return energy;
 }
 
+// The confidence interval of an integral from those of the blocks, whose spread is about their own mean. About the
+// integral of the whole run it was too wide: that one also holds the samples of a block that is left out because it
+// has not been at every lambda, and is no linear function of the samples where the path is restricted by blocking
+// pockets, so that blocks that agree to the last digit had an error.
+static double errorOfBlocks(const std::vector<double>& integrals)
+{
+  if (integrals.empty()) return 0.0;
+  const double mean =
+      std::accumulate(integrals.begin(), integrals.end(), 0.0) / static_cast<double>(integrals.size());
+  return blockErrorEstimate<double>(integrals, mean);
+}
+
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const
 {
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
@@ -670,17 +695,15 @@ void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle,
   // Centre the deviations on the same completed blocks. A partial block can
   // otherwise widen the interval even when all complete blocks agree.
   std::vector<double> centre(average.size(), 0.0);
-  double integralCentre = 0.0;
   if (!filledBlockAverages.empty())
   {
     const double n = static_cast<double>(filledBlockAverages.size());
     for (const auto& block : filledBlockAverages)
       for (std::size_t bin = 0; bin < centre.size(); ++bin) centre[bin] += block[bin] / n;
-    integralCentre = std::accumulate(filledBlockIntegrals.begin(), filledBlockIntegrals.end(), 0.0) / n;
   }
   const std::vector<double> errors = blockErrorEstimate(filledBlockAverages, centre);
   const double splineIntegral = cubicSplineIntegral(average, stitched.delta) + offset;
-  const double splineError = blockErrorEstimate<double>(filledBlockIntegrals, integralCentre);
+  const double splineError = errorOfBlocks(filledBlockIntegrals);
   const double simpsonIntegral = stitched.simpsonIntegral(average) + offset;
   const double trapezoidalIntegral = trapezoidIntegral(average, stitched.delta) + offset;
 
@@ -850,6 +873,8 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     // cycle zero writes whatever the interval: the number of production cycles wrote only when it is a multiple
     // of the interval, and the samples since the last write (all of them in a run shorter than it) were lost
     system.writeSampledPropertiesMC(finalLambdaBin, 0uz);
+    system.writePropertiesEvolution(
+        finalLambdaBin, numberOfInitializationCycles + numberOfEquilibrationCycles + numberOfProductionCycles, true);
     std::print(replicaStream,
                "The averages below (energies, pressure, loadings) and the sampled property files with index {} are "
                "those of lambda-bin {}:\nthey follow the lambda through the exchanges, not the configuration of "
@@ -1133,11 +1158,11 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
     return kept;
   };
   const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta) + offset;
-  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
+  const double splineError = errorOfBlocks(filled(blockSplineIntegrals));
   const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) + offset;
-  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
+  const double simpsonError = errorOfBlocks(filled(blockSimpsonIntegrals));
   const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta) + offset;
-  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
+  const double trapezoidError = errorOfBlocks(filled(blockTrapezoidIntegrals));
 
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   if (stitched.pathIsRestricted())
@@ -1231,11 +1256,11 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   if (!stitched.sampledAtEveryLambda()) return status;
 
   const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta) + offset;
-  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
+  const double splineError = errorOfBlocks(filled(blockSplineIntegrals));
   const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) + offset;
-  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
+  const double simpsonError = errorOfBlocks(filled(blockSimpsonIntegrals));
   const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta) + offset;
-  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
+  const double trapezoidError = errorOfBlocks(filled(blockTrapezoidIntegrals));
   if (stitched.pathIsRestricted())
   {
     status[component.name]["blockingPockets"]["fractionOutside"] = stitched.endSamples(0uz).openFraction();

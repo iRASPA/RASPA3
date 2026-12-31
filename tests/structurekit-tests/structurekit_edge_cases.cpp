@@ -9,6 +9,7 @@ import unit_cell;
 import brute_force_structure;
 import energy_shared_bet_surface_area;
 import energy_shared_nldft;
+import pair_interactions;
 
 // A 1x1x1 grid has only the k = 0 wave vector, so the largest |k| is zero: the attraction table was built and read
 // as 0 / 0. The uniform bulk gas of an empty box needs only k = 0 and is still recovered.
@@ -57,4 +58,28 @@ TEST(structurekit_edge_cases, brute_force_room_with_a_bound_deeper_than_the_radi
   EXPECT_TRUE(structure.hasRoomFor(double3(5.1, 5.0, 5.0), -0.5));
   EXPECT_FALSE(structure.hasRoomFor(double3(5.1, 5.0, 5.0), -0.05));
   EXPECT_FALSE(structure.hasRoomFor(double3(5.5, 5.0, 5.0), 1.0));
+}
+
+// The label of a surface is helium's, or the probe's own where that is the smaller. A probe that the table does not have
+// (the nitrogen that the command line falls back to, for a force field without one) was its own label with helium there:
+// the pockets were then asked for of a probe that is not known, and not for helium.
+TEST(structurekit_edge_cases, the_probe_that_labels_a_surface_is_helium_unless_the_surface_probe_is_smaller)
+{
+  const auto table = [](const std::vector<std::pair<std::string, double>>& probes)
+  {
+    PairInteractions interactions;
+    interactions.numberOfTypes = 1;
+    interactions.names = {"O"};
+    interactions.charges = {0.0};
+    interactions.parameters = {PairParameters{3.0, 1.0, 0.0}};
+    for (const auto& [name, size] : probes) interactions.addSphericalProbe(name, 1.0, size);
+    return interactions;
+  };
+  const PairInteractions all = table({{"probe-He", 2.64}, {"probe-N2", 3.31}, {"probe-small", 2.0}});
+  EXPECT_EQ(all.reachabilityProbe("probe-N2"), "probe-He");
+  EXPECT_EQ(all.reachabilityProbe("probe-He"), "probe-He");
+  EXPECT_EQ(all.reachabilityProbe("probe-small"), "probe-small");
+  EXPECT_EQ(table({{"probe-He", 2.64}}).reachabilityProbe("probe-N2"), "probe-He");
+  EXPECT_EQ(table({{"probe-N2", 3.31}}).reachabilityProbe("probe-N2"), "probe-N2");
+  EXPECT_EQ(table({}).reachabilityProbe("probe-N2"), "probe-N2");
 }

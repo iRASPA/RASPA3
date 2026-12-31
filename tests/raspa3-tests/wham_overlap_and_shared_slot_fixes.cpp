@@ -226,6 +226,43 @@ TEST(WHAM_OVERLAP_AND_SHARED_SLOT_FIXES, replicas_in_the_same_external_field_exc
   EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(isobaricA, isobaricB).has_value());
 }
 
+// A finite-cutoff charge method gives a molecule in isolation an energy, which the insertions that do not grow it take
+// off their acceptance, and which is in the activity of a replica for that. With MBX the sampled energy has none, and
+// nothing is taken off: it was still in the activity here, and shifted the loadings of the two replicas.
+TEST(WHAM_OVERLAP_AND_SHARED_SLOT_FIXES, a_replica_exchange_with_mbx_has_no_isolated_charge_energy)
+{
+  auto make = [](double temperature, std::size_t numberOfMolecules)
+  {
+    ForceField forceField = ForceField::makeZeoliteForceField(9.0, true, false, true);
+    forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+    MCMoveProbabilities probabilities;
+    probabilities.setProbability(Move::Types::Swap, 1.0);
+    System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, temperature, 1e5, 1.0, {},
+                  {makeCO2(forceField, probabilities)}, {}, {numberOfMolecules}, 5);
+    system.components[0].fugacityCoefficient = 1.0;
+    system.runningEnergies = system.computeTotalEnergies();
+    return system;
+  };
+  System a = make(300.0, 2);
+  System b = make(400.0, 5);
+
+  // the exponent without the energy of an isolated molecule, for three molecules more in the second replica
+  const double logOfActivities = 3.0 * std::log(a.beta / b.beta);
+  const double withoutIsolated =
+      (b.beta - a.beta) * (b.runningEnergies.potentialEnergy() - a.runningEnergies.potentialEnergy()) + logOfActivities;
+  const double isolated =
+      3.0 * (b.logIsolatedChargeWeightOfRigidComponent(0) - a.logIsolatedChargeWeightOfRigidComponent(0));
+  ASSERT_GT(std::abs(isolated), 0.1);
+  const std::optional<double> classical = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+  ASSERT_TRUE(classical.has_value());
+  EXPECT_NEAR(classical.value(), withoutIsolated + isolated, 1e-9);
+
+  a.mbx.settings = b.mbx.settings = "{}";
+  const std::optional<double> sampled = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+  ASSERT_TRUE(sampled.has_value());
+  EXPECT_NEAR(sampled.value(), withoutIsolated, 1e-9);
+}
+
 // ln P and the bias compensate each other: each is beyond the range of an exponential, their sum is not.
 TEST(WHAM_OVERLAP_AND_SHARED_SLOT_FIXES, biased_acceptance_is_formed_in_log_space)
 {

@@ -66,6 +66,7 @@ export struct NLDFT
   bool outputToFiles{true};
 
   void run();
+  bool usesElectrostatics() const;
   void setup();
   void solve();
   void output();

@@ -4030,6 +4030,38 @@ TEST(TMMC_HYBRID, retained_counts_need_the_same_reference_and_agreement)
     }
 }
 
+// The record of an exploration can have acceptances in one direction only. It measures nothing, and its trials are not
+// added to the new counts: they went into them in full, and stayed there.
+TEST(TMMC_HYBRID, retained_counts_of_one_direction_are_not_used)
+{
+  for (const auto& [up, down] : {std::pair{8.0, 0.0}, std::pair{0.0, 8.0}, std::pair{8.0, 8.0}})
+  {
+    SCOPED_TRACE(std::format("up {}, down {}", up, down));
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+    p.numberOfEquilibrationCycles = 1000000;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    driver.walkerJsons.resize(1);
+    auto& m = driver.systems.front().tmmc;
+    std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+    driver.updateSharedBias(100);
+    ASSERT_TRUE(driver.windowTravelTests[0].refining);
+    driver.retainedLinks.assign(1, std::vector<RetainedLink>(20));
+    auto& counts = driver.retainedLinks[0][5].counts;
+    counts = {up, down, 1000.0, 800.0};
+    counts.fugacityRatio = 1.0;
+    std::ranges::fill(m.localCMatrix, double3(10, 980, 10));
+    driver.updateSharedBias(5100);
+    const bool used = up > 0.0 && down > 0.0;
+    EXPECT_EQ(driver.walkerJsons[0]["refinement"].value("retainedLinks", 99), used ? 1 : 0);
+    // (the new counts alone give equal probabilities)
+    EXPECT_NEAR(m.bias[5] - m.bias[6], used ? std::log(1800.0 / 2000.0) : 0.0, 1.0e-12);
+  }
+}
+
 // The first few counts after a failed test can miss a reference by many log units. Replacing it on such evidence made
 // the retained counts useless, and discarded the new ones too.
 TEST(TMMC_HYBRID, retained_counts_protect_their_reference_from_weak_evidence)

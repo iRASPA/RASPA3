@@ -196,6 +196,7 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
 
   clFinish(OpenCL::clCommandQueue.value());
 
+  labelByNearestAtom(framework, gridSize, grid.strongestAtom);
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   grid.seconds = elapsed.count();

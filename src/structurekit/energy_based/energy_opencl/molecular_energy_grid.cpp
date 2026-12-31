@@ -574,7 +574,7 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
 
   clFinish(OpenCL::clCommandQueue.value());
 
-
+  labelByNearestAtom(framework, gridSize, labels);
   return labels;
 }
 

@@ -143,9 +143,9 @@ double hypergeometric(double a, double b, double c, double x)
     // the ratio of successive terms tends to x, but for large a or b the early terms grow before they decay
     const double ratio = (a + n) * (b + n) * x / ((c + n) * (n + 1.0));
     term *= ratio;
-    if (term == 0.0)
+    if (std::fabs(term) < std::numeric_limits<double>::min())
     {
-      // (next to a large negative c the terms can come back, and are most of the value then, see there)
+      // (the terms can come back, and are most of the value then, see there: from a term that has lost its digits)
       if (!restOfSeriesIsNought(a, b, c, x, n, std::log(std::fabs(value))))
         return std::numeric_limits<double>::quiet_NaN();
       ended = true;
@@ -555,6 +555,16 @@ struct Estimate
     const double relative = error / std::fabs(value);
     return isFiniteValue(relative) ? relative : worst;
   }
+
+  // The value, or no number where its error is as large as the value and as one, the first term of the series: nothing
+  // is known of such a value. It was returned as any other when no form of the function had a better one:
+  // 2F1(-173.9443, 172.1629; 3.39496; 0.56199) = 1.79e-7 came out as 2.8e68. (The error of a value next to a zero of
+  // the function is as large as the value as well, and small beside one: 2F1(-1, 2; 1; 1/2) is 0 up to the rounding.)
+  double valueIfKnown() const
+  {
+    if (valid && error < std::max(std::fabs(value), 1.0)) return value;
+    return std::numeric_limits<double>::quiet_NaN();
+  }
 };
 
 constexpr double roundingUnit = 4.0 * std::numeric_limits<double>::epsilon();
@@ -582,43 +592,205 @@ double logOfPochhammer(const Parameter& x, double m)
   return logGammaQuotient({end, one}, {x, one, one}).value;
 }
 
-// Whether what is left of the series 2F1(a, b; c; z) adds nothing to a sum of the logarithm 'logSize', from a term n
-// on that is at the lower end of the range of a double.
-// For c + n > 0 that is so: the terms go on falling. Next to a large negative c they fall as well, by a ratio of
-// about a b z / (c n), but they come back where c + n passes nought: that is where the denominator (c)_n stops
-// growing. A term of nought was taken for the end of the series all the same: 2F1(-206.6, -201.5; -2785.75; 0.675)
-// = -3e54 came out as 2.5e-5, and 2F1(0.9558, 6; -78306.3; 0.683), which is beyond the range of a double by far, as
-// one, with error estimates of the rounding. (And in the connection formula the series of -m + 1 is such a one: what
-// comes after its pole is what the other term cancels.)
-// With M the first n of c + n > 0 what comes after the pole is the term t_M times, up to a factor of order one,
-//   2F1(a + M, b + M; M + 1; z) = (1 - z)^(1 - M - a - b) 2F1(1 - a, 1 - b; M + 1; z),
-// where the last function is one plus terms of (1 - a) (1 - b) z / (M + 1). It is of the size of (z / (1 - z))^M,
-// which is why it is nought nearly always, and for every negative z, whose terms may be large there and cancel.
+// The real roots of p k^2 + q k + r = 0, without the cancellation of the usual formula (none, one or two of them).
+// Nothing where a coefficient or a root is beyond the range of a double: that is not an equation without roots, which
+// says that the terms of a series fall from the first one on.
+std::optional<std::vector<double>> rootsOfQuadratic(double p, double q, double r)
+{
+  if (!isFiniteValue(p) || !isFiniteValue(q) || !isFiniteValue(r)) return std::nullopt;
+  // (in units of the largest coefficient: the squares of parameters from 1e154 on are beyond the range of a double)
+  const double unit = std::max({std::fabs(p), std::fabs(q), std::fabs(r)});
+  std::vector<double> roots;
+  if (unit == 0.0) return roots;
+  const bool quadratic = p != 0.0;
+  p /= unit;
+  q /= unit;
+  r /= unit;
+  const double discriminant = q * q - 4.0 * p * r;
+  if (discriminant < 0.0) return roots;
+  const double s = -0.5 * (q + std::copysign(std::sqrt(discriminant), q));
+  // (a first coefficient that is nought in these units puts a root beyond the range)
+  if (quadratic && p == 0.0) return std::nullopt;
+  if (quadratic) roots.push_back(s / p);
+  if (s != 0.0) roots.push_back(r / s);
+  if (!std::ranges::all_of(roots, [](double root) { return isFiniteValue(root); })) return std::nullopt;
+  return roots;
+}
+
+// The larger of two logarithms, and an infinity once one of them is not known: a comparison leaves out what is not a
+// number, and the largest term of a series was then one of the others.
+double largerLogarithm(double x, double y)
+{
+  if (!isFiniteValue(x) || !isFiniteValue(y)) return std::numeric_limits<double>::infinity();
+  return std::max(x, y);
+}
+
+// An upper bound of ln |(a)_k (b)_k / ((c)_k k!) z^k|, 'logOfZ' the logarithm of |z|: with the rounding of the
+// logarithms it is the sum of. (Each term has its own: that of a term with k next to 1e16 is a thousand, and in a
+// bound on the term next to n it was a factor that no rest is below.)
+double logOfTermBound(const Parameter& a, const Parameter& b, const Parameter& c, double logOfZ, double k)
+{
+  double sum = 0.0;
+  double magnitude = 0.0;
+  for (const double logarithm : {logOfPochhammer(a, k), logOfPochhammer(b, k), -logOfPochhammer(c, k),
+                                 -std::lgamma(k + 1.0), k * logOfZ})
+  {
+    sum += logarithm;
+    magnitude += std::fabs(logarithm);
+  }
+  return sum + 4.0 * std::numeric_limits<double>::epsilon() * magnitude;
+}
+
+// An upper bound of ln 2F1(A, B; C; x) for A, B >= 0, C > 0 and 0 < x < 1, whose terms are all positive. The ratio of
+// two successive terms is above one between the roots of (1 + k) (C + k) = x (A + k) (B + k) only: the largest term is
+// the first one or the one after the larger root. Beyond the larger root for x / rho every ratio is below rho, for
+// which the middle between x and one is taken, so that the sum is below the largest term times the number of terms up
+// to there and 1 / (1 - rho). An infinity where one of these is beyond the range of a double.
+double logOfPositiveSeriesBound(double A, double B, double C, double x)
+{
+  if (A == 0.0 || B == 0.0) return 0.0;
+  const auto largerRoot = [&](double y) -> std::optional<double>
+  {
+    const auto roots = rootsOfQuadratic(1.0 - y, 1.0 + C - y * (A + B), C - y * A * B);
+    if (!roots) return std::nullopt;
+    double root = 0.0;
+    for (const double k : *roots) root = std::max(root, k);
+    return root;
+  };
+  const double rho = 0.5 * (1.0 + x);
+  const auto top = largerRoot(x);
+  const auto end = largerRoot(x / rho);
+  if (!top || !end) return std::numeric_limits<double>::infinity();
+  double logLargest = 0.0;
+  const double last = std::ceil(*top);
+  for (const double k : {last - 1.0, last, last + 1.0})
+  {
+    if (k > 0.0) logLargest = largerLogarithm(logLargest, logOfTermBound(A, B, C, std::log(x), k));
+  }
+  return logLargest + std::log(*end + 1.0 + 1.0 / (1.0 - rho));
+}
+
+// Whether what is left of the series 2F1(a, b; c; z) adds nothing to a sum of the logarithm 'logSize', from the term
+// n + 1 on, which is at the lower end of the range of a double.
+// For c + n > 0 the terms can grow before they fall: a term that is small because a parameter is grows by the ratios
+// of the other one, and 2F1(1e-280, 1000; 1; 1/2) = 1.07e18 came out as one. The rest is below the largest term that is
+// left times the number of terms up to where every ratio is below some rho < 1, and 1 / (1 - rho).
+// Next to a large negative c the terms fall as well, by a ratio of about a b z / (c n), but they come back where c + n
+// passes nought: that is where the denominator (c)_n stops growing. A term of nought was taken for the end of the
+// series all the same: 2F1(-206.6, -201.5; -2785.75; 0.675) = -3e54 came out as 2.5e-5, and
+// 2F1(0.9558, 6; -78306.3; 0.683), which is beyond the range of a double by far, as one, with error estimates of the
+// rounding. (And in the connection formula the series of -m + 1 is such a one: what comes after its pole is what the
+// other term cancels.)
+// What is left is bounded in two parts. The terms up to M, the first n of c + n > 1, are below their number times the
+// largest of them, which is at one of the two ends or where the ratio of two terms passes one, going down. Those from
+// M on are t_M times
+//   F = sum_k (a + M)_k (b + M)_k / ((c + M)_k (M + 1)_k) z^k,
+// and with c + M > 1, (1)_k / (c + M)_k is the mean of u^k over 0 < u < 1 with a positive weight, (c + M - 1)
+// (1 - u)^(c + M - 2). F is therefore the same mean of
+//   2F1(a + M, b + M; M + 1; z u) = (1 - z u)^(1 - M - a - b) 2F1(1 - a, 1 - b; M + 1; z u),
+// and is below the larger of one and (1 - z)^(1 - M - a - b) times the last function with every sign positive, and also
+// below the first function with every sign positive.
+// (What comes after the pole was taken for t_M (1 - z)^(1 - M - a - b) up to a factor of order one, with c + M between
+// nought and one. It is that for a c just below an integer, where c + M is close to one. For one just above, c + M is
+// close to nought, and the term after t_M, which is divided by it, is far larger: 2F1(5.5, 5.5; -1000 + 1e-13; 0.4758)
+// = 2.63 came out as 0.986. And for a negative z the mean is mostly that of the u next to nought, about 1 / M, and not
+// the power, which is far smaller.)
 bool restOfSeriesIsNought(const Parameter& a, const Parameter& b, const Parameter& c, double z, double n,
                           double logSize)
 {
   // (at nought every term after the first is nought, for every c: the logarithm of z below was an infinity, its
   // rounding another, and 2F1(1.5, 2; -10.5; 0) = 1 not a number)
-  if (z == 0.0 || c.value + n > 0.0) return true;
-  const double m = std::floor(-c.value) + 1.0;
-  // (a polynomial that ends before the pole has nothing beyond it)
-  if ((isNonPositiveInteger(a) && -a.value < m) || (isNonPositiveInteger(b) && -b.value < m)) return true;
-  // (at a pole itself, and for a polynomial that goes on beyond it, there is no such form)
-  if (isNonPositiveInteger(c) || !(std::fabs(z) < 1.0)) return false;
-  const std::array<double, 6> logarithms{logOfPochhammer(a, m),
-                                         logOfPochhammer(b, m),
-                                         -logOfPochhammer(c, m),
-                                         -std::lgamma(m + 1.0),
-                                         m * std::log(std::fabs(z)),
-                                         (1.0 - m - a.value - b.value) * std::log1p(-z)};
-  double logRest = std::fabs(1.0 - a.value) * std::fabs(1.0 - b.value) * std::fabs(z) / (m + 1.0);
-  double rounding = 0.0;
-  for (const double logarithm : logarithms)
+  if (z == 0.0) return true;
+  if (c.value + n > 0.0 && laterRatiosBound(a.value, b.value, c.value, z, n) < 1.0) return true;
+
+  // The last term of a polynomial, or the last double before it: the end of a parameter with a rest need not be a
+  // double from 2^53 on, and for -2864520136904368640 + 160 the term at the double alone is one after the end, which
+  // is nought and has no logarithm.
+  double degree = std::numeric_limits<double>::infinity();
+  for (const Parameter* parameter : {&a, &b})
   {
-    logRest += logarithm;
-    rounding += 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(logarithm);
+    if (!isNonPositiveInteger(*parameter)) continue;
+    double end = -parameter->value;
+    if (shiftedBy(*parameter, end) > 0.0) end = std::nextafter(end, 0.0);
+    degree = std::min(degree, end);
   }
-  return logRest + rounding < logSize + std::log(std::numeric_limits<double>::epsilon());
+  const double x = std::fabs(z);
+  const auto logOfTerm = [&, logOfZ = std::log(x)](double k) { return logOfTermBound(a, b, c, logOfZ, k); };
+  // where y |(a + k) (b + k)| = |(c + k) (k + 1)|, for the two signs of what is between the bars
+  const auto crossings = [&](double y) -> std::optional<std::vector<double>>
+  {
+    std::vector<double> roots;
+    for (const double sign : {-1.0, 1.0})
+    {
+      const auto some = rootsOfQuadratic(y - sign, y * (a.value + b.value) - sign * (c.value + 1.0),
+                                         y * a.value * b.value - sign * c.value);
+      if (!some) return std::nullopt;
+      roots.append_range(*some);
+    }
+    return roots;
+  };
+  // the largest of the terms from n + 1 up to 'end': the first of them, or one where the ratio passes one (an infinity,
+  // which nothing is below, where that is not known)
+  const auto logOfLargest = [&](double end)
+  {
+    const auto roots = crossings(x);
+    if (!roots) return std::numeric_limits<double>::infinity();
+    double largest = logOfTerm(n + 1.0);
+    for (const double root : *roots)
+    {
+      for (const double k : {std::floor(root) - 1.0, std::floor(root), std::floor(root) + 1.0, std::floor(root) + 2.0})
+      {
+        if (k > n && k <= end) largest = largerLogarithm(largest, logOfTerm(k));
+      }
+    }
+    return largest;
+  };
+  const auto isNought = [&](double logRest)
+  { return isFiniteValue(logRest) && logRest < logSize + std::log(std::numeric_limits<double>::epsilon()); };
+
+  if (c.value + n > 0.0)
+  {
+    if (!(degree > n)) return true;
+    if (isFiniteValue(degree))
+      return isNought(largerLogarithm(logOfLargest(degree), logOfTerm(degree)) + std::log(degree - n));
+    if (!(x < 1.0)) return false;
+    const double rho = 0.5 * (1.0 + x);
+    const auto roots = crossings(x / rho);
+    if (!roots) return false;
+    double end = n;
+    for (const double root : *roots) end = std::max(end, root);
+    return isNought(logOfLargest(std::numeric_limits<double>::max()) + std::log(end - n + 1.0 + 1.0 / (1.0 - rho)));
+  }
+
+  // M, with c + M > 1. (From 2^54 on two more than -c can be -c again, and c + M is then the rest of c, which can be
+  // one or less, for which there is no mean over u. A later integer serves as well as the first: the next double.)
+  double pole = std::floor(-c.value) + 2.0;
+  if (!(shiftedBy(c, pole) > 1.0)) pole = std::nextafter(pole, std::numeric_limits<double>::max());
+  // A polynomial that ends by the pole has nothing beyond it, but the terms up to its end can come back. (Also where it
+  // ends between c + n = 0 and M: its terms at M are nought, and have no logarithm.)
+  const bool endsByThePole = degree <= (isNonPositiveInteger(c) ? -c.value : pole);
+  // (at a pole itself there is no value, and no such form for |z| >= 1)
+  if (!endsByThePole && (isNonPositiveInteger(c) || !(std::fabs(z) < 1.0) || !(shiftedBy(c, pole) > 1.0))) return false;
+  const double last = endsByThePole ? degree : pole;
+  if (!(last > n)) return true;
+
+  const double logOfLast = logOfTerm(last);
+  double logRest = largerLogarithm(logOfLargest(last), logOfLast) + std::log(last - n);
+
+  if (!endsByThePole)
+  {
+    // (with the rounding of the logarithm)
+    const double power = (1.0 - pole - a.value - b.value) * std::log1p(-z);
+    const double logOfPower = power + 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(power);
+    const double transformed =
+        std::max(0.0, logOfPower) +
+        logOfPositiveSeriesBound(std::fabs(1.0 - a.value), std::fabs(1.0 - b.value), pole + 1.0, x);
+    const double direct =
+        logOfPositiveSeriesBound(std::fabs(a.value + pole), std::fabs(b.value + pole), pole + 1.0, x);
+    const double logOfTheTail = logOfLast + std::min(transformed, direct);
+    logRest = largerLogarithm(logRest, logOfTheTail) + std::numbers::ln2;
+  }
+  return isNought(logRest);
 }
 
 bool restOfSeriesIsNought(double a, double b, double c, double z, double n, double logSize)
@@ -631,7 +803,7 @@ bool restOfSeriesIsNought(double a, double b, double c, double z, double n, doub
 // logarithm of that power: for the sums that are multiplied by a power which brings them back (see
 // 'poweredSeriesEstimate'). Without it such a sum is one that did not converge, as before. 'mostTerms' is the
 // number of terms after which a series that does not end is given up.
-// Terms that fall below the range and come back ('restOfSeriesIsNought') are followed in the same way: the term is
+// Terms that are below the range and come back ('restOfSeriesIsNought') are followed in the same way: the term is
 // kept with a power of two of its own while it is too small to be added.
 SeriesSum powerSeries(const Parameter& a, const Parameter& b, const Parameter& c, double z, bool scaled = false,
                       double mostTerms = 200000.0)
@@ -648,29 +820,54 @@ SeriesSum powerSeries(const Parameter& a, const Parameter& b, const Parameter& c
   double steps = 0.0;  // (counted, for a logarithm that is rounded once and not at every step)
   double logScale = 0.0;
   double raised = 0.0;  // the number of steps the term is above what it stands for
+  if (z == 0.0) return {1.0, 1.0, true};
   for (double n = 0.0; n < maximumNumberOfTerms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
     const double factorOfA = shiftedBy(a, n);
     const double factorOfB = shiftedBy(b, n);
     if (factorOfA == 0.0 || factorOfB == 0.0) return {value, magnitude, true, logScale, n};
-    const double ratio = factorOfA * factorOfB * z / (shiftedBy(c, n) * (n + 1.0));
-    term *= ratio;
+    const double factorOfC = shiftedBy(c, n);
+    const double previous = term;
+    term *= factorOfA * factorOfB * z / (factorOfC * (n + 1.0));
     if (std::fabs(term) < 0x1p-900)
     {
       const double size = std::max(std::fabs(value), std::numeric_limits<double>::epsilon() * magnitude);
-      if ((raised == 0.0 || term == 0.0) && restOfSeriesIsNought(a, b, c, z, n, std::log(size) + logScale))
+      if ((raised == 0.0 || c.value + n > 0.0) &&
+          restOfSeriesIsNought(a, b, c, z, n, std::log(size) + logScale))
       {
         return {value, magnitude, true, logScale, n};
       }
       // (what comes back beyond the terms that are summed is not in the sum)
-      if (term == 0.0 || -c.value > maximumNumberOfTerms) return {value, magnitude, false, logScale, n};
-      term = std::ldexp(term, step);
-      raised += 1.0;
+      if (-c.value > maximumNumberOfTerms) return {value, magnitude, false, logScale, n};
+      // Made again from the exponents and the digits of its factors apart, since the product can be below the range
+      // altogether: a term of nought ended the sum.
+      int exponent = 0;
+      const auto digits = [&exponent](double x, int sign)
+      {
+        int e = 0;
+        const double m = std::frexp(x, &e);
+        exponent += sign * e;
+        return m;
+      };
+      term = digits(previous, 1) * digits(factorOfA, 1) * digits(factorOfB, 1) * digits(z, 1);
+      term /= digits(factorOfC, -1) * digits(n + 1.0, -1);
+      do
+      {
+        exponent += step;
+        raised += 1.0;
+      } while (exponent < -900);
+      term = std::ldexp(term, exponent);
     }
     if (raised > 0.0)
     {
-      if (std::fabs(term) < 1.0) continue;
+      if (std::fabs(term) < 1.0)
+      {
+        // (below 2^-512 of a sum of terms that is at least one, and so is everything after it where the terms go on
+        // falling: such a sum went on to the last term it was allowed, and did not converge)
+        if (laterRatiosBound(a.value, b.value, c.value, z, n) < 1.0) return {value, magnitude, true, logScale, n};
+        continue;
+      }
       term = std::ldexp(term, -step);
       raised -= 1.0;
       if (raised > 0.0) continue;
@@ -1465,7 +1662,7 @@ double hypergeometric2F1(double a, double b, double c, double z)
     {
       best = better(best, poweredSeriesEstimate(1.0 - z, cMinusQ + m, exactSum(c, m), cMinusQ, c, z));
     }
-    return best.valid ? best.value : hypergeometric(a, b, c, z);
+    return best.valid ? best.valueIfKnown() : hypergeometric(a, b, c, z);
   }
 
   const auto [cMinusA, cMinusB, mu] = connectionParameters(a, b, c);
@@ -1587,5 +1784,5 @@ double hypergeometric2F1(double a, double b, double c, double z)
     if (estimate.relativeError() <= acceptedRelativeError) return estimate.value;
     best = better(best, estimate);
   }
-  return best.valid ? best.value : std::numeric_limits<double>::quiet_NaN();
+  return best.valueIfKnown();
 }

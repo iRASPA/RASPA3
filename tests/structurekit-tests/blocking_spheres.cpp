@@ -364,14 +364,14 @@ struct BareCover
   double nearestToAChannelPosition{std::numeric_limits<double>::max()};  // surface of a sphere to a position
 };
 
-BareCover bareCoverOf(const Lattice& lattice, std::size_t samples)
+BareCover bareCoverOf(const Lattice& lattice, const std::vector<BlockingSphere>& spheres, double resolution)
 {
   PoreAccessibility accessibility =
       PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, wideProbe);
 
   BareCover cover;
-  cover.spheres = computeBlockingSpheres(accessibility, samples, wideProbe);
-  cover.resolution = std::cbrt(lattice.box.volume / static_cast<double>(samples));
+  cover.spheres = spheres;
+  cover.resolution = resolution;
 
   std::vector<double3> centres;
   for (const BlockingSphere& sphere : cover.spheres) centres.push_back(lattice.box.cell * sphere.centerFractional);
@@ -418,7 +418,44 @@ BareCover bareCoverOf(const Lattice& lattice, std::size_t samples)
   return cover;
 }
 
+BareCover bareCoverOf(const Lattice& lattice, std::size_t samples)
+{
+  const PoreAccessibility accessibility =
+      PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, wideProbe);
+  return bareCoverOf(lattice, computeBlockingSpheres(accessibility, samples, wideProbe),
+                     std::cbrt(lattice.box.volume / static_cast<double>(samples)));
+}
+
 }  // namespace
+
+// The spheres of the pockets that are found by sampling the void follow the same rule. Their points were struck off as
+// soon as the point itself was in a sphere, and a sphere held short by the channel went a probe radius into the room of
+// the molecules there.
+TEST(blocking_spheres, the_sampled_void_covers_a_position_when_its_whole_ball_is)
+{
+  const Lattice lattice = capsuleCage();
+  SampledStructure structure;
+  structure.name = "blocking_spheres_sampled_capsule_test";
+  structure.unitCell = lattice.box;
+  structure.probeRadius = wideProbe;
+  for (std::size_t i = 0; i < lattice.radii.size(); ++i)
+  {
+    structure.positions.push_back(lattice.box.cell * lattice.fractionalPositions[i]);
+    structure.radii.push_back(lattice.radii[i] + wideProbe);
+  }
+  MC_BlockingPockets pockets;
+  pockets.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), 160000, 50));
+  for (const char* extension : {".block", ".mc.block.cpu.txt"}) std::filesystem::remove(structure.name + extension);
+
+  const BareCover cover = bareCoverOf(lattice, pockets.spheres, pockets.resolution);
+  ASSERT_GT(cover.pocketPositions, 3000uz);
+  EXPECT_GT(cover.spheres.size(), 2uz);
+  EXPECT_LT(100 * cover.standingOut, cover.pocketPositions);
+  EXPECT_EQ(cover.roomyStandingOut, 0uz);
+  // (the channel is known by its samples, which are a spacing apart)
+  EXPECT_GE(cover.nearestToAChannelPosition, wideProbe - pockets.resolution);
+  for (const BlockingSphere& sphere : cover.spheres) EXPECT_GT(sphere.radius, 0.0);
+}
 
 TEST(blocking_spheres, among_the_bare_atoms_a_position_is_covered_when_its_whole_ball_is)
 {

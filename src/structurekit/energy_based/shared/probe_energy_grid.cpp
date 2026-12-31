@@ -4,10 +4,12 @@ module energy_shared_probe_energy_grid;
 
 import std;
 
+import uint3;
 import double3;
 import unit_cell;
 import crystal;
 import units;
+import structure_parallel;
 
 ProbeEnergyGrid::ProbeEnergyGrid() {}
 
@@ -123,4 +125,41 @@ void ProbeEnergyGrid::writeTessellation(const Crystal &framework) const
   }
 
   myfile.close();
+}
+
+void labelByNearestAtom(const Crystal &framework, uint3 gridSize, std::vector<std::int32_t> &labels)
+{
+  if (framework.atoms.empty()) return;
+  std::vector<std::size_t> unlabelled;
+  for (std::size_t voxel = 0; voxel < labels.size(); ++voxel)
+  {
+    if (labels[voxel] < 0) unlabelled.push_back(voxel);
+  }
+  if (unlabelled.empty()) return;
+
+  std::vector<double3> positions = framework.fractionalPositionsOfAtoms();
+  for (double3 &position : positions) position = framework.unitCell.cell * position;
+
+  forEachIndex(unlabelled.size(), workersAvailable(),
+               [&](std::size_t, std::size_t index)
+               {
+                 const std::size_t voxel = unlabelled[index];
+                 const double3 fractional(
+                     static_cast<double>(voxel % gridSize.x) / static_cast<double>(gridSize.x),
+                     static_cast<double>((voxel / gridSize.x) % gridSize.y) / static_cast<double>(gridSize.y),
+                     static_cast<double>(voxel / (static_cast<std::size_t>(gridSize.x) * gridSize.y)) /
+                         static_cast<double>(gridSize.z));
+                 const double3 point = framework.unitCell.cell * fractional;
+                 double nearest = std::numeric_limits<double>::max();
+                 for (std::size_t atom = 0; atom < positions.size(); ++atom)
+                 {
+                   const double3 dr = framework.unitCell.applyPeriodicBoundaryConditions(point - positions[atom]);
+                   const double rr = double3::dot(dr, dr);
+                   if (rr < nearest)
+                   {
+                     nearest = rr;
+                     labels[voxel] = static_cast<std::int32_t>(atom);
+                   }
+                 }
+               });
 }

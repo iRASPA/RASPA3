@@ -1481,38 +1481,56 @@ void bindDriver(nanobind::module_& m, const char* name)
   }
 
   // The systems of the driver itself are live objects as well ('systems'): what was changed on their components since
-  // the driver was made, before a phase or in a call-back, is taken up as it is for the systems that it is given.
-  const auto renewReservoirs = [](Bound& d)
+  // the driver was made, before a phase, between two cycles or in a call-back, is taken up as it is for the systems that
+  // it is given, and refused where that is refused. (Only the reservoir was made again: a move switched on by then ran
+  // without its fractional molecule, and a change of the ideal-gas partition function was not taken up.)
+  const auto renewSystems = [](Bound& d)
   {
-    for (System& system : d.systems) renewReservoir(system);
+    for (System& system : d.systems)
+    {
+      if (const std::optional<std::string> reason = system.missingFractionalMoleculeReason())
+        throw std::invalid_argument(*reason);
+      if (const std::optional<std::string> reason = system.staleMoveSetupReason())
+        throw std::invalid_argument(*reason);
+      // (the blocks of the statistics are those of the driver, whose samples are filed by them: statistics of another
+      // number were written past their end. The systems of a driver can not be given another number.)
+      if (!system.hasNumberOfBlocks(d.estimation.numberOfBins))
+      {
+        throw std::invalid_argument(std::format("the statistics of a system of the driver no longer have the {} blocks "
+                                                "of the driver",
+                                                d.estimation.numberOfBins));
+      }
+      renewReservoir(system);
+      for (Component& component : system.components) component.updateLnPartitionFunction(system.temperature);
+    }
   };
 
-  auto step = [&driver, renewReservoirs](const char* pythonName, void (Driver::*function)())
+  auto step = [&driver, renewSystems](const char* pythonName, void (Driver::*function)())
   {
     const bool prepares = std::string_view(pythonName) != "tear_down";
-    driver.def(pythonName, [function, prepares, renewReservoirs](Bound& d)
+    driver.def(pythonName, [function, prepares, renewSystems](Bound& d)
                {
-                 if (prepares) renewReservoirs(d);
+                 if (prepares) renewSystems(d);
                  (d.*function)();
                  if (prepares) d.prepared = true;
                  d.copyOut();
                });
   };
-  auto phase = [&driver, renewReservoirs](const char* pythonName, void (Driver::*function)(CallBack, std::size_t))
+  auto phase = [&driver, renewSystems](const char* pythonName, void (Driver::*function)(CallBack, std::size_t))
   {
     driver.def(
         pythonName,
-        [function, pythonName, renewReservoirs](Bound& d, std::optional<CallBack> call_back_function,
+        [function, pythonName, renewSystems](Bound& d, std::optional<CallBack> call_back_function,
                                                 std::size_t call_back_every)
         {
           d.requirePrepared(pythonName);
-          renewReservoirs(d);
+          renewSystems(d);
           // None, as the type stubs advertise, is no callback (nanobind refused it for a plain std::function)
-          CallBack callBack = [&d, &call_back_function, renewReservoirs]()
+          CallBack callBack = [&d, &call_back_function, renewSystems]()
           {
             if (!call_back_function.has_value()) return;
             (*call_back_function)();
-            renewReservoirs(d);
+            renewSystems(d);
           };
           (d.*function)(std::move(callBack), call_back_every);
           d.copyOut();
@@ -1615,9 +1633,10 @@ void bindDriver(nanobind::module_& m, const char* name)
   // a single cycle does not copy out: the phases and 'tear_down' do
   if constexpr (requires(Driver d) { d.performCycle(); })
   {
-    driver.def("cycle", [](Bound& d)
+    driver.def("cycle", [renewSystems](Bound& d)
                {
                  d.requirePrepared("cycle");
+                 renewSystems(d);
                  d.performCycle();
                });
   }
@@ -3418,8 +3437,29 @@ EXPAND_MODULE(MODULE_NAME)
         .def_ro("mc_moves_probabilities", &Component::mc_moves_probabilities)
         .def_ro("mc_moves_statistics", &Component::mc_moves_statistics)
         .def_rw("blocking_pockets", &Component::blockingPockets)
-        .def_rw("average_rosenbluth_weights", &Component::averageRosenbluthWeights)
-        .def_rw("average_gibbs_rosenbluth_weights", &Component::averageGibbsRosenbluthWeights)
+        // (the moves index the statistics by the block of the run: with fewer blocks than the component they wrote past
+        // the end of them)
+        .def_prop_rw(
+            "average_rosenbluth_weights", [](Component& c) -> PropertyWidom& { return c.averageRosenbluthWeights; },
+            [](Component& c, const PropertyWidom& value)
+            {
+              if (value.numberOfBlocks != c.numberOfBlocks())
+                throw std::invalid_argument(
+                    std::format("average_rosenbluth_weights needs {} blocks, as the component", c.numberOfBlocks()));
+              c.averageRosenbluthWeights = value;
+            },
+            nanobind::rv_policy::reference_internal)
+        .def_prop_rw(
+            "average_gibbs_rosenbluth_weights",
+            [](Component& c) -> PropertyGibbsWidom& { return c.averageGibbsRosenbluthWeights; },
+            [](Component& c, const PropertyGibbsWidom& value)
+            {
+              if (value.numberOfBlocks != c.numberOfBlocks())
+                throw std::invalid_argument(std::format(
+                    "average_gibbs_rosenbluth_weights needs {} blocks, as the component", c.numberOfBlocks()));
+              c.averageGibbsRosenbluthWeights = value;
+            },
+            nanobind::rv_policy::reference_internal)
         .def("print_status", &Component::printStatus)
         .def("__repr__", &Component::repr);
 
@@ -3515,6 +3555,9 @@ EXPAND_MODULE(MODULE_NAME)
                 throw std::invalid_argument("ideal_gas_rosenbluth_weight must be a finite positive number");
               }
               c.idealGasRosenbluthWeight = weight;
+              // (a weight that is given is not one that was computed, see 'idealGasRosenbluthWeightEstimate': with the
+              // record of an earlier run beside it, it was reported as that and dropped at another temperature)
+              c.idealGasRosenbluthWeightEstimate.reset();
             },
             nanobind::for_setter(nanobind::arg("value").none()),
                 "The Rosenbluth weight of the isolated molecule [-]; None computes it at the start of the run.")
@@ -3624,8 +3667,17 @@ EXPAND_MODULE(MODULE_NAME)
                 "The number of complete trial molecules of the multiple-try moves.");
     defineCount(component, "pivot_cbmc_number_of_trial_angles", &Component::pivotCBMCNumberOfTrialAngles,
                 "The number of trial angles of the configurational-bias pivot move.");
-    defineCount(component, "crankshaft_max_segment_size", &Component::crankshaftMaxSegmentSize,
-                "The largest number of atoms in the rotated segment of the crankshaft move.");
+    component.def_prop_rw(
+        "crankshaft_max_segment_size", [](const Component& c) { return c.crankshaftMaxSegmentSize; },
+        [](Component& c, std::size_t value)
+        {
+          if (value == 0) throw std::invalid_argument("crankshaft_max_segment_size must be at least 1");
+          c.crankshaftMaxSegmentSize = value;
+          // the segments are worked out once, for the length they were asked for: a new length had no effect on a
+          // component whose segments were there
+          c.crankshaftUnitsCache.reset();
+        },
+        "The largest number of atoms in the rotated segment of the crankshaft move.");
     defineFraction(component, "pivot_randomization_fraction", &Component::pivotRandomizationFraction,
                    "The fraction of pivot attempts that draw the angle from the full circle.");
     defineFraction(component, "pivot_cbmc_randomization_fraction", &Component::pivotCBMCRandomizationFraction,
@@ -4736,6 +4788,8 @@ EXPAND_MODULE(MODULE_NAME)
               if (s.thermobarostat.has_value()) s.thermobarostat->pressure = s.pressure;
               if (pressure.x >= 0.0)
               {
+                // (the mole fractions add up to one in the mixing rules, and those of live components may not)
+                s.rescaleMolarFractions();
                 // (a coefficient that was computed, not given, is computed again)
                 for (Component& component : s.components)
                 {

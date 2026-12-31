@@ -2813,6 +2813,13 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         {
           columnIndexBefore[j] = index.value();
           smoothQ[j] = smoothOtherCoordinate(j, index.value());
+          // A molecule that starts in the column enters it at the start, from the center of its cage, as one that
+          // enters later does. The sum is then Q_local plus the offsets of the molecules in the column from the
+          // centers of their cages, and it is held against the Q_local of a first event (which has no such offsets)
+          // where one of the two trajectories of a pair has had its event before the handover and the other has not.
+          // Started at nought it lacked the offsets of the initial configuration for the rest of the trajectory, and
+          // they stayed in the difference of such a pair.
+          smoothOthers += smoothColumnDisplacement(std::nullopt, 0.0, index, smoothQ[j], std::nullopt);
         }
       }
     }

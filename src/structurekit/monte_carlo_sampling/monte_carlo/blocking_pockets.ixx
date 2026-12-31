@@ -14,17 +14,20 @@ import sampled_roadmap;
 // The two things a blocking sphere has to do pull against each other: between them the spheres of a pocket
 // must hold all of it, or a molecule still gets into the part they miss, and none of them may reach a
 // channel, or the simulation loses part of its own pore. Sampling answers both from the points themselves.
-// Every point here is a position for the probe's *centre*, the probe already being in the contact radii, and
-// the covering is done in those terms. A simulation tests the centres of atoms that can be smaller than the
-// probe, so the spheres that are written are the probe's radius larger, as far as the channels allow: they
-// block the whole cavity up to the atoms.
+// Every point here is a position for the probe's *centre*, the probe already being in the contact radii. A
+// simulation tests the centres of atoms that can be smaller than the probe, so what has to be covered is the
+// whole ball of the probe at each of those positions: the cavity up to the atoms. A point counts as covered
+// once its ball is inside a sphere, that is once it lies a probe radius short of the surface. This is the rule
+// of the spheres from the diagram, see 'computeBlockingSpheres'.
 //
-// A sphere reaches as far as the furthest point of its pocket still uncovered and no further than the
-// nearest point a probe can occupy from a channel; and below both of those sits a floor that holds
-// regardless, the clearance at its own centre, since a sphere of that radius holds no atom and so lies in
-// the free space, and being connected it cannot cross the neck that made the pocket a pocket. Both of the
-// first two carry an allowance for how finely the void was sampled, and both allowances fall away as the
-// sample grows, which is what keeps the radii a property of the structure rather than of the sample size.
+// A sphere reaches a probe radius past the furthest point of its pocket still uncovered, and no further than
+// the ball of a probe at the nearest point it can occupy from a channel. Below both of those sits a floor
+// that holds regardless. A sphere of the clearance at its own centre holds no atom and so lies in the free
+// space of the probe's centre, and being connected it cannot cross the neck that made the pocket a pocket:
+// it holds no position of a channel, and a sphere of a probe radius less holds nothing of the ball of the
+// probe at any of them. Both of the first two carry an allowance for how finely the void was sampled, and
+// both allowances fall away as the sample grows, which is what keeps the radii a property of the structure
+// rather than of the sample size.
 //
 // Where this stands relative to the exact routes is worth being plain about, because the direction of the
 // error is not the same as it is for a diameter. A pocket no point landed in is a pocket left open: the

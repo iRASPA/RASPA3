@@ -1507,7 +1507,9 @@ void MolecularDynamicsSpatialDecomposition::production()
         engine.sampleBulkEnergy(system, system.runningEnergies, system.currentEnergyStatus);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
-      else if (energyStatusSampleDue())
+      // (also when the status is about to be printed: 'printEvery' need not be a whole number of sampling intervals,
+      // and what was printed then was the energy of the last sample)
+      else if (energyStatusSampleDue() || currentCycle % printEvery == 0uz)
       {
         std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
         // A reaction can replace the resident step with a fresh force evaluation before this sample.
@@ -1519,7 +1521,8 @@ void MolecularDynamicsSpatialDecomposition::production()
           system.currentEnergyStatus = system.computeMolecularPressure().first;
         std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
         system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
-        system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
+        if (energyStatusSampleDue())
+          system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
     }
 

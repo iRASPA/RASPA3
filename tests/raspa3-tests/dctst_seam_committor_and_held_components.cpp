@@ -552,6 +552,11 @@ TEST(DCTST_SEAM_AND_COMMITTOR, the_smoothed_column_displacement_counts_what_Q_lo
   EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, 0, 0.8), 0.3);
   EXPECT_DOUBLE_EQ(step(0, 0.8, std::nullopt, 0.0), -0.3);
   EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, std::nullopt, 0.0), 0.0);
+  // The configuration at the start is such an entry for the molecules that are in the column then: one that starts
+  // off-center in A and leaves the column from there has crossed nothing. Counted from nought it had moved by its
+  // offset.
+  EXPECT_NEAR(step(std::nullopt, 0.0, -1, -0.2) + step(-1, -0.2, -1, -0.4) + step(-1, -0.4, std::nullopt, 0.0), 0.0,
+              1.0e-15);
 
   // A ring of four cages: B' and A' are neighbours through the fourth window, which is not a window of the column
   // and does not change Q_local. The clamped coordinates on its two sides differ by three cages.

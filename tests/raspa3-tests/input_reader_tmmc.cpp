@@ -27,6 +27,7 @@ import thermobarostat;
 import units;
 import parallel_tempering;
 import parallel_thermodynamic_integration;
+import thermodynamic_integration;
 import property_lambda_probability_histogram;
 import simulationbox;
 import parallel_tmmc;
@@ -2947,6 +2948,48 @@ TEST(PARALLEL_TMMC_BET, the_results_end_below_a_top_step_that_the_walkers_do_not
     EXPECT_LT(point.moleculesPerCellError, 1.0e-6);
   }
 
+  // An end that is lowered: the window that held it lies above the new one, and has been crossed to the old one only.
+  // Its crossings start anew, for its walker and for a helper that had passed its test in it.
+  {
+    InputReader third(file.path().filename().string());
+    ParallelTMMC lowered(third);
+    std::ifstream in("checkpoint.bin", std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> lowered;
+    auto& results = lowered.outputJson["output"]["tmmc"];
+    const auto bottom = lowered.systems[2].tmmc.minMacrostate;
+    ASSERT_LT(bottom, 30uz);
+    ASSERT_GT(bottom, lowered.systems[1].tmmc.minMacrostate);
+    lowered.outputJson["initialization"]["ceilingScouts"]["highestScoutPeak"] = 1;
+    lowered.productionTravel[2].crossings = lowered.requiredWindowCrossings;
+    lowered.productionEnds.assign(1, 30uz);
+    auto& helper = lowered.helpers.emplace_back();
+    helper.target = 2;
+    helper.travel.crossings = lowered.requiredWindowCrossings;
+    helper.travel.passed = true;
+    helper.series = 1;
+    // no insertion at the bottom of the third window is accepted any more, and next to nothing lies above it
+    for (std::size_t id = 0; id < 3; ++id)
+    {
+      auto& m = lowered.systems[id].tmmc;
+      for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+      {
+        const auto n = m.minMacrostate + i;
+        if (n + 4uz > bottom && n <= bottom) m.cmatrix[i] = double3(1000, 1000, n == bottom ? 0 : 1);
+      }
+      for (std::size_t b = 0; b < lowered.numberOfBlocks; ++b) lowered.blockCollectionMatrices[id].push_back(m.cmatrix);
+    }
+    (void)lowered.checkProduction(70000, priority);
+    (void)lowered.checkProduction(80000, priority);
+    ASSERT_LE(lowered.productionTop(0), bottom) << results.at("productionEndChecks").dump();
+    EXPECT_EQ(lowered.productionTravel[2].crossings, 0uz);
+    EXPECT_EQ(helper.travel.crossings, 0uz);
+    EXPECT_FALSE(helper.travel.passed);
+    EXPECT_EQ(helper.series, 0uz);
+    EXPECT_EQ(lowered.productionTravel[0].crossings, lowered.requiredWindowCrossings);
+    EXPECT_EQ(lowered.productionTravel[1].crossings, lowered.requiredWindowCrossings);
+  }
+
   // A limit that no longer holds keeps production going, and the end stays.
   const auto target = driver.targetRelativeLoadingError;
   driver.targetRelativeLoadingError = 1.0e-30;
@@ -4541,6 +4584,169 @@ TEST(PARALLEL_TI, the_free_energy_of_the_blocking_pockets_is_in_every_integral)
               Units::EnergyToKelvin * -std::log(0.5) / beta, 1.e-7);
   EXPECT_NE(driver.writeStitchedThermodynamicIntegration().find("free energy of the blocking pockets"),
             std::string::npos);
+}
+
+// The confidence interval of an integral is that of the blocks about their own mean. About the integral of the whole run
+// it held the samples of the block that is left out for not having been at every lambda: blocks that agree had an error.
+TEST(PARALLEL_TI, blocks_that_agree_have_no_error_whatever_a_block_that_is_left_out_holds)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  TemporaryInput input(readTMMCExample(), "ti", workspace.path());
+  InputReader reader(input.path().filename().string());
+  reader.numberOfLambdaBins = 3;
+  reader.numberOfBlocks = 5;
+  ForceField ff({{"bead", false, 23.0, 0.0, 0.0, 11, false}}, {{15.0, 2.6}},
+                ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  auto bead = Component::makeIon(ff, 0, "bead", 0, 0.0);
+  bead.fixedLambdaBin = 0;
+  bead.fixedLambdaHistogram() = PropertyLambdaProbabilityHistogram(5, 3);
+  bead.fixedLambdaHistogram().computeDUdlambda = true;
+  reader.systems = {System(ff, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.e5, 1.0, {}, {bead}, {}, {0}, 5)};
+  ParallelThermodynamicIntegration driver(reader);
+  for (auto& replica : driver.systems)
+  {
+    auto& histogram = replica.components[0].fixedLambdaHistogram();
+    for (std::size_t block = 0; block < 4; ++block) histogram.sampleHistogram(block, 0.0, 7.0, true, 1.0, 1.0);
+    // the last block has only been at lambda = 1, with another value
+    if (histogram.currentBin == 2) histogram.sampleHistogram(4, 0.0, 700.0, true, 1.0, 1.0);
+  }
+  const auto result = driver.jsonStitchedThermodynamicIntegration().at("bead");
+  for (const auto rule : {"Spline", "Simpson", "Trapezoid"})
+  {
+    EXPECT_GT(result.at(std::format("excessChemicalPotential{}[K]", rule)).get<double>(), Units::EnergyToKelvin * 7.1);
+    EXPECT_NEAR(result.at(std::format("confidenceExcessChemicalPotential{}[K]", rule)).get<double>(), 0.0, 1.e-9) << rule;
+  }
+}
+
+namespace
+{
+// Eight molecules of methane in a box that breathes, with a pinned molecule of a second methane.
+nlohmann::json integrationInput(const std::string& type)
+{
+  nlohmann::json input = {{"SimulationType", type},
+                          {"NumberOfLambdaBins", 3},
+                          {"NumberOfInitializationCycles", 4},
+                          {"NumberOfEquilibrationCycles", 5},
+                          {"NumberOfProductionCycles", 6},
+                          {"PrintEvery", 100},
+                          {"Systems",
+                           {{{"Type", "Box"},
+                             {"BoxLengths", {26.0, 26.0, 26.0}},
+                             {"ExternalTemperature", 300.0},
+                             {"ExternalPressure", 1.0e6},
+                             {"ChargeMethod", "None"},
+                             {"VolumeMoveProbability", 0.5},
+                             {"ComputeNumberOfMoleculesEvolution", true},
+                             {"WriteNumberOfMoleculesEvolutionEvery", 1000},
+                             {"ComputeVolumeEvolution", true},
+                             {"WriteVolumeEvolutionEvery", 1000}}}},
+                          {"Components",
+                           {{{"Name", "methane"},
+                             {"FugacityCoefficient", 1.0},
+                             {"TranslationProbability", 1.0},
+                             {"CreateNumberOfMolecules", 8}},
+                            {{"Name", "tagged"},
+                             {"FugacityCoefficient", 1.0},
+                             {"TranslationProbability", 1.0},
+                             {"CreateNumberOfMolecules", 0}}}}};
+  if (type == "ParallelThermodynamicIntegration")
+  {
+    input["LambdaExchangeEvery"] = 2;
+    input["Components"][1]["ThermodynamicIntegration"] = true;
+  }
+  else
+  {
+    input["Components"][1]["LambdaBinIndex"] = 1;
+  }
+  return input;
+}
+
+std::size_t linesOf(const std::filesystem::path& file)
+{
+  std::ifstream stream(file);
+  std::size_t lines = 0;
+  for (std::string line; std::getline(stream, line);) lines += line.empty() ? 0uz : 1uz;
+  return lines;
+}
+}  // namespace
+
+// The drivers of a pinned lambda have no biasing, and the lambda of a bath molecule that is walked has no bias built and
+// is sampled at every coupling: a move that does so is refused, by the input reader and by the drivers.
+TEST(THERMODYNAMIC_INTEGRATION, a_bath_with_a_lambda_of_its_own_is_refused)
+{
+  for (const std::string type : {"ThermodynamicIntegration", "ParallelThermodynamicIntegration"})
+  {
+    TemporaryDirectory workspace = makeBoxMdWorkspace();
+    workspace.write("tagged.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    EXPECT_EQ(refusalOf(integrationInput(type), "ti_plain", workspace.path()), "") << type;
+    for (const char* key : {"CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability", "CFCMC_WidomProbability"})
+    {
+      nlohmann::json input = integrationInput(type);
+      input["Components"][0][key] = 1.0;
+      EXPECT_NE(refusalOf(input, "ti_bath", workspace.path()).find("changes the lambda"), std::string::npos)
+          << type << " " << key;
+    }
+    // (a move that inserts whole molecules is not)
+    nlohmann::json input = integrationInput(type);
+    input["Components"][0]["SwapProbability"] = 1.0;
+    EXPECT_EQ(refusalOf(input, "ti_swap", workspace.path()), "") << type;
+
+    TemporaryInput file(integrationInput(type), "ti_driver", workspace.path());
+    InputReader reader(file.path().filename().string());
+    reader.systems.front().components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+    EXPECT_THROW(System::requireWithoutLambdaMoves(reader.systems, "test"), std::runtime_error);
+    if (type == "ThermodynamicIntegration")
+    {
+      ThermodynamicIntegration driver(reader);
+      EXPECT_THROW(driver.setup(), std::runtime_error);
+    }
+    else
+    {
+      ParallelThermodynamicIntegration driver(reader);
+      EXPECT_THROW(driver.setup(), std::runtime_error);
+    }
+  }
+}
+
+// The evolution of the number of molecules and of the volume has a sample of every cycle of all stages, and is written:
+// it was set up by the input reader and left alone by these two drivers. In the parallel one it is that of a lambda.
+TEST(THERMODYNAMIC_INTEGRATION, the_evolutions_that_are_asked_for_are_written)
+{
+  for (const std::string type : {"ThermodynamicIntegration", "ParallelThermodynamicIntegration"})
+  {
+    TemporaryDirectory workspace = makeBoxMdWorkspace();
+    workspace.write("tagged.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    TemporaryInput file(integrationInput(type), "ti_evolution", workspace.path());
+    InputReader reader(file.path().filename().string());
+    std::size_t files = 1;
+    if (type == "ThermodynamicIntegration")
+    {
+      ThermodynamicIntegration driver(reader);
+      driver.run();
+    }
+    else
+    {
+      ParallelThermodynamicIntegration driver(reader);
+      driver.run();
+      files = 3;
+    }
+    for (std::size_t i = 0; i < files; ++i)
+    {
+      const std::string molecules =
+          std::format("number_of_molecules_evolution/number_of_molecules_evolution.s{}.txt", i);
+      const std::string volume = std::format("volume_evolution/volume_evolution.s{}.txt", i);
+      EXPECT_EQ(linesOf(molecules), 15uz) << type << " " << molecules;
+      EXPECT_EQ(linesOf(volume), 15uz) << type << " " << volume;
+      std::ifstream stream(molecules);
+      std::size_t bath = 0, tagged = 9;
+      ASSERT_TRUE(stream >> bath >> tagged);
+      EXPECT_EQ(bath, 8uz);
+      EXPECT_EQ(tagged, 0uz);
+    }
+  }
 }
 
 TEST(INPUT_READER, explicit_switched_and_disabled_pairs_survive_global_truncation)

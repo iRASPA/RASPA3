@@ -694,15 +694,11 @@ Neighbourhood makeNeighbourhood(const PairInteractions &interactions, const Crys
   neighbourhood.longestCutOff = std::max(neighbourhood.cutOff, coulombCutOff);
 
   const std::size_t numberOfAtoms = framework.atoms.size();
-  neighbourhood.positions.reserve(numberOfAtoms);
-  for (std::size_t i = 0; i < numberOfAtoms; ++i)
-  {
-    // Into the home cell, which is what the images are counted out from: they are laid out a whole number of cells
-    // either side of an atom, far enough to reach every point of the cell only from an atom that is in it.
-    neighbourhood.positions.push_back(wrapUnit(framework.fractionalPositions.empty()
-                                                   ? framework.unitCell.inverseCell * framework.atoms[i].position
-                                                   : framework.fractionalPositions[i]));
-  }
+  // Into the home cell, which is what the images are counted out from: they are laid out a whole number of cells
+  // either side of an atom, far enough to reach every point of the cell only from an atom that is in it.
+  // (a list of positions that is not one for every atom is refused there: it was read past its end)
+  neighbourhood.positions = framework.fractionalPositionsOfAtoms();
+  for (double3 &position : neighbourhood.positions) position = wrapUnit(position);
 
   std::vector<std::size_t> kept;
   for (std::size_t s = 0; s < probe.sites.size(); ++s)
@@ -947,16 +943,38 @@ WellField WellFieldCPU::compute(const PairInteractions &interactions, const Crys
   field.energy.assign(numberOfVoxels, 0.0f);
   field.distance.assign(numberOfVoxels, 1.0e10f);
   field.reliability.assign(numberOfVoxels, 1.0f);
-  // no atoms, no field: flat, as the device builder has it
+  // no atoms, no field: flat (the device builder comes here for it)
   if (framework.atoms.empty())
   {
+    // (no neighbour, no direction to one: the mark of any point that the framework does not reach)
+    std::ranges::fill(field.reliability, 0.0f);
     // (flat for every orientation too: a field asked for orientation by orientation that came back without them
     // was taken for one that did not fit in memory, built a second time, and modelled as a sphere)
     if (field.numberOfOrientations > 1 && numberOfVoxels * field.numberOfOrientations <= 1'000'000'000)
     {
       field.orientationEnergy.assign(numberOfVoxels * field.numberOfOrientations, 0.0f);
     }
-    field.seconds = 0.0;
+    // the blocking spheres that were given block here as well
+    if (!neighbourhood.spheres.empty())
+    {
+      for (std::size_t voxel = 0; voxel < numberOfVoxels; ++voxel)
+      {
+        const double3 fractional(
+            static_cast<double>(voxel % gridSize.x) / static_cast<double>(gridSize.x),
+            static_cast<double>((voxel / gridSize.x) % gridSize.y) / static_cast<double>(gridSize.y),
+            static_cast<double>(voxel / (static_cast<std::size_t>(gridSize.x) * gridSize.y)) /
+                static_cast<double>(gridSize.z));
+        const double pocket = blockingSphereDistance(fractional, neighbourhood.unitCell, neighbourhood.spheres);
+        field.distance[voxel] = static_cast<float>(std::min(1.0e10, pocket));
+        if (!(pocket < 0.0)) continue;
+        field.energy[voxel] = static_cast<float>(std::min(-pocket * blockedEnergyPerAngstrom, ceiling));
+        if (!field.orientationEnergy.empty())
+          std::ranges::fill(std::span(field.orientationEnergy)
+                                .subspan(voxel * field.numberOfOrientations, field.numberOfOrientations),
+                            field.energy[voxel]);
+      }
+    }
+    field.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - time_begin).count();
     return field;
   }
   const std::size_t nOrient = field.numberOfOrientations;

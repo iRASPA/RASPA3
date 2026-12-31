@@ -135,9 +135,19 @@ class Component:
         """Return Widom insertion Rosenbluth-weight statistics."""
         ...
 
+    @average_rosenbluth_weights.setter
+    def average_rosenbluth_weights(self, arg0: PropertyWidom) -> None:
+        """Set the statistics; they need the number of blocks of the component (``ValueError`` otherwise)."""
+        ...
+
     @property
     def average_gibbs_rosenbluth_weights(self) -> PropertyGibbsWidom:
         """Return Gibbs-Widom insertion Rosenbluth-weight statistics."""
+        ...
+
+    @average_gibbs_rosenbluth_weights.setter
+    def average_gibbs_rosenbluth_weights(self, arg0: PropertyGibbsWidom) -> None:
+        """Set the statistics; they need the number of blocks of the component (``ValueError`` otherwise)."""
         ...
 
     @property

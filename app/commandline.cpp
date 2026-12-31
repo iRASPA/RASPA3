@@ -1031,22 +1031,9 @@ void CommandLine::run(int argc, char *argv[])
       return "probe-N2";
     };
 
-    // The probe that labels a surface reachable or sealed, which is helium whatever the surface is measured
-    // with: `geometricProbe` hands back the probe asked for, and asked for helium's place it handed that one
-    // back as well, so naming a surface probe took the helium labelling away with it. A surface probe smaller
-    // than helium reaches everything helium does and more, and is then its own label; so is any probe of a
-    // force field that has no helium.
-    auto reachabilityProbe = [&](const std::string &surfaceProbe) -> std::string
-    {
-      std::optional<std::size_t> helium = interactions.findType("probe-He");
-      std::optional<std::size_t> surface = interactions.findType(surfaceProbe);
-      if (!helium.has_value() || !surface.has_value()) return surfaceProbe;
-      if (interactions.radius(helium.value()) > interactions.radius(surface.value()))
-      {
-        return surfaceProbe;
-      }
-      return "probe-He";
-    };
+    // The probe that labels a surface reachable or sealed is `PairInteractions::reachabilityProbe` of the surface
+    // probe: `geometricProbe` hands back the probe asked for, and asked for helium's place it handed that one back
+    // as well, so naming a surface probe took the helium labelling away with it.
 
     // The molecule the energy routes answer for. A name given with --molecule is looked for among the ones
     // with a shape of their own first and among the pseudo-atoms after, so that a single site can be sent
@@ -1140,7 +1127,7 @@ void CommandLine::run(int argc, char *argv[])
     {
       // helium, as the surface-area route labels with it: a cage a hard sphere the size of the adsorbate cannot
       // enter is not thereby one the adsorbate cannot enter at this temperature
-      std::string blockingProbe = reachabilityProbe(geometricProbe("probe-N2"));
+      std::string blockingProbe = interactions.reachabilityProbe(geometricProbe("probe-N2"));
       // (from the sizes the geometric routes read: the spheres are the surface-area route's, and with
       // --use-well-depth-as-size that route measures the atoms at the well depth, so spheres taken from the
       // force field's own sizes blocked other pockets than the ones the area beside them called sealed)
@@ -1322,7 +1309,7 @@ void CommandLine::run(int argc, char *argv[])
         sa.run(geometry, crystal, geometricProbe("probe-N2"),
                use_monte_carlo_methods ? ApolloniusSurfaceArea::Method::Sampled
                                        : ApolloniusSurfaceArea::Method::Exact,
-               number_of_iterations, number_of_slices, reachabilityProbe(geometricProbe("probe-N2")));
+               number_of_iterations, number_of_slices, interactions.reachabilityProbe(geometricProbe("probe-N2")));
       }
       else if (use_voronoi)
       {
@@ -1332,7 +1319,7 @@ void CommandLine::run(int argc, char *argv[])
         sa.run(geometry, crystal, geometricProbe("probe-N2"),
                use_monte_carlo_methods ? VoronoiSurfaceArea::Method::Sampled
                                        : VoronoiSurfaceArea::Method::Exact,
-               number_of_iterations, number_of_slices, reachabilityProbe(geometricProbe("probe-N2")));
+               number_of_iterations, number_of_slices, interactions.reachabilityProbe(geometricProbe("probe-N2")));
       }
 
       // the sampled and the sliced areas, also when asked for by name without --geometric (they ran only with it)
@@ -1978,7 +1965,7 @@ void CommandLine::run(int argc, char *argv[])
       // spheres, and the void — so sealed for blocking matches the accessible void.
       BruteForceValidation validation;
       validation.run(geometry, crystal, geometricProbe("probe-N2"),
-                     reachabilityProbe(geometricProbe("probe-N2")), settings);
+                     interactions.reachabilityProbe(geometricProbe("probe-N2")), settings);
 
       std::size_t disagreements = validation.numberOfDisagreements();
       std::cout << validation.checks.size() - disagreements << " of " << validation.checks.size()

@@ -422,6 +422,30 @@ class ComponentSettings(unittest.TestCase):
             self.assertEqual(tuple(getattr(along_axes, name)), (0.25, 0.5, 0.75))
 
 
+class InsertionStatistics(unittest.TestCase):
+    def test_they_have_the_blocks_of_the_component(self):
+        # the moves write into the block of the run: statistics of fewer blocks were written past their end
+        force_field = methane_force_field()
+        moves = raspalib.MCMoveProbabilities(translation_probability=1.0, widom_probability=1.0)
+        system = methane_box([methane(force_field, "CH4", moves)], [20])
+        fewer = raspalib.System(
+            force_field=force_field,
+            simulation_box=raspalib.SimulationBox(a=30.0, b=30.0, c=30.0),
+            external_temperature=300.0,
+            components=[methane(force_field, "CH4", moves)],
+            initial_number_of_molecules=[20],
+            number_of_blocks=3,
+        )
+        same = methane_box([methane(force_field, "CH4", moves)], [20])
+        for name in ("average_rosenbluth_weights", "average_gibbs_rosenbluth_weights"):
+            with self.assertRaises(ValueError, msg=name):
+                setattr(system.components[0], name, getattr(fewer.components[0], name))
+            setattr(system.components[0], name, getattr(same.components[0], name))
+        raspalib.MonteCarlo(number_of_cycles=10, systems=[system], random_seed=12).run()
+        weight, _ = system.components[0].average_rosenbluth_weights.result()
+        self.assertGreater(weight, 0.0)
+
+
 class ForceFieldSettings(unittest.TestCase):
     def test_a_pseudo_atom_has_a_finite_mass_charge_and_polarizability(self):
         def pseudo_atom(**keywords) -> raspalib.PseudoAtom:
@@ -853,6 +877,21 @@ class FugacityCoefficients(unittest.TestCase):
             for coefficient, (_, expected) in zip(coefficients, fluid_of(fractions)):
                 self.assertAlmostEqual(coefficient, expected, places=10)
         assert_fluid(system, (0.25, 0.75))
+
+    def test_the_pressure_of_a_mixture_takes_normalized_mole_fractions(self):
+        # the equation of state of a new pressure was made with the mole fractions as they had been set
+        def coefficients(fractions: tuple[float, float], pressure: float | None) -> list[float]:
+            mixture = [("A", 190.564, 4599200.0, 0.01142), ("B", 304.1282, 7377300.0, 0.22394)]
+            system = methane_box([self.fluid_component(*constants) for constants in mixture], [0, 0], pressure=5.0e6)
+            for component, fraction in zip(system.components, fractions):
+                component.mol_fraction = fraction
+            if pressure is not None:
+                system.external_pressure_diagonal = (pressure, pressure, pressure)
+            self.assertAlmostEqual(sum(component.mol_fraction for component in system.components), 1.0, places=12)
+            return [component.fugacity_coefficient for component in system.components]
+
+        for given, normalized in zip(coefficients((3.0, 1.0), 6.0e6), coefficients((0.75, 0.25), 6.0e6)):
+            self.assertAlmostEqual(given, normalized, places=10)
 
     def test_the_excess_molecules_follow_a_mole_fraction_when_every_coefficient_is_given(self):
         # The molecules of the bulk fluid that are subtracted for the excess loading were those of the old

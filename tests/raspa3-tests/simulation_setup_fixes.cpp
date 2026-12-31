@@ -57,6 +57,8 @@ import potential_intra_pair;
 import potential_pair_derivatives;
 import interpolation_energy_grid;
 import forcefield_settings;
+import energy_status;
+import averages;
 import uint3;
 import spatial_decomposition_cell_list;
 import property_molecule_properties;
@@ -374,6 +376,19 @@ TEST(SIMULATION_SETUP_FIXES, drivers_without_systems_and_writers_without_an_inte
 
 namespace
 {
+class ScopedCurrentPath
+{
+ public:
+  explicit ScopedCurrentPath(const std::filesystem::path& path) : original_(std::filesystem::current_path())
+  {
+    std::filesystem::current_path(path);
+  }
+  ~ScopedCurrentPath() { std::filesystem::current_path(original_); }
+
+ private:
+  std::filesystem::path original_;
+};
+
 System makeGibbsTestSystem(std::vector<Move::Types> movesPerComponent, std::size_t numberOfLambdaBins = 21uz)
 {
   const ForceField forceField({{"CH4", false, 16.04246, 0.0, 0.0, 6, false}}, {VDWParameters(158.5, 3.72)},
@@ -533,6 +548,72 @@ TEST(SIMULATION_SETUP_FIXES, the_spatial_decomposition_driver_needs_the_same_com
   driver.systems = {makeGibbsTestSystem({Move::Types::Translation}),
                     makeGibbsTestSystem({Move::Types::Translation, Move::Types::Translation})};
   EXPECT_THROW(driver.setup(), std::runtime_error);
+}
+
+// The energies per component of a run are computed at intervals of their own, and the status report prints them at every
+// 'printEvery' cycles: where the two do not coincide, the report had the energies of an earlier configuration.
+TEST(SIMULATION_SETUP_FIXES, the_status_of_the_spatial_decomposition_driver_is_that_of_the_printed_cycle)
+{
+  MolecularDynamicsSpatialDecomposition driver;
+  driver.outputToFiles = false;
+  driver.systems = {makeGibbsTestSystem({Move::Types::Translation, Move::Types::Translation})};
+  // close enough together to have an energy that changes
+  System& system = driver.systems[0];
+  for (std::size_t i = 0; i < system.moleculeData.size(); ++i)
+  {
+    const double3 position(10.0 + 4.1 * static_cast<double>(i % 2uz), 10.0 + 4.2 * static_cast<double>(i / 2uz), 10.0);
+    system.moleculeData[i].centerOfMassPosition = position;
+    system.spanOfMoleculeAtoms()[i].position = position;
+  }
+  // samples every sixth cycle (a tenth of a block), prints every tenth: the last cycle, 340, is a printed one only
+  driver.numberOfProductionCycles = 341;
+  driver.printEvery = 10;
+  driver.estimation = BlockErrorEstimation(5, 341);
+  driver.run();
+  const System& result = driver.systems[0];
+  ASSERT_LT(result.runningEnergies.potentialEnergy(), -1.0);
+  EXPECT_NEAR(result.currentEnergyStatus.totalEnergy.energy / result.runningEnergies.potentialEnergy(), 1.0, 1.0e-8);
+}
+
+// The restart file is written after every so many cycles of the stage, by the cycle that the test is given.
+TEST(SIMULATION_SETUP_FIXES, the_binary_restart_file_of_molecular_dynamics_goes_by_the_cycle_that_was_done)
+{
+  const std::filesystem::path directory = std::filesystem::current_path() / "md_restart_interval";
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  {
+    ScopedCurrentPath scratch(directory);
+    MolecularDynamics driver;
+    driver.systems = {makeGibbsTestSystem({Move::Types::Translation})};
+    driver.outputToFiles = true;
+    driver.writeRestartEvery = 0;
+    driver.writeBinaryRestartEvery = 5;
+    driver.currentCycle = 4;
+    driver.checkpointIfDue(3uz);
+    EXPECT_TRUE(std::filesystem::is_empty(directory));
+    driver.currentCycle = 0;
+    driver.checkpointIfDue(4uz);
+    EXPECT_FALSE(std::filesystem::is_empty(directory));
+  }
+  std::filesystem::remove_all(directory);
+}
+
+// A set-up followed by a run sets up twice: the output files are opened once more, and the streams of the first time
+// are not kept beside the new ones.
+TEST(SIMULATION_SETUP_FIXES, a_second_set_up_of_the_minimization_replaces_the_output_files)
+{
+  const std::filesystem::path directory = std::filesystem::current_path() / "minimization_second_setup";
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  {
+    ScopedCurrentPath scratch(directory);
+    Minimization minimization(MinimizationOptions{}, {makeGibbsTestSystem({Move::Types::Translation})}, true);
+    minimization.setup();
+    ASSERT_EQ(minimization.streams.size(), 1uz);
+    minimization.setup();
+    EXPECT_EQ(minimization.streams.size(), 1uz);
+  }
+  std::filesystem::remove_all(directory);
 }
 
 // The MSD follows the molecules by their index: a system put together in code is held by the driver to the moves the

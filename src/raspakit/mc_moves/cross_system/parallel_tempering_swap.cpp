@@ -834,15 +834,9 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
       {
         // The insertions that do not grow the molecule take the energy a finite-cutoff charge method gives it in
         // isolation off their acceptance ('System::intraCoulombScalingEnergy'), which for a molecule of one
-        // conformation is a division by the same Boltzmann factor the growing ones divide by as a weight.
-        if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) return 0.0;
-        std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());
-        for (Atom& atom : atoms)
-        {
-          atom.componentId = static_cast<decltype(atom.componentId)>(componentId);
-          atom.moleculeId = 0;
-        }
-        return -system.beta * system.isolatedChargeCorrectionEnergy(atoms);
+        // conformation is a division by the same Boltzmann factor the growing ones divide by as a weight. (Nought
+        // with MBX, whose sampled energy has none.)
+        return system.logIsolatedChargeWeightOfRigidComponent(componentId);
       }
       return component.logIdealGasRosenbluthWeight();
     };

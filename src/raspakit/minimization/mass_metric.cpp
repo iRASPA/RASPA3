@@ -34,15 +34,19 @@ std::array<double, 9> inverseSqrtInertia(const double3x3& inertia, std::size_t& 
                                         inertia.cy, inertia.az, inertia.bz, inertia.cz};
   const SymmetricEigenSystem eigensystem = diagonalizeSymmetric(matrix, 3);
 
-  // Same near-zero inertia criterion as the component rotational-DOF count.
+  // The near-zero inertia criterion of the component rotational-DOF count ('Component::computeRigidProperties'): a
+  // moment is nought next to the others of the body, and only a body without any extent has none at all. With a floor
+  // under the threshold, which is a number in the units of mass and length, a small or light body (one in reduced
+  // units) lost rotations that its degrees of freedom count.
   const double trace = inertia.ax + inertia.by + inertia.cz;
-  const double threshold = std::max(1.0e-2, trace) * 1.0e-5;
+  const bool pointMass = !(trace > 1.0e-12);
+  const double threshold = 1.0e-5 * trace;
 
   std::array<double, 9> inverseSqrt{};
   for (std::size_t mode = 0; mode < 3; ++mode)
   {
     const double eigenvalue = eigensystem.eigenvalues[mode];
-    if (eigenvalue <= threshold)
+    if (pointMass || eigenvalue < threshold)
     {
       ++discardedRotationalDofs;
       continue;

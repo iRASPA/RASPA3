@@ -83,6 +83,12 @@ export struct PairInteractions
   // command line becomes a row of the table.
   std::optional<std::size_t> findType(const std::string& name) const;
 
+  // The probe that labels a surface reachable or sealed, which is helium whatever the surface is measured with. A
+  // surface probe smaller than helium reaches everything helium does and more, and is then its own label; so is any
+  // probe of a table that has no helium. A probe that the table does not have ('probe-N2', the name an unchosen probe
+  // of the command line falls back to) has no size to compare: helium is there then, and it labels.
+  std::string reachabilityProbe(const std::string& surfaceProbe) const;
+
   // Append a spherical, uncharged LJ probe that is not part of any force-field table: one new type whose
   // self-term is (`size`, `strength`) and whose cross terms with every existing type are Lorentz–Berthelot.
   // Shifts are filled when the table already carries them (a shifted cutoff), otherwise left at zero.

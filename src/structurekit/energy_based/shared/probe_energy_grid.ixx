@@ -106,3 +106,9 @@ export struct ProbeEnergyGrid
 // region stays finite and orderable without any real answer depending on where it was put. Every builder
 // uses this same figure, or the fields they return would not be comparable.
 export inline constexpr double probeEnergyCeilingInKelvin = 1.0e10;
+
+// Gives every point of `labels` that no atom was found for (-1) to the atom nearest to it. The builders look for the
+// atom that pulls hardest within the cutoff, and the middle of a pore wider than twice the cutoff has none: such a
+// point was no atom's, and its volume was left out of the shares of the atoms and of their total. A structure without
+// atoms keeps its labels.
+export void labelByNearestAtom(const Crystal &framework, uint3 gridSize, std::vector<std::int32_t> &labels);

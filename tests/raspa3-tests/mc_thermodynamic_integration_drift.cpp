@@ -22,6 +22,7 @@ import monte_carlo;
 import simulationbox;
 import running_energy;
 import property_loading;
+import property_number_of_molecules_evolution;
 import mc_moves_statistics;
 import mc_moves_move_types;
 import mc_moves_probabilities;
@@ -477,8 +478,16 @@ TEST(MC_THERMODYNAMIC_INTEGRATION_DRIFT, the_ensemble_averages_follow_the_lambda
   { return std::get<MoveStatistics<double>>(statistics[move]).totalCounts; };
   ASSERT_DOUBLE_EQ(trials(systemA.components[0].mc_moves_statistics, Move::Types::Widom), 3.0);
 
+  // (the evolutions of the number of molecules and of the volume are written per lambda as well)
+  systemA.propertyNumberOfMoleculesEvolution = PropertyNumberOfMoleculesEvolution(1, 1, 1, std::nullopt);
+  systemB.propertyNumberOfMoleculesEvolution = PropertyNumberOfMoleculesEvolution(1, 1, 1, std::nullopt);
+  systemA.samplePropertiesEvolution(0);
+  systemB.samplePropertiesEvolution(0);
+
   systemA.swapEnsembleAverages(systemB);
 
+  EXPECT_EQ(systemA.propertyNumberOfMoleculesEvolution->result[0][0], 9uz);
+  EXPECT_EQ(systemB.propertyNumberOfMoleculesEvolution->result[0][0], 5uz);
   EXPECT_DOUBLE_EQ(systemA.components[0].averageRosenbluthWeights.averagedRosenbluthWeight(), 7.0);
   EXPECT_DOUBLE_EQ(systemB.components[0].averageRosenbluthWeights.averagedRosenbluthWeight(), 2.0);
   EXPECT_DOUBLE_EQ(systemA.components[0].averageGibbsRosenbluthWeights.averagedRosenbluthWeight(), 7.0);

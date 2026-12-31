@@ -3733,9 +3733,15 @@ void retainCounts(ParallelTMMC& driver, std::size_t id, bool exploration = false
   }
 }
 
+// The record of an exploration can hold acceptances in one direction only, until later intervals add the other. It
+// measures no increment then, and is not used: its trials of the direction without acceptances have no support that
+// 'capped' could reduce, went into the new counts in full, and were never dropped, because the difference from such a
+// record and its noise are both infinite ('dropContradicted'). (Not 'supported': the 64 trials that asks for are of
+// uncapped counts, and a link with a high acceptance keeps fewer at its reduced weight.)
 bool usesRetained(const PooledLink& link, const RetainedLink& retained)
 {
-  return retained.counts.up > 0.0 && retained.counts.fugacityRatio == link.fugacityRatio;
+  return retained.counts.up > 0.0 && retained.counts.down > 0.0 &&
+         retained.counts.fugacityRatio == link.fugacityRatio;
 }
 
 std::vector<PooledLink> withRetained(std::vector<PooledLink> links, std::span<const RetainedLink> retained)
@@ -4745,6 +4751,11 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
                    {"forwardTrials", fresh[j].forwardTotal}, {"reverseTrials", fresh[j].reverseTotal}};
           }
         }
+        // A link that neither barrier has an estimate of does not keep a window from its test: the difference of the two
+        // marks is nought. That is meant. Such a window goes to its test because its modification factor has reached the
+        // target, for which its histogram was flat (the other way, 'pooledReady', asks for reliable counts of every
+        // link), and the test passes only a window that is crossed, over that link too. Held back, it would wait with
+        // a bias that hardly changes any more: a test that fails is what corrects the bias and raises the factor again.
         if (stable && std::abs(increments[k] - previous[k]) > poorlyConvergedIncrementError) stable = false;
         if (pooledReady)
         {
@@ -7558,12 +7569,19 @@ static std::pair<std::vector<double>, std::vector<double>> productionLogRatios(c
   return {logRatios(ratios), logRatios(direct)};
 }
 
+// What the counts of a window with direct insertions beside its fractional chain leave to be sampled.
+struct MixedChainCheck
+{
+  bool fractionalGap{false};  // a step that the fractional chain has not measured
+  bool pathsDiffer{false};    // the two pathways disagree on a step
+};
+
 // Independent primary walkers must use the same estimator as the pooled
 // convergence check. Helpers contribute only to the pooled estimate.
 static std::vector<double> productionIncrements(const ParallelTMMC& driver, std::size_t temperature,
                                                 const TransitionMatrix& m, std::span<const double3> globalRows,
                                                 std::span<const double> shifts, std::span<const double> directShifts,
-                                                bool* needsMore = nullptr)
+                                                MixedChainCheck* check = nullptr)
 {
   const auto bins = m.lambdaBinCount();
   const auto offset = m.minMacrostate - driver.minMacrostate;
@@ -7576,7 +7594,7 @@ static std::vector<double> productionIncrements(const ParallelTMMC& driver, std:
   const auto attempts = std::span(m.lambdaAttempts).first(std::min(m.lambdaAttempts.size(), chainRows.size()));
   if (local) shifts = shifts.subspan(offset * bins, chainRows.size() - 1uz);
   auto chain = tmmcLogIncrements(chainRows, states, bins, -1e300, -1e299, attempts, shifts);
-  if (m.directCBMC.empty() || (!needsMore && !driver.combinePathways)) return chain;
+  if (m.directCBMC.empty() || (!check && !driver.combinePathways)) return chain;
 
   const auto directRows = std::span(local ? m.localDirectCBMC : m.directCBMC).first(states);
   if (local) directShifts = directShifts.subspan(offset, states - 1uz);
@@ -7584,10 +7602,10 @@ static std::vector<double> productionIncrements(const ParallelTMMC& driver, std:
   for (std::size_t i = 0; i < chain.size(); ++i)
   {
     // A direct fallback must not certify a gap in fractional walker coverage.
-    if (needsMore && chain[i] <= -1e299) *needsMore = true;
-    if (needsMore && direct[i] > -1e299 && chain[i] > -1e299 &&
+    if (check && chain[i] <= -1e299) check->fractionalGap = true;
+    if (check && direct[i] > -1e299 && chain[i] > -1e299 &&
         significantPathDifference(directRows, chainRows, bins, i, std::abs(direct[i] - chain[i])))
-      *needsMore = true;
+      check->pathsDiffer = true;
     if (driver.combinePathways)
     {
       const auto weight = directShare(chain[i], direct[i], driver.directWeights.at(temperature).at(offset + i));
@@ -7865,7 +7883,8 @@ NegligibleIncrements negligibleIncrements(const std::vector<double>& logPi, std:
 // The increments of a window from the counts of its walker and of its helpers together.
 static std::vector<double> incrementsWithHelpers(const ParallelTMMC& driver, std::size_t temperature, std::size_t id,
                                                  std::span<const double> shifts,
-                                                 std::span<const double> directShifts)
+                                                 std::span<const double> directShifts,
+                                                 MixedChainCheck* check = nullptr)
 {
   auto window = driver.systems[id].tmmc;
   for (std::size_t i = 0; i < driver.helperTargets.size(); ++i)
@@ -7879,7 +7898,7 @@ static std::vector<double> incrementsWithHelpers(const ParallelTMMC& driver, std
         for (auto& row : *part) row += rows.at(offset++);
     }
   }
-  return productionIncrements(driver, temperature, window, window.cmatrix, shifts, directShifts);
+  return productionIncrements(driver, temperature, window, window.cmatrix, shifts, directShifts, check);
 }
 
 // The pooled production counts of a loading on an integer chain, as the estimate of 'pooledLogPi' has them.
@@ -8019,6 +8038,35 @@ static bool updateProductionEnd(ParallelTMMC& driver, std::size_t temperature, s
     return check;
   };
 
+  // The crossings of a window to an end of the results that is no longer the one it is crossed to do not count. Its
+  // helpers start their test again as well, also those that had passed it: they had crossed the window up to that end
+  // only, and a helper that has passed adds no crossings. (What they sampled so far stays; the next samples of such a
+  // helper are a series of their own. The end moves between complete batches only, see 'scheduleHelpers'.)
+  auto restartCrossings = [&](std::size_t id)
+  {
+    if (id < driver.productionTravel.size())
+    {
+      driver.productionTravel[id].crossings = 0uz;
+      driver.productionTravel[id].lastEnd = WindowTravelTest::End::None;
+    }
+    for (auto& helper : driver.helpers)
+    {
+      if (helper.target != id) continue;
+      helper.travel.crossings = 0uz;
+      helper.travel.lastEnd = WindowTravelTest::End::None;
+      helper.travel.cycles = 0uz;
+      helper.travel.passed = false;
+      helper.series = 0uz;
+    }
+    if (!output.contains("helperAssignments")) return;
+    for (auto& event : output["helperAssignments"])
+    {
+      if (event.value("target", none) != id || !event.contains("crossings")) continue;
+      event["crossingsToEarlierEnd"] = event["crossings"];
+      event.erase("crossings");
+    }
+  };
+
   const auto current = driver.productionTop(temperature);
   if (current < driver.maxMacrostate && connected(full))
   {
@@ -8037,25 +8085,7 @@ static bool updateProductionEnd(ParallelTMMC& driver, std::size_t temperature, s
       for (auto id = firstWalker; id < firstWalker + driver.walkersPerTemperature(); ++id)
       {
         const auto& m = driver.systems[id].tmmc;
-        if (m.minMacrostate >= current || m.maxMacrostate <= current) continue;
-        if (id < driver.productionTravel.size())
-        {
-          driver.productionTravel[id].crossings = 0uz;
-          driver.productionTravel[id].lastEnd = WindowTravelTest::End::None;
-        }
-        for (auto& helper : driver.helpers)
-        {
-          if (helper.target != id || helper.travel.passed) continue;
-          helper.travel.crossings = 0uz;
-          helper.travel.lastEnd = WindowTravelTest::End::None;
-        }
-        if (!output.contains("helperAssignments")) continue;
-        for (auto& event : output["helperAssignments"])
-        {
-          if (event.value("target", none) != id || !event.contains("crossings")) continue;
-          event["crossingsToEarlierEnd"] = event["crossings"];
-          event.erase("crossings");
-        }
+        if (m.minMacrostate < current && m.maxMacrostate > current) restartCrossings(id);
       }
       return true;
     }
@@ -8102,6 +8132,14 @@ static bool updateProductionEnd(ParallelTMMC& driver, std::size_t temperature, s
   output["productionEnd"][temperature]["since"] = cycle;
   driver.productionEnds.resize(driver.numberOfTemperatures, none);
   driver.productionEnds[temperature] = loading;
+  // A window that held an earlier end and lies above this one was crossed to the earlier one. Nothing counts its
+  // crossings while it lies above the end, and those it had would be taken for crossings of the whole window once
+  // the end is given up.
+  for (auto id = firstWalker; id < firstWalker + driver.walkersPerTemperature(); ++id)
+  {
+    const auto& m = driver.systems[id].tmmc;
+    if (m.minMacrostate >= loading && m.minMacrostate < current && m.maxMacrostate > current) restartCrossings(id);
+  }
   std::print(driver.stream,
              "Production cycle {}: the results end at {} molecules. The step to {} molecules was tried {:.0f} times "
              "with summed acceptances of {:.3g},\n    and the loadings above change the loading by less than {:.2g} % "
@@ -8171,8 +8209,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       const auto& m = systems[id].tmmc;
       // (a window above the loading where the results end has nothing to add to them)
       if (m.minMacrostate >= top) continue;
-      bool needsMore = false;
-      const auto g = productionIncrements(*this, t, m, m.cmatrix, shifts, directShifts, &needsMore);
+      MixedChainCheck own;
+      const auto g = productionIncrements(*this, t, m, m.cmatrix, shifts, directShifts, &own);
       const bool travelled = windowTravelInProduction(id).travelled(requiredWindowCrossings);
       if (!travelled) untravelled.push_back(id);
       // A step that the walker of a window has not taken is not waited for when its helpers have: they are
@@ -8182,8 +8220,20 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       // with 1.3 million and 0.4 million attempts at 132. Twelve helpers of each had crossed that window 32 and 28
       // times, every step was measured in the full sample and without each block, and the BET area had first passed
       // its test at cycles 600,000 and 440,000. Both runs still waited for that one walker.
-      const bool measured = connected(g) || connected(incrementsWithHelpers(*this, t, id, shifts, directShifts));
-      if (!travelled || !measured || needsMore) extend[id] = 1uz;
+      // The same holds for the steps of the fractional chain of a window with direct insertions beside it: a step that
+      // its walker alone has not measured kept such a run going whatever its helpers had. The counts that are taken
+      // for those of the walker are held to the same comparison of the two pathways: the pooled one below has the
+      // counts of the other walkers of a step as well, in which a difference of these is lost.
+      bool measured = connected(g) && !own.fractionalGap;
+      bool pathsDiffer = own.pathsDiffer;
+      if (!measured)
+      {
+        MixedChainCheck together;
+        measured = connected(incrementsWithHelpers(*this, t, id, shifts, directShifts, &together)) &&
+                   !together.fractionalGap;
+        pathsDiffer = pathsDiffer || together.pathsDiffer;
+      }
+      if (!travelled || !measured || pathsDiffer) extend[id] = 1uz;
       for (std::size_t i = 0; i < g.size(); ++i)
       {
         if (g[i] <= -1e299) continue;

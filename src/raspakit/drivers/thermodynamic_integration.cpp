@@ -56,6 +56,7 @@ void ThermodynamicIntegration::run()
 void ThermodynamicIntegration::setup()
 {
   System::requireWithoutMBX(systems, "ThermodynamicIntegration");
+  System::requireWithoutLambdaMoves(systems, "ThermodynamicIntegration");
   for (System& system : systems)
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
@@ -206,6 +207,18 @@ void ThermodynamicIntegration::performCycle()
   }
 }
 
+// The evolution of the number of molecules and of the volume, over the cycles of all stages: set up by the input reader,
+// and never sampled here, so that the files that were asked for were not written.
+void ThermodynamicIntegration::sampleEvolution(std::size_t absoluteCycle)
+{
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    system.samplePropertiesEvolution(absoluteCycle);
+    system.writePropertiesEvolution(system_id, absoluteCycle);
+    ++system_id;
+  }
+}
+
 void ThermodynamicIntegration::initialize()
 {
   std::chrono::steady_clock::time_point t1, t2;
@@ -231,6 +244,7 @@ void ThermodynamicIntegration::initialize()
     t1 = std::chrono::steady_clock::now();
 
     performCycle();
+    sampleEvolution(currentCycle);
 
     if (currentCycle % printEvery == 0uz)
     {
@@ -289,6 +303,7 @@ void ThermodynamicIntegration::equilibrate()
     t1 = std::chrono::steady_clock::now();
 
     performCycle();
+    sampleEvolution(numberOfInitializationCycles + currentCycle);
 
     // the molecule count of the second half of the equilibration sets the length of a production cycle
     if (currentCycle >= numberOfEquilibrationCycles / 2uz)
@@ -377,6 +392,7 @@ void ThermodynamicIntegration::production()
     estimation.setCurrentSample(currentCycle);
 
     performCycle();
+    sampleEvolution(numberOfInitializationCycles + numberOfEquilibrationCycles + currentCycle);
 
     for (std::size_t system_id{0}; System& system : systems)
     {
@@ -471,6 +487,8 @@ void ThermodynamicIntegration::production()
     // cycle zero writes whatever the interval: the number of production cycles wrote only when it is a multiple
     // of the interval, and the samples since the last write (all of them in a run shorter than it) were lost
     system.writeSampledPropertiesMC(system_id, 0uz);
+    system.writePropertiesEvolution(
+        system_id, numberOfInitializationCycles + numberOfEquilibrationCycles + numberOfProductionCycles, true);
 
     ++system_id;
   }

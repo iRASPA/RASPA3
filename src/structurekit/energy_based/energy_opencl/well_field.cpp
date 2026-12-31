@@ -184,11 +184,13 @@ GpuPack packNeighbourhood(const PairInteractions &interactions, const Crystal &f
   const std::size_t numberOfAtoms = framework.atoms.size();
   pack.numberOfAtoms = static_cast<cl_int>(numberOfAtoms);
   pack.positions.resize(std::max<std::size_t>(numberOfAtoms, 1));
+  // (a list of positions that is not one for every atom is refused there: it was read past its end)
+  const std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   for (std::size_t i = 0; i < numberOfAtoms; ++i)
   {
-    double3 fractional = framework.fractionalPositions.empty()
-                             ? framework.unitCell.inverseCell * framework.atoms[i].position
-                             : framework.fractionalPositions[i];
+    // (into the home cell while it is a double, as the processor builder has it: a position some cells away lost
+    // digits of its place in the cell when it was made a float)
+    const double3 fractional = double3::fract(fractionalPositions[i]);
     pack.positions[i] = {{cl_float(fractional.x), cl_float(fractional.y), cl_float(fractional.z), 0.0f}};
   }
 
@@ -493,6 +495,13 @@ WellField WellFieldOpenCL::compute(const PairInteractions &interactions, const C
     throw std::runtime_error("Well field: the electrostatic potential is on a different grid than this one\n");
   }
 
+  // no atoms: there is nothing to sum on the device, and the blocking spheres that were given are the whole field
+  if (framework.atoms.empty())
+  {
+    return WellFieldCPU::compute(interactions, framework, probe, gridSize, numberOfOrientations, thermalEnergy,
+                                 blockingSpheres, blockedEnergyPerAngstrom, ceiling, potential, coulombFactor);
+  }
+
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
   GpuPack pack;
@@ -536,17 +545,6 @@ WellField WellFieldOpenCL::compute(const PairInteractions &interactions, const C
   field.energy.assign(numberOfVoxels, 0.0f);
   field.distance.assign(numberOfVoxels, 1.0e10f);
   field.reliability.assign(numberOfVoxels, 1.0f);
-  if (framework.atoms.empty())
-  {
-    // (flat for every orientation too: a field asked for orientation by orientation that came back without them
-    // was taken for one that did not fit in memory, built a second time, and modelled as a sphere)
-    if (field.numberOfOrientations > 1 && numberOfVoxels * field.numberOfOrientations <= 1'000'000'000)
-    {
-      field.orientationEnergy.assign(numberOfVoxels * field.numberOfOrientations, 0.0f);
-    }
-    field.seconds = 0.0;
-    return field;
-  }
 
   // what is made on the device below is released on leaving, by a return or a throw (it was released
   // by hand at the end only, and an error on the way left it on the device)
@@ -620,9 +618,13 @@ void WellFieldOpenCL::refineVertices(std::vector<double3> &corners, std::vector<
 {
   energies.assign(corners.size(), 0.0);
   if (corners.empty()) return;
-  // no atoms, no field: flat, as the field itself (the empty tables were uploaded as buffers of no size, which the
-  // device refuses)
-  if (framework.atoms.empty()) return;
+  // no atoms: as the field itself, on the processor (the empty tables were uploaded as buffers of no size, which the
+  // device refuses, and the vertices on the blocking spheres were left at nought)
+  if (framework.atoms.empty())
+  {
+    WellFieldCPU::refineVertices(corners, energies, interactions, framework, parameters, blockingSpheres, iso);
+    return;
+  }
 
   GpuPack pack;
   try

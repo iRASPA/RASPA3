@@ -994,3 +994,39 @@ TEST(DCTST_AND_NLDFT_DRIVER_FIXES, the_potential_of_the_framework_is_the_same_at
   EXPECT_LT(difference, 1.0e-4 * largest) << difference << " of " << largest << ", " << narrowWaves << " and "
                                           << wideWaves << " wave vectors";
 }
+
+// The external potential has the van der Waals energy and the full Ewald sum of the framework and nothing else: what the
+// force field asks for beyond that was read, printed, and left out of the isotherm.
+TEST(DCTST_AND_NLDFT_DRIVER_FIXES, the_density_functional_refuses_what_its_potential_does_not_have)
+{
+  const auto refused = [](auto change, NLDFTParameters parameters = {})
+  {
+    System system = makeChargedProbeSystem(int3(1, 1, 1));
+    change(system);
+    NLDFT driver(std::move(system), parameters);
+    driver.outputToFiles = false;
+    try
+    {
+      driver.setup();
+    }
+    catch (const std::runtime_error&)
+    {
+      return true;
+    }
+    return false;
+  };
+  const auto wolf = [](System& system) { system.forceField.chargeMethod = ForceField::ChargeMethod::Wolf; };
+  EXPECT_FALSE(refused([](System&) {}));
+  EXPECT_TRUE(refused(wolf));
+  EXPECT_TRUE(refused([](System& system) { system.forceField.omitEwaldFourier = true; }));
+  EXPECT_TRUE(refused([](System& system) { system.forceField.computePolarization = true; }));
+  EXPECT_TRUE(refused([](System& system) { system.hasExternalField = true; }));
+  // without charges in the potential the way they are summed does not matter
+  EXPECT_FALSE(refused(wolf, NLDFTParameters{.useElectrostatics = false}));
+  EXPECT_FALSE(refused(
+      [&](System& system)
+      {
+        wolf(system);
+        system.forceField.useCharge = false;
+      }));
+}

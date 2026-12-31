@@ -627,5 +627,6 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                  }
                });
 
+  labelByNearestAtom(framework, gridSize, labels);
   return labels;
 }

@@ -13,6 +13,9 @@ import voronoi_network;
 import pore_accessibility;
 import channel_analysis;
 import sampled_structure;
+import sampled_roadmap;
+import mc_pore_volume;
+import mc_backend;
 import voronoi_accessible_volume;
 import voronoi_surface_area;
 import exact_surface_patches;
@@ -622,4 +625,43 @@ TEST(accessibility_and_sampled_route_fixes, a_family_keeps_clear_of_the_one_belo
   ASSERT_EQ(widest.families.size(), 1uz);
   EXPECT_NEAR(widest.families[0].diameter, 2.0 * wideRoom, 1.0e-6);
   EXPECT_DOUBLE_EQ(widest.families[0].weight, all.families[0].weight);
+}
+
+// What the sample could not place is counted, and not what the fractions leave over: with every point settled the
+// difference was some 1e-16 of the cell, on either side of nought.
+TEST(accessibility_and_sampled_route_fixes, a_sample_that_is_settled_leaves_no_volume_over)
+{
+  const std::filesystem::path directory = std::filesystem::current_path() / "settled_pore_volume";
+  std::filesystem::create_directories(directory);
+  const std::filesystem::path before = std::filesystem::current_path();
+  std::filesystem::current_path(directory);
+
+  // one atom in a cell with room all round it
+  SampledStructure structure;
+  structure.name = "settled";
+  structure.unitCell = UnitCell(12.0, 12.0, 12.0);
+  structure.positions = {double3(6.0, 6.0, 6.0)};
+  structure.radii = {3.0};
+  std::size_t settled = 0;
+  for (std::size_t samples = 500; samples < 520; ++samples)
+  {
+    MC_PoreVolume volume;
+    volume.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), samples, 20));
+    const std::size_t nodes = volume.roadmap.numberOfVolumeNodes();
+    std::size_t left = 0;
+    for (std::size_t node = 0; node < nodes; ++node)
+      left += volume.roadmap.isReachable(node) || volume.roadmap.isShutIn(node) ? 0uz : 1uz;
+    EXPECT_GE(volume.unsettledVolumeFraction, 0.0);
+    EXPECT_NEAR(volume.unsettledVolumeFraction,
+                volume.voidFraction * static_cast<double>(left) / static_cast<double>(nodes), 1.0e-15);
+    if (left == 0)
+    {
+      ++settled;
+      EXPECT_EQ(volume.unsettledVolumeFraction, 0.0) << samples;
+    }
+  }
+  EXPECT_GT(settled, 0uz);
+
+  std::filesystem::current_path(before);
+  std::filesystem::remove_all(directory);
 }

@@ -126,6 +126,30 @@ TEST(normal_modes, rigid_methane_pair_lennard_jones_stretch_frequency)
   EXPECT_GT(frequencies.back(), 0.0);
 }
 
+// A moment of inertia is nought next to the others of the body, and not below a number in units of mass and length: a
+// light and small dimer turns about two axes, as its degrees of freedom count. It had lost both.
+TEST(normal_modes, a_light_and_small_dimer_keeps_its_two_rotations)
+{
+  for (const double scale : {1.0, 1.0e-2})
+  {
+    SCOPED_TRACE(scale);
+    ForceField forceField({{"X", false, 10.0 * scale * scale, 0.0, 0.0, 6, false}}, {{100.0, 3.0}},
+                          ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, true, false, false);
+    Component dimer(forceField, "dimer", 150.0, 5.0e6, 0.0,
+                    {Atom(double3(0.0, 0.0, 0.5 * scale), 0.0, 1.0, 0, 0, 0, false, false),
+                     Atom(double3(0.0, 0.0, -0.5 * scale), 0.0, 1.0, 0, 0, 0, false, false)},
+                    {}, {}, 5, 21);
+    ASSERT_TRUE(dimer.rigid);
+    EXPECT_EQ(dimer.rotationalDegreesOfFreedom, 2u);
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {dimer}, {}, {2}, 5);
+    system.moleculeData[0].centerOfMassPosition = double3(10.0, 12.5, 12.5);
+    system.moleculeData[1].centerOfMassPosition = double3(14.0, 12.5, 12.5);
+    setRigidMoleculePositions(system, 0);
+    setRigidMoleculePositions(system, 1);
+    EXPECT_EQ(computeNormalModes(system).discardedRotationalDofs, 2u);
+  }
+}
+
 TEST(normal_modes, writes_one_pdb_movie_per_mode)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);

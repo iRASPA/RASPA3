@@ -80,17 +80,23 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
 
   for (std::size_t v = 0; v < numberOfVoxels; ++v)
   {
+    const double here = static_cast<double>(division.energy[v]);
+    // (at the iso-value is void, as for the percolation and the surface: the middle of a pore wider than twice
+    // the cutoff has an energy of exactly nought, which is the default iso-value, and was counted as solid)
+    const double voidVolume = here <= isoValue ? voxelVolume : 0.0;
+    const double bindingEnergy = here < 0.0 ? here / static_cast<double>(numberOfVoxels) : 0.0;
+    // (the totals are those of the cell, whoever a point belongs to: added up from the shares, they left out the
+    // points without an atom, which are those of a cell without atoms)
+    tessellation.totalVoidVolume += voidVolume;
+    tessellation.totalBindingEnergy += bindingEnergy;
+
     const std::int32_t atom = division.label[v];
     if (atom < 0 || static_cast<std::size_t>(atom) >= numberOfAtoms) continue;
     EnergyAtomShare &share = tessellation.atoms[static_cast<std::size_t>(atom)];
 
     ++share.numberOfVoxels;
-
-    const double here = static_cast<double>(division.energy[v]);
-    // (at the iso-value is void, as for the percolation and the surface: the middle of a pore wider than twice
-    // the cutoff has an energy of exactly nought, which is the default iso-value, and was counted as solid)
-    if (here <= isoValue) share.voidVolume += voxelVolume;
-    if (here < 0.0) share.bindingEnergy += here / static_cast<double>(numberOfVoxels);
+    share.voidVolume += voidVolume;
+    share.bindingEnergy += bindingEnergy;
     // (the deepest of the share's own points, also where none of them binds: it used to start from nought)
     share.deepestEnergy = (share.numberOfVoxels == 1) ? here : std::min(share.deepestEnergy, here);
   }
@@ -161,9 +167,6 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
     // (of a cell without volume no share is a fraction: nought, rather than nought divided by nought)
     share.volumeFraction = volume > 0.0 ? share.volume / volume : 0.0;
     share.gravimetricArea = share.area * toGravimetric;
-
-    tessellation.totalVoidVolume += share.voidVolume;
-    tessellation.totalBindingEnergy += share.bindingEnergy;
   }
   tessellation.totalGravimetricArea = tessellation.totalArea * toGravimetric;
 

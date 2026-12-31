@@ -575,6 +575,9 @@ void System::swapEnsembleAverages(System& other) noexcept
   swap(propertyMoleculeProperties, other.propertyMoleculeProperties);
   swap(propertyMoleculeShape, other.propertyMoleculeShape);
   swap(propertyMoleculeBackbone, other.propertyMoleculeBackbone);
+  // (the evolution of the number of molecules and of the volume is written per state as well)
+  swap(propertyNumberOfMoleculesEvolution, other.propertyNumberOfMoleculesEvolution);
+  swap(propertyVolumeEvolution, other.propertyVolumeEvolution);
   // the movie and the LAMMPS data files are written per state too (they are named by it): their frame counters
   // follow the state
   swap(samplePDBMovie, other.samplePDBMovie);
