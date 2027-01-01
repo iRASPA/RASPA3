@@ -302,6 +302,34 @@ TEST(WHAM_SWAP_MODEL, finds_the_bet_area_of_a_microporous_isotherm_with_the_ladd
   EXPECT_LE(outcome.refinements.back().at("cycle").template get<std::size_t>(), 15000uz);
 }
 
+// The pores fill above the BET region, at x = 0.22 as in COF-5, and n(1 - x)^2 is larger after that step than at the
+// monolayer point, x = 0.13. With the ladder placed for the larger maximum, two runs with a target of 1 % needed
+// 240,000 and more than 300,000 cycles, and 100,000 and 60,000 with the ladder placed for the monolayer point.
+TEST(WHAM_SWAP_MODEL, finds_the_bet_area_below_a_step_with_a_higher_maximum_after_it)
+{
+  const auto model = makeModel(130,
+                               [](double occupancy)
+                               {
+                                 double low = 0.0, high = 0.22;
+                                 while (high - low > 1e-12)
+                                 {
+                                   const double x = 0.5 * (low + high);
+                                   const double loading = 50.0 * 50.0 * x / ((1.0 - x) * (1.0 + 49.0 * x));
+                                   (loading < 130.0 * occupancy ? low : high) = x;
+                                 }
+                                 return std::log(high);
+                               });
+  const Outcome outcome = runModel(model, {.replicas = 24, .seed = 1, .target = 0.02});
+
+  ASSERT_NEAR(outcome.monolayerPressure / saturationPressure, 0.13, 0.01);
+  EXPECT_TRUE(outcome.converged);
+  EXPECT_NEAR(outcome.area, outcome.exact, 2.0 * outcome.error);
+  // (the ladder placed for the larger maximum has two here)
+  EXPECT_GE(std::ranges::count_if(outcome.pressures, [](double p)
+                                  { return p > 0.08 * saturationPressure && p < 0.20 * saturationPressure; }),
+            10);
+}
+
 // The same driver where the highest pressures go on to a second packing long after the ladder was placed: the placement
 // survives the gap that this opens, and the area is that of the two packings together.
 TEST(WHAM_SWAP_MODEL, keeps_the_placed_ladder_when_a_slow_packing_opens_a_gap_in_it)

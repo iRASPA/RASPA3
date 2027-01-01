@@ -246,7 +246,7 @@ export std::vector<double> placePressuresByLangmuirEqualOccupancy(double lowestP
 export struct BETLadderPlacement
 {
   std::vector<double> pressures;       ///< The new ladder [Pa], strictly increasing, with the endpoints of the old one.
-  double monolayerPressure{0.0};       ///< Where n(1 - P/P0)^2 is largest in the measured isotherm [Pa].
+  double monolayerPressure{0.0};       ///< The monolayer point of the measured isotherm [Pa].
   std::size_t overlapRungs{0};         ///< Rungs that keep the ladder connected; the others serve the BET area.
   /// Variance of the BET area on the old ladder over that on the new one, the largest double where neighbors in the old
   /// ladder share no loadings at all.
@@ -260,7 +260,8 @@ export struct BETLadderPlacement
 /// the pressure, and that is where the monolayer point of a microporous material lies. Half of the rungs keep equal
 /// overlap from the lowest to the highest pressure. Each of the others goes to where it adds most to the
 /// precision of the loading at the monolayer point (which moves with the isotherm), by the asymptotic
-/// covariance of WHAM.
+/// covariance of WHAM. The point is the one that `fitNitrogenBET` accepts on the measured isotherm, and the largest
+/// maximum of n(1 - P/P0)^2 when that isotherm has no valid BET window.
 ///
 /// `histograms[i][N]` counts the loading N at `pressures[i]`. Returns nothing when the isotherm has no monolayer
 /// point inside the ladder, when `minimumOverlap` between neighbors takes all rungs, when the pressures are too close

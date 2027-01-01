@@ -191,6 +191,10 @@ The loading \f$n_m\f$ at the monolayer point has the variance
 \f$\mathbf{c}^T\mathbf{I}^{-1}\mathbf{c}\f$, with
 \f$\mathbf{c}=\partial n_m/\partial\ln\Pi\f$. This gradient includes the
 shift of the monolayer point itself, which dominates when the maximum is flat.
+The point is the one that the BET analysis accepts: the largest maximum inside a
+valid BET window. If the pores fill above the BET region, as in COF-5, \f$n(1-x)^2\f$
+can have a higher maximum after that step, which does not determine the area.
+If the isotherm has no valid window, WHAM uses the largest maximum of all.
 
 Half of the pressures keep equal overlap from the lowest to the highest
 pressure. The others are added one at a time, each where the variance of

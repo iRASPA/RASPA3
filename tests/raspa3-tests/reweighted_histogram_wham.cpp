@@ -733,6 +733,35 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, half_of_the_rungs_go_to_where_they_determine_the
   EXPECT_NEAR(std::log(measured / placement->varianceRatio), 0.0, 0.8);
 }
 
+// A BET isotherm (a monolayer of 50 molecules, C = 50) up to x = 0.22, where the pores fill to 105 molecules, as in
+// COF-5. Then n(1 - x)^2 has two maxima: 38.6 at the monolayer point, x = 0.13, and 55.6 after the step, at 0.25, where
+// no BET window is valid. The rungs go to the first one.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_ignores_a_higher_maximum_after_the_pores_have_filled)
+{
+  constexpr double p0 = 101325.0;
+  std::vector<double> logProbability{0.0};
+  for (std::size_t n = 0; n < 130; ++n)
+  {
+    const double loading = static_cast<double>(n) + 0.5;
+    double low = 0.0, high = 0.22;
+    while (high - low > 1.0e-12)
+    {
+      const double x = 0.5 * (low + high);
+      (50.0 * 50.0 * x / ((1.0 - x) * (1.0 + 49.0 * x)) < loading ? low : high) = x;
+    }
+    logProbability.push_back(logProbability.back() - std::log(high) - 0.6 * std::max(0.0, loading - 105.0));
+  }
+  const auto pressures = logSpaced(1.0e-3 * p0, p0, 24);
+  const auto placement =
+      placePressuresForBETArea(pressures, loadingHistograms(logProbability, pressures, p0, 1000000uz), p0, 0.02);
+  ASSERT_TRUE(placement);
+  EXPECT_NEAR(placement->monolayerPressure / p0, 0.13, 0.01);
+  auto between = [&](double low, double high)
+  { return std::ranges::count_if(placement->pressures, [&](double p) { return p > low * p0 && p < high * p0; }); };
+  EXPECT_GE(between(0.08, 0.20), 10);
+  EXPECT_LE(between(0.23, 0.40), 4);
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_bridges_loadings_that_were_not_visited)
 {
   constexpr double p0 = 101325.0;

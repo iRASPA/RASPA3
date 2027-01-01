@@ -2008,6 +2008,8 @@ std::optional<BETLadderPlacement> placePressuresForBETArea(std::span<const doubl
   // loading, d<N> / sigma = sigma d ln P. State points at equal distances have equal overlap.
   const std::size_t gridSize = 32uz * numberOfRungs;
   std::vector<double> grid(gridSize), length(gridSize);
+  std::vector<SimulatedIsothermPoint> isotherm;
+  isotherm.reserve(gridSize);
   std::size_t monolayer = 0;
   double largest = 0.0, previousDeviation = 0.0;
   for (std::size_t k = 0; k < gridSize; ++k)
@@ -2017,12 +2019,26 @@ std::optional<BETLadderPlacement> placePressuresForBETArea(std::span<const doubl
     const double deviation = std::sqrt(variance);
     if (k) length[k] = length[k - 1uz] + 0.5 * (deviation + previousDeviation) * (grid[k] - grid[k - 1uz]);
     previousDeviation = deviation;
+    isotherm.push_back({saturationPressure * std::exp(grid[k]), mean});
     const double free = std::max(0.0, 1.0 - std::exp(grid[k]));
     if (mean * free * free > largest)
     {
       largest = mean * free * free;
       monolayer = k;
     }
+  }
+  // The largest maximum of all is not always the monolayer point, which is the largest one inside a valid BET window.
+  // In COF-5 the pores fill above the BET region, and n(1 - x)^2 is higher after that step (155 at x = 0.25) than at
+  // the monolayer point (124 at x = 0.12): half of the rungs went to the wrong one, and none of six model runs reached
+  // 1 % in 300,000 cycles. The analysis that gives the area also gives the point, for any scale of the loading and the
+  // area. An isotherm without a valid window keeps the largest maximum.
+  const auto bet = fitNitrogenBET(
+      isotherm, 1.0, 1.0, {.crossSection = 1.0, .liquidVolume = 1.0, .saturationPressure = saturationPressure});
+  if (bet.monolayerPoint)
+  {
+    const double position =
+        (std::log(bet.monolayerPoint->relativePressure) - present.front()) / (present.back() - present.front());
+    monolayer = static_cast<std::size_t>(std::lround(position * static_cast<double>(gridSize - 1uz)));
   }
   if (monolayer == 0uz || monolayer + 1uz >= gridSize || !(length.back() > 0.0)) return std::nullopt;
   auto equalOverlap = [&](std::size_t intervals)
