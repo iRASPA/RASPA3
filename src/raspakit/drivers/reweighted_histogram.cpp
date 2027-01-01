@@ -2226,8 +2226,8 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                                           : numberOfCycles;
   if (automatic) writeAutomaticEquilibration();
   if (autoProduction && outputJson["output"].contains("terminationReason"))
-    std::print(stream, "WARNING: WHAM stopped after {} cycles (NoValidBETWindow). BET precision was not established.\n",
-               numberOfProductionCycles);
+    std::print(stream, "{}",
+               noBETAreaConclusion("WHAM", numberOfProductionCycles, outputJson["output"]["productionChecks"].back()));
   else if (autoProduction && successfulChecks < 2uz)
     std::print(stream,
                "WARNING: WHAM reached the production limit of {} cycles without two consecutive precision passes.\n",
@@ -2490,8 +2490,8 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
                                                  prior->at("loadingConverged") == true);
     if (persistent && loadingReady)
     {
-      check["terminationReason"] = "NoValidBETWindow";
-      output["terminationReason"] = "NoValidBETWindow";
+      check["terminationReason"] = noBETAreaReason(check);
+      output["terminationReason"] = noBETAreaReason(check);
     }
     check["betValid"] = valid;
     // The error of a single check comes from five blocks and scatters by a third itself, and a run that stops where it
@@ -2538,7 +2538,7 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   outputJson["output"]["productionConverged"] = converged;
   std::print(stream, "WHAM production check at {} cycles: {} consecutive passes\n", cycles, successfulChecks);
   if (check.contains("betStatus"))
-    std::print(stream, "    BET status  {} ({} consecutive stable checks without a valid window)\n",
+    std::print(stream, "    BET status  {} ({} consecutive stable checks without a BET area)\n",
                check.at("betStatus").get<std::string>(), check.at("invalidBETChecks").get<std::size_t>());
   if (check.contains("betPooledRelativeAreaError"))
     std::print(stream,

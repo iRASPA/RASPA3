@@ -636,16 +636,19 @@ TEST(TMMC_SWAP_MODEL, a_scout_that_did_not_settle_leads_to_the_end_of_the_pores)
   EXPECT_LE(driver.maxMacrostate, full + 2);
 }
 
-// Attraction between the molecules turns the isotherm into a step at a tenth of the saturation pressure, as in
-// IRMOF-10, and there is no valid BET window. The production ends when that holds within the error. It does not wait
-// for every block to have all the steps by itself, or for loadings that no window depends on. With a limit on the
-// errors of the loadings, and all blocks connected, this run took 210,000 cycles.
-TEST(TMMC_SWAP_MODEL, the_production_ends_when_the_isotherm_has_no_bet_window_within_its_error)
+namespace
 {
-  ScopedDirectory scratch("tmmc_swap_model_no_window");
-  const auto model =
-      makeModel(200, [](double occupancy) { return logit(occupancy) - 3.6 * (occupancy - 0.5) + std::log(0.1); });
-  System system = makeSystem(200);
+// The end of a run for the BET area of a model isotherm with a range that is known.
+struct ProductionEnd
+{
+  std::string reason, report;
+  bool converged{};
+  std::size_t cycles{};
+};
+ProductionEnd endOfBETProduction(std::string_view name, const SwapModel& model, std::size_t maximum)
+{
+  ScopedDirectory scratch(name);
+  System system = makeSystem(maximum);
   Component component = system.components[0];
   component.fugacityCoefficient = 1.0;
   component.fugacityCoefficientGiven = true;
@@ -656,7 +659,7 @@ TEST(TMMC_SWAP_MODEL, the_production_ends_when_the_isotherm_has_no_bet_window_wi
                             {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, true)}, int3(1, 1, 1));
   System pores(system.forceField, std::nullopt, false, 87.302, 101325.0, 1.0, {framework}, {component}, {}, {0}, 5);
   pores.tmmc.minMacrostate = 0;
-  pores.tmmc.maxMacrostate = 200;
+  pores.tmmc.maxMacrostate = maximum;
   auto parameters = makeParameters(16);
   parameters.computeBET = true;
   parameters.targetRelativeBETAreaError = 0.01;
@@ -665,8 +668,51 @@ TEST(TMMC_SWAP_MODEL, the_production_ends_when_the_isotherm_has_no_bet_window_wi
   ParallelTMMC driver(std::move(pores), {87.302}, parameters);
   driver.swapModel = model;
   driver.run();
-  const auto& output = driver.outputJson.at("output").at("tmmc");
-  EXPECT_EQ(output.value("terminationReason", ""), "NoValidBETWindow");
-  EXPECT_FALSE(driver.productionConverged);
-  EXPECT_LE(driver.numberOfProductionCycles, 60000uz);
+  std::flush(driver.stream);
+  std::ifstream report("output/output.parallel_tmmc.txt");
+  return {driver.outputJson.at("output").at("tmmc").value("terminationReason", ""),
+          {std::istreambuf_iterator<char>(report), {}},
+          driver.productionConverged,
+          driver.numberOfProductionCycles};
+}
+}  // namespace
+
+// Attraction between the molecules turns the isotherm into a step at a tenth of the saturation pressure, as in
+// IRMOF-10, and there is no valid BET window. The production ends when that holds within the error. It does not wait
+// for every block to have all the steps by itself, or for loadings that no window depends on. With a limit on the
+// errors of the loadings, and all blocks connected, this run took 210,000 cycles.
+TEST(TMMC_SWAP_MODEL, the_production_ends_when_the_isotherm_has_no_bet_window_within_its_error)
+{
+  const auto model =
+      makeModel(200, [](double occupancy) { return logit(occupancy) - 3.6 * (occupancy - 0.5) + std::log(0.1); });
+  const auto end = endOfBETProduction("tmmc_swap_model_no_window", model, 200);
+  EXPECT_EQ(end.reason, "NoValidBETWindow");
+  EXPECT_FALSE(end.converged);
+  EXPECT_LE(end.cycles, 60000uz);
+}
+
+// As in IRMOF-16: strong sites and a weak surface in pores that fill at a fifth of the saturation pressure, before the
+// surface holds a monolayer. Thousands of windows meet the criteria and none of them has the monolayer point. That
+// there is no BET area is the result of the run. It was reported with a warning, and with "NoValidBETWindow".
+TEST(TMMC_SWAP_MODEL, an_isotherm_without_a_monolayer_point_is_reported_as_a_result)
+{
+  const auto model = makeModel(130,
+                               [](double occupancy)
+                               {
+                                 double low = 0.0, high = 0.2;
+                                 while (high - low > 1e-12)
+                                 {
+                                   const double x = 0.5 * (low + high);
+                                   const double loading =
+                                       133.0 * (0.3 * 55.0 * x / (1.0 + 55.0 * x) + 0.7 * x / (1.0 - x));
+                                   (loading < 130.0 * occupancy ? low : high) = x;
+                                 }
+                                 return std::log(high);
+                               });
+  const auto end = endOfBETProduction("tmmc_swap_model_no_monolayer", model, 130);
+  EXPECT_EQ(end.reason, "NoMonolayerPoint");
+  EXPECT_FALSE(end.converged);
+  EXPECT_TRUE(end.report.contains("the isotherm has no BET area (NoMonolayerPoint)"));
+  EXPECT_FALSE(end.report.contains("NoValidBETWindow"));
+  EXPECT_FALSE(end.report.contains("WARNING: TMMC"));
 }

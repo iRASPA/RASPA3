@@ -148,6 +148,20 @@ double twoSites(double occupancy, double strong, double logStrong, double logWea
   return low;
 }
 
+// The logarithm of P / P0 at a loading, for strong sites and a weak surface in pores that fill at x = 0.2, before the
+// surface holds a monolayer: n(1 - x)^2 rises up to the step. There are thousands of windows below it that meet the
+// criteria, as there are hundreds in IRMOF-16, and the maximum after the step is in none of them.
+double filledBeforeTheMonolayer(double loading)
+{
+  double low = 0.0, high = 0.2;
+  while (high - low > 1e-12)
+  {
+    const double x = 0.5 * (low + high);
+    (133.0 * (0.3 * 55.0 * x / (1.0 + 55.0 * x) + 0.7 * x / (1.0 - x)) < loading ? low : high) = x;
+  }
+  return std::log(high);
+}
+
 // The acceptances of the TMMC model. Above an occupancy of 'limit' the pores resist; the second packing does so later,
 // and has a free energy of 'cost' to begin with.
 PackingModel makeModel(std::size_t maximum, const std::function<double(double)>& logFugacity, double switchRate = 0.0,
@@ -178,7 +192,8 @@ struct Outcome
 {
   double area{}, error{}, exact{}, monolayerPressure{};
   bool converged{};
-  std::string termination{};
+  std::string termination{}, report{};
+  std::string exactStatus{};
   std::size_t equilibration{}, production{};
   std::vector<double> pressures;
   nlohmann::json refinements;
@@ -254,6 +269,9 @@ Outcome runModel(const PackingModel& model, const Settings& settings)
   outcome.termination = output.value("terminationReason", "");
   outcome.equilibration = driver.numberOfEquilibrationCycles;
   outcome.production = driver.numberOfProductionCycles;
+  std::flush(driver.stream);
+  std::ifstream report("output/output.reweighted_histogram.txt");
+  outcome.report.assign(std::istreambuf_iterator<char>(report), {});
   const auto& check = output.at("productionChecks").back();
   outcome.area = check.value("betArea", 0.0);
   outcome.error = outcome.area * check.value("betPooledRelativeAreaError", 0.0);
@@ -271,6 +289,7 @@ Outcome runModel(const PackingModel& model, const Settings& settings)
   const auto bet = fitNitrogenBET(exact, front.framework->unitCellMass, front.simulationBox.volume,
                                   requireBETProbeProperties(front.components[0]));
   outcome.exact = bet.gravimetricArea;
+  outcome.exactStatus = bet.betStatus();
   if (bet.monolayerPoint) outcome.monolayerPressure = bet.monolayerPoint->relativePressure * saturationPressure;
   return outcome;
 }
@@ -363,4 +382,23 @@ TEST(WHAM_SWAP_MODEL, stops_when_the_isotherm_has_no_bet_window_within_its_error
   EXPECT_FALSE(outcome.converged);
   EXPECT_EQ(outcome.termination, "NoValidBETWindow");
   EXPECT_LE(outcome.production, 50000uz);
+}
+
+// Windows that meet the criteria are no reason to go on when none of them has the monolayer point, as in IRMOF-16. The
+// run ended with "NoValidBETWindow" then, next to a BET status "NoMonolayerPoint", and with a warning, although that
+// there is no BET area is its result.
+TEST(WHAM_SWAP_MODEL, reports_an_isotherm_without_a_monolayer_point_as_a_result)
+{
+  const auto model =
+      makeModel(130, [](double occupancy) { return filledBeforeTheMonolayer(130.0 * occupancy); });
+  const Outcome outcome = runModel(model, {.replicas = 24, .seed = 1});
+
+  ASSERT_EQ(outcome.exactStatus, "NoMonolayerPoint");
+  EXPECT_FALSE(outcome.converged);
+  EXPECT_EQ(outcome.termination, "NoMonolayerPoint");
+  // (it ends by itself: eight seeds took 50,000 to 120,000 cycles until this held within the error)
+  EXPECT_LT(outcome.production, 300000uz);
+  EXPECT_TRUE(outcome.report.contains("the isotherm has no BET area (NoMonolayerPoint)"));
+  EXPECT_FALSE(outcome.report.contains("NoValidBETWindow"));
+  EXPECT_FALSE(outcome.report.contains("WARNING: WHAM"));
 }

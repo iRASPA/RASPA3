@@ -4003,6 +4003,27 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, a_missing_bet_window_counts_in_consecutive_check
   EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
 }
 
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_reason_to_end_without_a_bet_area_follows_the_status_of_the_fit)
+{
+  nlohmann::json check = {{"betStatus", "NoMonolayerPoint"}, {"invalidBETChecks", 3}};
+  EXPECT_EQ(noBETAreaReason(check), "NoMonolayerPoint");
+  auto report = noBETAreaConclusion("TMMC", 50000uz, check);
+  EXPECT_TRUE(report.starts_with("TMMC finished after 50000 cycles: the isotherm has no BET area (NoMonolayerPoint).\n"))
+      << report;
+  EXPECT_TRUE(report.contains("none of them contains a maximum of n(1-x)^2")) << report;
+  EXPECT_TRUE(report.contains("3 consecutive checks")) << report;
+  // (every other status means that no window meets the criteria)
+  for (const std::string status : {"CondensationLimited", "PlateauFallback", "Inconsistent", "Unavailable"})
+  {
+    check["betStatus"] = status;
+    EXPECT_EQ(noBETAreaReason(check), "NoValidBETWindow");
+    report = noBETAreaConclusion("WHAM", 30000uz, check);
+    EXPECT_TRUE(report.contains("no BET area (NoValidBETWindow)")) << report;
+    EXPECT_TRUE(report.contains("No pressure window meets the BET criteria (BET status " + status + ")")) << report;
+    EXPECT_FALSE(report.contains("WARNING")) << report;
+  }
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, bet_only_confirms_across_restart_and_requires_stable_area)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

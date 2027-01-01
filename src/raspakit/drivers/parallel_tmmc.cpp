@@ -8692,7 +8692,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
                    completedCycles, bet.fit.gravimetricArea, bet.error, bet.relativeError, *betTarget, bet.passes);
       }
       else
-        std::print(stream, "BET at cycle {}: {} ({} consecutive stable checks without a valid window). "
+        std::print(stream, "BET at cycle {}: {} ({} consecutive stable checks without a BET area). "
                            "Precision requires connected samples and a monolayer point in every block.\n",
                    completedCycles, status.value("betStatus", "Incomplete"), status.at("invalidBETChecks").get<std::size_t>());
     }
@@ -8715,9 +8715,9 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
   }
   if (persistentInvalid && readyExceptBET && !productionRangeInsufficient)
   {
-    output["terminationReason"] = "NoValidBETWindow";
     auto& check = output["productionChecks"][0];
-    check["terminationReason"] = "NoValidBETWindow";
+    output["terminationReason"] = noBETAreaReason(check);
+    check["terminationReason"] = noBETAreaReason(check);
     check["walkersToExtend"] = 0uz;
     check["walkerIds"].clear();
     output["productionCheckHistory"][0].back() = check;
@@ -9536,8 +9536,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       std::print(stream, "WARNING: production stopped at cycle {}. Frozen ceiling is too low. "
                          "Repeat equilibration with a larger maximum.\n", numberOfProductionCycles);
     else if (outputJson["output"]["tmmc"].contains("terminationReason"))
-      std::print(stream, "WARNING: TMMC stopped after {} cycles (NoValidBETWindow). BET precision was not established.\n",
-                 numberOfProductionCycles);
+      std::print(stream, "{}",
+                 noBETAreaConclusion("TMMC", numberOfProductionCycles,
+                                     outputJson["output"]["tmmc"]["productionChecks"][0]));
     else if (!productionConverged)
       std::print(stream,
                  "WARNING: automatic production reached {} cycles without convergence. Check coverage, overlap, "

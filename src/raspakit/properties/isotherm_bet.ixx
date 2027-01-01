@@ -85,6 +85,14 @@ export void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet);
 /// Count only consecutive checks with the same non-valid fit status and estimator, without a window within the error.
 export bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bool eligible);
 
+/// Why a run ends when `persistentInvalidBET` holds for \p check: "NoMonolayerPoint" when windows meet the criteria but
+/// none of them contains the monolayer point, and "NoValidBETWindow" when no window meets them.
+export std::string_view noBETAreaReason(const nlohmann::json& check);
+
+/// The report of a run of \p method that ended for this reason. It is a result and not a failure: more sampling would
+/// not give the isotherm a BET area.
+export std::string noBETAreaConclusion(std::string_view method, std::size_t cycles, const nlohmann::json& check);
+
 /// Write the Rouquerol/BET numbers (area, n_m, C, window, Gurvich, t-plot) to a report stream.
 /// Optional block confidence-interval errors print next to the area / n_m / C when provided.
 export void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,

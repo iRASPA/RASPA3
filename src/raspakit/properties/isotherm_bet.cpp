@@ -251,6 +251,27 @@ bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bo
   return count >= 3uz;
 }
 
+std::string_view noBETAreaReason(const nlohmann::json& check)
+{
+  return check.value("betStatus", "") == "NoMonolayerPoint" ? "NoMonolayerPoint" : "NoValidBETWindow";
+}
+
+std::string noBETAreaConclusion(std::string_view method, std::size_t cycles, const nlohmann::json& check)
+{
+  const auto reason = noBETAreaReason(check);
+  const auto status = check.value("betStatus", "");
+  return std::format(
+      "{} finished after {} cycles: the isotherm has no BET area ({}).\n"
+      "    {}\n"
+      "    {} consecutive checks agree on this, each also at the edges of the 95% confidence interval of the isotherm.\n"
+      "    An area that is reported below is a diagnostic only.\n",
+      method, cycles, reason,
+      reason == "NoMonolayerPoint"
+          ? "Pressure windows meet the BET criteria, but none of them contains a maximum of n(1-x)^2."
+          : std::format("No pressure window meets the BET criteria (BET status {}).", status),
+      check.value("invalidBETChecks", 0uz));
+}
+
 static void writePostWindow(std::ostream& stream, const BETSurfaceArea& bet, std::string_view indent)
 {
   if (!bet.postWindow) return;

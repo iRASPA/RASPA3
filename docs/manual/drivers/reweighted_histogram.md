@@ -452,9 +452,12 @@ leaves the warning off even on heterogeneous surfaces. The warning changes
 neither `betStatus` nor the fit, its uncertainty or production stopping.
 
 After three consecutive complete checks with the same non-valid status,
-automatic production can stop with `terminationReason` set to
-`NoValidBETWindow` and `productionConverged` set to `false`.
-A check counts if the isotherm has no valid window and no isotherm at the edge
+automatic production can end with the result that the isotherm has no BET area.
+`terminationReason` is then `NoMonolayerPoint` when windows pass and none of
+them contains a maximum of $n(1-x)^2$, as in the status, and `NoValidBETWindow`
+when no window passes. `productionConverged` is `false` in both cases, because
+there is no area whose precision could reach the target.
+A check counts if the isotherm has no BET area and no isotherm at the edge
 of its 95% confidence interval has one either (`noBETWindowWithinError`). Every
 leave-one-out isotherm of the block jackknife gives two of these: its deviation
 from the pooled isotherm, in both directions, scaled to that interval. Loadings
