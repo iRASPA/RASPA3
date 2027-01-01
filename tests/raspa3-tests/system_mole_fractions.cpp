@@ -7,6 +7,7 @@ import forcefield;
 import component;
 import system;
 import simulationbox;
+import units;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import randomnumbers;
@@ -157,9 +158,93 @@ TEST(SYSTEM_MOLE_FRACTIONS, a_cfcmc_pair_swap_named_on_both_ions_is_one_pair)
     const System system = makeSystem({cation, anion});
     EXPECT_TRUE(system.componentDrivesPairSwapLambda(0, move));
     EXPECT_FALSE(system.componentDrivesPairSwapLambda(1, move));
+    EXPECT_DOUBLE_EQ(system.components[0].molFraction, 1.0);
+    EXPECT_DOUBLE_EQ(system.components[1].molFraction, 1.0);
 
     Component silentCation = makeComponent(forceField, "cation", false, 1.0);
     EXPECT_THROW((void)makeSystem({silentCation, anion}), std::runtime_error);
+  }
+}
+
+// A pair swap named on both ions is the salt once, as when it is named on the first ion alone. Each ion was taken for
+// the driver of a pair of its own and had half of the gas phase: the product f_A f_B of the pair moves was a quarter of
+// that of the salt.
+TEST(SYSTEM_MOLE_FRACTIONS, a_pair_swap_named_on_both_ions_counts_the_salt_once)
+{
+  const ForceField forceField = makeForceField();
+  for (const Move::Types move : {Move::Types::PairSwap, Move::Types::PairSwapCBMC, Move::Types::PairSwapCFCMC,
+                                 Move::Types::PairSwapCBCFCMC})
+  {
+    SCOPED_TRACE(std::to_underlying(move));
+    auto ion = [&](std::string name, std::optional<std::size_t> partner, double molFraction)
+    {
+      Component component = makeComponent(forceField, std::move(name), false, molFraction);
+      if (partner)
+      {
+        component.mc_moves_probabilities.setProbability(move, 1.0);
+        component.pairComponentId = partner;
+        component.maximumPairDistance = 5.0;
+      }
+      return component;
+    };
+    for (const double given : {1.0, 0.0})
+    {
+      const System salt = makeSystem({ion("cation", 1uz, given), ion("anion", 0uz, given)});
+      EXPECT_DOUBLE_EQ(salt.components[0].molFraction, 1.0);
+      EXPECT_DOUBLE_EQ(salt.components[1].molFraction, 1.0);
+      EXPECT_EQ(salt.swappableComponents, (std::vector<std::size_t>{0, 1}));
+    }
+    // next to a gas, and with the gas listed between the two ions
+    const System mixture = makeSystem(
+        {ion("cation", 1uz, 1.0), ion("anion", 0uz, 1.0), makeComponent(forceField, "co2", true, 1.0)});
+    for (const Component& component : mixture.components) EXPECT_DOUBLE_EQ(component.molFraction, 0.5);
+    const System apart = makeSystem(
+        {ion("cation", 2uz, 1.0), makeComponent(forceField, "co2", true, 3.0), ion("anion", 0uz, 1.0)});
+    EXPECT_DOUBLE_EQ(apart.components[0].molFraction, 0.25);
+    EXPECT_DOUBLE_EQ(apart.components[1].molFraction, 0.75);
+    EXPECT_DOUBLE_EQ(apart.components[2].molFraction, 0.25);
+
+    // from chemical potentials: both ions have the mean of theirs, and the reservoir holds the salt once
+    const double beta = 1.0 / (Units::KB * 300.0);
+    std::vector<Component> components = mixture.components;
+    components[0].chemicalPotential = -10.0 / beta;
+    components[1].chemicalPotential = -12.0 / beta;
+    components[2].chemicalPotential = -11.0 / beta;
+    const double pressure = System::imposeChemicalPotentials(components, 300.0);
+    EXPECT_NEAR(beta * pressure, 2.0 * std::exp(-11.0), 1.0e-12);
+    for (const Component& component : components) EXPECT_NEAR(component.molFraction, 0.5, 1.0e-12);
+
+    // an ion that is the partner in one pair and names another: two salts through one component
+    EXPECT_THROW((void)makeSystem({ion("sodium", 1uz, 1.0), ion("chloride", 2uz, 1.0), ion("potassium", 1uz, 1.0)}),
+                 std::runtime_error);
+  }
+}
+
+// The first ion of a pair performs its swaps. A pair swap of whole molecules that is named on the second ion alone did
+// nothing at all, without a word, as the CFCMC ones would have: it is refused by name as well. So is one that the first
+// ion names for another move only.
+TEST(SYSTEM_MOLE_FRACTIONS, a_pair_swap_named_on_the_second_ion_alone_is_refused)
+{
+  const ForceField forceField = makeForceField();
+  for (const Move::Types move : {Move::Types::PairSwap, Move::Types::PairSwapCBMC, Move::Types::PairSwapCFCMC,
+                                 Move::Types::PairSwapCBCFCMC})
+  {
+    SCOPED_TRACE(std::to_underlying(move));
+    Component cation = makeComponent(forceField, "cation", false, 1.0);
+    Component anion = makeComponent(forceField, "anion", false, 1.0);
+    anion.mc_moves_probabilities.setProbability(move, 1.0);
+    anion.pairComponentId = 0;
+    anion.maximumPairDistance = 5.0;
+    EXPECT_THROW((void)makeSystem({cation, anion}), std::runtime_error);
+    // (its partner names the pair, and not the move)
+    cation.pairComponentId = 1;
+    cation.maximumPairDistance = 5.0;
+    EXPECT_THROW((void)makeSystem({cation, anion}), std::runtime_error);
+    cation.mc_moves_probabilities.setProbability(
+        move == Move::Types::PairSwap ? Move::Types::PairSwapCBMC : Move::Types::PairSwap, 1.0);
+    EXPECT_THROW((void)makeSystem({cation, anion}), std::runtime_error);
+    cation.mc_moves_probabilities.setProbability(move, 1.0);
+    EXPECT_NO_THROW((void)makeSystem({cation, anion}));
   }
 }
 

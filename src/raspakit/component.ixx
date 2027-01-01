@@ -1073,9 +1073,10 @@ export struct Component
 
   std::string repr() const;
 
-  /// For each component the driver of the pair swap it is the partner ion of, if any. The two ions are one species
-  /// of the bulk fluid, the salt: both carry its mole fraction, which counts once (System::rescaleMolarFractions, the
-  /// mixture of EquationOfState).
+  /// For each component the driver of the pair swap it is the partner ion of, if any. The driver is the ion with the
+  /// lower index, whether the move is named on that ion or on both. The two ions are one species of the bulk fluid,
+  /// the salt: both carry its mole fraction, which counts once (System::rescaleMolarFractions, the mixture of
+  /// EquationOfState).
   static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components);
 
   static Component makeMethane(const ForceField &forceField, std::size_t id = 0);

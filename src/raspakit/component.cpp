@@ -5261,7 +5261,11 @@ std::vector<std::optional<std::size_t>> Component::pairSwapDriverOf(std::span<co
   // The partner ion of a pair swap is one species with its driver (the salt): the pair moves use the product
   // f_A f_B, and both carry the salt's fraction. The partner therefore takes the driver's fraction and does
   // not count in the normalization (counting it halved both fugacities of a salt inserted alone).
+  // The driver is the ion with the lower index, the one that performs the moves, whichever ion names the move. A
+  // pair that is named on both ions is still one pair: each was taken for a driver of its own, neither for a partner,
+  // so that the salt was counted twice after all and its fugacity product was a quarter of what it should be.
   std::vector<std::optional<std::size_t>> pairDriverOf(components.size());
+  std::vector<std::optional<std::size_t>> otherIonOf(components.size());
   auto drivesPairSwap = [](const Component& component)
   {
     return component.mc_moves_probabilities.getProbability(Move::Types::PairSwap) > 0.0 ||
@@ -5274,18 +5278,21 @@ std::vector<std::optional<std::size_t>> Component::pairSwapDriverOf(std::span<co
     const Component& component = components[componentId];
     if (!component.pairComponentId.has_value() || !drivesPairSwap(component)) continue;
     const std::size_t partner = component.pairComponentId.value();
-    if (partner < components.size() && partner != componentId && !drivesPairSwap(components[partner]))
+    if (partner >= components.size() || partner == componentId) continue;
+    const auto [driver, follower] = std::minmax({componentId, partner});
+    // one fraction per salt: an ion of two pairs took the fraction of whichever was listed last
+    for (const auto& [ion, other] : {std::pair{driver, follower}, std::pair{follower, driver}})
     {
-      // one fraction per salt: a partner of two drivers took the fraction of whichever was listed last
-      if (pairDriverOf[partner].has_value() && pairDriverOf[partner].value() != componentId)
+      if (otherIonOf[ion].has_value() && otherIonOf[ion].value() != other)
       {
         throw std::runtime_error(std::format(
-            "[System]: component '{}' is the pair-swap partner of both '{}' and '{}'; it can carry the mole "
+            "[System]: component '{}' is in the pair swaps of both '{}' and '{}'; it can carry the mole "
             "fraction of one salt only. Give each pair a component of its own (the same molecule defined twice).\n",
-            components[partner].name, components[pairDriverOf[partner].value()].name, component.name));
+            components[ion].name, components[otherIonOf[ion].value()].name, components[other].name));
       }
-      pairDriverOf[partner] = componentId;
+      otherIonOf[ion] = other;
     }
+    pairDriverOf[follower] = driver;
   }
   return pairDriverOf;
 }

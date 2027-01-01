@@ -741,6 +741,88 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_keeps_a_ladder_that_it_can_not
   if (again) EXPECT_LT(again->varianceRatio, 1.1);
 }
 
+namespace
+{
+// ln Pi(N; P0) of a pore that fills in one step (a lattice gas with the attraction J of a mean field) next to strong
+// sites that are full before it.
+std::vector<double> condensingLogProbability(std::size_t sites, double logAffinity, double attraction,
+                                             std::size_t strong, double logStrongAffinity)
+{
+  auto logBinomial = [](std::size_t n, std::size_t k)
+  { return std::lgamma(n + 1.0) - std::lgamma(k + 1.0) - std::lgamma(n - k + 1.0); };
+  std::vector<double> result(sites + strong + 1uz);
+  for (std::size_t n = 0; n < result.size(); ++n)
+  {
+    std::vector<double> terms;
+    for (std::size_t k = n > sites ? n - sites : 0uz; k <= std::min(n, strong); ++k)
+    {
+      const double weak = static_cast<double>(n - k);
+      terms.push_back(logBinomial(strong, k) + static_cast<double>(k) * logStrongAffinity + logBinomial(sites, n - k) +
+                      weak * logAffinity + attraction * weak * weak / (2.0 * static_cast<double>(sites)));
+    }
+    const double largest = std::ranges::max(terms);
+    double sum = 0.0;
+    for (const double term : terms) sum += std::exp(term - largest);
+    result[n] = largest + std::log(sum);
+  }
+  return result;
+}
+}  // namespace
+
+// With a condensation step between two pressures the two sides of the ladder share as little as 1e-20 of their
+// loadings. The variance of the BET area on such a ladder was lost in rounding: NaN, negative (the placement was then
+// refused and the ladder with the gap kept), or too small by any factor. The ratios to compare with are from the same
+// equations in 120 decimal digits.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_measures_a_ladder_with_a_gap)
+{
+  constexpr double p0 = 101325.0;
+  struct Case
+  {
+    std::size_t sites;
+    double logAffinity, attraction;
+    std::size_t strong;
+    double logStrongAffinity;
+    std::size_t rungs;
+    double ratio;
+  };
+  for (const Case& pore : {Case{200, 2.0, 8.0, 20, 12.0, 8, 5.182e17}, Case{400, 1.0, 8.0, 40, 10.0, 16, 4.617e15},
+                           Case{400, 2.0, 8.0, 20, 12.0, 12, 1.953e7}, Case{1000, 1.0, 8.0, 40, 10.0, 24, 1.386e13},
+                           // the step plays no part where the monolayer point is well away from it
+                           Case{100, 3.0, 6.0, 0, 0.0, 8, 3.300}, Case{100, 3.0, 8.0, 0, 0.0, 16, 2.831},
+                           // and a ladder without a gap
+                           Case{400, 1.0, 8.0, 40, 10.0, 24, 31.98}})
+  {
+    SCOPED_TRACE(std::format("{} sites, {} rungs", pore.sites, pore.rungs));
+    const auto logProbability = condensingLogProbability(pore.sites, pore.logAffinity, pore.attraction, pore.strong,
+                                                         pore.logStrongAffinity);
+    const auto pressures = logSpaced(1.0, p0, pore.rungs);
+    const auto placement =
+        placePressuresForBETArea(pressures, loadingHistograms(logProbability, pressures, p0, 1000000uz), p0, 0.02);
+    ASSERT_TRUE(placement);
+    EXPECT_NEAR(std::log(placement->varianceRatio / pore.ratio), 0.0, 0.01);
+    EXPECT_EQ(placement->pressures.size(), pressures.size());
+    EXPECT_TRUE(std::ranges::adjacent_find(placement->pressures, std::ranges::greater_equal{}) ==
+                placement->pressures.end());
+  }
+}
+
+// Pressures that lie within 1e-8 of one another, around the monolayer point: every candidate coincides with a rung that
+// is there already, and the first of an empty list was read and erased. (The loadings of four sites that are half full
+// have var(N) / n = 1/2 = 2x / (1 - x) at x = 0.2, which is the condition for the largest n(1 - x)^2. The measured
+// point is next to that, as the ratios of the probabilities are solved to 1e-6.)
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_bet_placement_needs_room_between_the_pressures)
+{
+  constexpr double p0 = 101325.0;
+  const std::vector<std::vector<std::size_t>> histograms(16, {1000uz, 4000uz, 6000uz, 4000uz, 1000uz});
+  for (const double width : {1.0e-8, 3.0e-9})
+    for (int step = -400; step <= 400; ++step)
+    {
+      const double middle = 0.2 * p0 * (1.0 + 0.5 * width * static_cast<double>(step));
+      const auto pressures = logSpaced(middle * (1.0 - 0.5 * width), middle * (1.0 + 0.5 * width), 16);
+      EXPECT_FALSE(placePressuresForBETArea(pressures, histograms, p0, 0.02)) << width << " " << step;
+    }
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, preisotherm_keeps_langmuir_when_probes_match)
 {
   const double nSat = 23.0;

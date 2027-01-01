@@ -1885,42 +1885,29 @@ LoadingDistribution measuredLoadingDistribution(std::span<const double> logPress
   return distribution;
 }
 
-// Gaussian elimination with partial pivoting; the matrix is stored by rows and overwritten.
-std::vector<double> solveLinearSystem(std::vector<double> matrix, std::vector<double> rhs)
-{
-  const std::size_t n = rhs.size();
-  for (std::size_t column = 0; column < n; ++column)
-  {
-    std::size_t pivot = column;
-    for (std::size_t row = column + 1; row < n; ++row)
-      if (std::abs(matrix[row * n + column]) > std::abs(matrix[pivot * n + column])) pivot = row;
-    if (pivot != column)
-    {
-      std::swap_ranges(matrix.begin() + static_cast<std::ptrdiff_t>(pivot * n),
-                       matrix.begin() + static_cast<std::ptrdiff_t>((pivot + 1) * n),
-                       matrix.begin() + static_cast<std::ptrdiff_t>(column * n));
-      std::swap(rhs[pivot], rhs[column]);
-    }
-    for (std::size_t row = column + 1; row < n; ++row)
-    {
-      const double factor = matrix[row * n + column] / matrix[column * n + column];
-      for (std::size_t k = column; k < n; ++k) matrix[row * n + k] -= factor * matrix[column * n + k];
-      rhs[row] -= factor * rhs[column];
-    }
-  }
-  for (std::size_t row = n; row-- > 0;)
-  {
-    for (std::size_t k = row + 1; k < n; ++k) rhs[row] -= matrix[row * n + k] * rhs[k];
-    rhs[row] /= matrix[row * n + row];
-  }
-  return rhs;
-}
-
 // WHAM measures ln Pi with the information I = sum_i (diag(p_i) - p_i p_i^T) per sample of every state point. For a
 // property with the gradient c, z = I^-1 c gives its variance c.z, and an extra state point j lowers it in
 // proportion to the variance of z(N) under p_j. (I has rank loadings - 1: a constant in ln Pi is free, as the elements
-// of c add up to zero.) The Woodbury identity reduces the solution to one equation per state point.
-std::vector<double> informationSolve(const std::vector<std::vector<double>>& states, std::span<const double> gradient)
+// of c add up to zero.)
+struct InformationSolution
+{
+  std::vector<double> z;
+  double variance{0.0};
+};
+
+// The Woodbury identity reduces the solution to one equation per state point, L w = r with r_i = sum_N p_i c / D and
+// D = sum_i p_i. L is the Laplacian of the graph that connects the state points i and j by the samples they share,
+// a_ij = sum_N p_i p_j / D: what is off the diagonal is -a_ij and every row adds up to zero. The state points are
+// eliminated one by one, and the diagonal is taken as the sum of the a_ij that are left (Grassmann, Taksar and Heyman),
+// so that nothing is subtracted and every pivot has all its digits, however little two groups of state points share.
+// Written as 1 - a_ii the diagonal has no digits left once they share less than 1e-16, as on the two sides of a
+// condensation step between two pressures: the variance on such a ladder came out as NaN, or negative
+// (-5.5e10 times that of the new ladder in place of 4.6e15), and the ladder with the gap was kept.
+//
+// Nothing is returned where two groups of state points share no samples at all: the ratio of their probabilities is not
+// measured.
+std::optional<InformationSolution> informationSolve(const std::vector<std::vector<double>>& states,
+                                                    std::span<const double> gradient)
 {
   const std::size_t m = states.size();
   const std::size_t size = gradient.size();
@@ -1930,38 +1917,52 @@ std::vector<double> informationSolve(const std::vector<std::vector<double>>& sta
   // (loadings that no state point visits: the probabilities underflow)
   auto divided = [&](double value, std::size_t k) { return diagonal[k] > 0.0 ? value / diagonal[k] : 0.0; };
 
-  std::vector<double> overlap(m * m), rhs(m);
+  std::vector<double> shared(m * m), right(m), pivot(m);
   for (std::size_t i = 0; i < m; ++i)
   {
-    for (std::size_t j = 0; j <= i; ++j)
+    for (std::size_t j = 0; j < i; ++j)
     {
       double sum = 0.0;
       for (std::size_t k = 0; k < size; ++k) sum += states[i][k] * divided(states[j][k], k);
-      overlap[i * m + j] = overlap[j * m + i] = sum;
+      shared[i * m + j] = shared[j * m + i] = sum;
     }
-    for (std::size_t k = 0; k < size; ++k) rhs[i] += states[i][k] * divided(gradient[k], k);
+    for (std::size_t k = 0; k < size; ++k) right[i] += states[i][k] * divided(gradient[k], k);
   }
-  // project out the mean over the state points: the direction of the free constant
-  auto subtractMean = [m](auto&& element)
-  {
-    double mean = 0.0;
-    for (std::size_t i = 0; i < m; ++i) mean += element(i) / static_cast<double>(m);
-    for (std::size_t i = 0; i < m; ++i) element(i) -= mean;
-  };
-  for (std::size_t j = 0; j < m; ++j) subtractMean([&](std::size_t i) -> double& { return overlap[i * m + j]; });
-  subtractMean([&](std::size_t i) -> double& { return rhs[i]; });
-  for (std::size_t i = 0; i < m; ++i)
-    for (std::size_t j = 0; j < m; ++j) overlap[i * m + j] = (i == j ? 1.0 : 0.0) - overlap[i * m + j];
-  const std::vector<double> weights = solveLinearSystem(std::move(overlap), std::move(rhs));
 
-  std::vector<double> z(size);
+  InformationSolution solution;
+  for (std::size_t k = 0; k < size; ++k) solution.variance += gradient[k] * divided(gradient[k], k);
+  // (next to nothing counts as nothing: the squares below, divided by it, would leave the range of a double)
+  constexpr double smallest = 1.0e-150;
+  for (std::size_t n = m; n-- > 1;)
+  {
+    for (std::size_t j = 0; j < n; ++j) pivot[n] += shared[n * m + j];
+    if (!(pivot[n] > smallest)) return std::nullopt;
+    solution.variance += right[n] * right[n] / pivot[n];
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      const double part = shared[n * m + i] / pivot[n];
+      right[i] += part * right[n];
+      for (std::size_t j = 0; j < n; ++j)
+        if (j != i) shared[i * m + j] += part * shared[n * m + j];
+    }
+  }
+  // (the weight of the first state point is the free constant)
+  std::vector<double> weights(m);
+  for (std::size_t n = 1; n < m; ++n)
+  {
+    double sum = right[n];
+    for (std::size_t j = 0; j < n; ++j) sum += shared[n * m + j] * weights[j];
+    weights[n] = sum / pivot[n];
+  }
+
+  solution.z.resize(size);
   for (std::size_t k = 0; k < size; ++k)
   {
     double sum = gradient[k];
     for (std::size_t i = 0; i < m; ++i) sum += states[i][k] * weights[i];
-    z[k] = divided(sum, k);
+    solution.z[k] = divided(sum, k);
   }
-  return z;
+  return solution;
 }
 }  // namespace
 
@@ -2064,16 +2065,17 @@ std::optional<BETLadderPlacement> placePressuresForBETArea(std::span<const doubl
   std::erase_if(candidates, [&](double y)
                 { return std::ranges::any_of(ladder, [y](double rung) { return std::abs(rung - y) < 1.0e-9; }); });
   std::vector<std::vector<double>> candidateStates = distributions(candidates);
-  auto varianceOnLadder = [&](std::span<const double> z)
-  { return std::inner_product(z.begin(), z.end(), gradient.begin(), 0.0); };
   while (ladder.size() < numberOfRungs)
   {
-    const std::vector<double> z = informationSolve(states, gradient);
+    // (pressures so close together that every candidate coincides with a rung: there is nothing to choose from)
+    if (candidates.empty()) return std::nullopt;
+    const auto solution = informationSolve(states, gradient);
+    if (!solution) return std::nullopt;
     std::size_t best = 0;
     double most = -1.0;
     for (std::size_t j = 0; j < candidates.size(); ++j)
     {
-      const double gain = distribution.meanAndVariance(candidateStates[j], z).second;
+      const double gain = distribution.meanAndVariance(candidateStates[j], solution->z).second;
       if (gain > most)
       {
         most = gain;
@@ -2088,8 +2090,13 @@ std::optional<BETLadderPlacement> placePressuresForBETArea(std::span<const doubl
 
   BETLadderPlacement placement{.monolayerPressure = saturationPressure * std::exp(grid[monolayer]),
                                .overlapRungs = overlapRungs};
-  placement.varianceRatio = varianceOnLadder(informationSolve(distributions(present), gradient)) /
-                            varianceOnLadder(informationSolve(states, gradient));
+  // A present ladder in two parts that share nothing does not measure the isotherm across the gap, and a ladder that
+  // does is better without bound. (The largest double stands for that: an infinity has no defined comparison with
+  // finite-math optimizations, and no number in the JSON output.)
+  const auto before = informationSolve(distributions(present), gradient);
+  const auto after = informationSolve(states, gradient);
+  if (!after || !(after->variance > 0.0)) return std::nullopt;
+  placement.varianceRatio = before ? before->variance / after->variance : std::numeric_limits<double>::max();
   if (!(placement.varianceRatio > 1.0)) return std::nullopt;
   std::ranges::sort(ladder);
   for (const double y : ladder) placement.pressures.push_back(saturationPressure * std::exp(y));

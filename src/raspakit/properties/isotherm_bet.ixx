@@ -241,7 +241,9 @@ export struct BETLadderPlacement
   std::vector<double> pressures;       ///< The new ladder [Pa], strictly increasing, with the endpoints of the old one.
   double monolayerPressure{0.0};       ///< Where n(1 - P/P0)^2 is largest in the measured isotherm [Pa].
   std::size_t overlapRungs{0};         ///< Rungs that keep the ladder connected; the others serve the BET area.
-  double varianceRatio{0.0};           ///< Variance of the BET area on the old ladder over that on the new one.
+  /// Variance of the BET area on the old ladder over that on the new one, the largest double where neighbors in the old
+  /// ladder share no loadings at all.
+  double varianceRatio{0.0};
 };
 
 /// Place WHAM rungs where they lower the statistical error of the BET area, from the loadings measured on the
@@ -254,8 +256,8 @@ export struct BETLadderPlacement
 /// covariance of WHAM.
 ///
 /// `histograms[i][N]` counts the loading N at `pressures[i]`. Returns nothing when the isotherm has no monolayer
-/// point inside the ladder, when `minimumOverlap` between neighbors takes all rungs, and when the new ladder
-/// would not be more precise than the present one.
+/// point inside the ladder, when `minimumOverlap` between neighbors takes all rungs, when the pressures are too close
+/// together to place others between them, and when the new ladder would not be more precise than the present one.
 export std::optional<BETLadderPlacement> placePressuresForBETArea(
     std::span<const double> pressures, std::span<const std::vector<std::size_t>> histograms, double saturationPressure,
     double minimumOverlap);

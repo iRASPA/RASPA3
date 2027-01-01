@@ -458,8 +458,9 @@ void* CUDAContext::map(DeviceBuffer handle, std::size_t bytes, bool forWriting, 
   if (discard)
   {
     // the mirror keeps what the host wrote last; it may be written again once the upload of the previous unmap
-    // has passed (the kernels read the device copy, not the mirror)
-    if (buffer.uploadAtMark >= completedMark) finish();
+    // has passed (the kernels read the device copy, not the mirror), and so has a readback nobody waited for, which
+    // would still write into the mirror while the host does
+    if (buffer.uploadAtMark >= completedMark || buffer.readbackAtMark >= completedMark) finish();
   }
   else if (!forWriting && buffer.readbackBytes >= length && buffer.readbackAtMark < completedMark)
   {

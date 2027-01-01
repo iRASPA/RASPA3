@@ -620,3 +620,98 @@ TEST(cif_reader, a_placeholder_for_the_group_number_keeps_the_number_of_the_othe
   EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 225\n_symmetry_Int_Tables_number 221"),
             reference);
 }
+
+// A comment runs to the end of its line. After a comment of one word ('#', a banner '#=====', '#angstrom' behind a
+// value) the next line that holds something was dropped with it: an angle was 90 degrees again, the space group P 1, a
+// column of the atoms missing, an atom gone. Every line of this file is followed by such a comment in turn, with each
+// of the line ends, and behind the last line without one.
+TEST(cif_reader, a_comment_of_one_word_ends_at_its_own_line)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::vector<std::string> lines{"data_test",
+                                       "_cell_length_a 10.0",
+                                       "_cell_length_b 11.0",
+                                       "_cell_length_c 12.0",
+                                       "_cell_angle_alpha 90.0",
+                                       "_cell_angle_beta 101.0",
+                                       "_cell_angle_gamma 90.0",
+                                       "loop_",
+                                       "_symmetry_equiv_pos_as_xyz",
+                                       "'x, y, z'",
+                                       "'-x, -y, -z'",
+                                       "loop_",
+                                       "_atom_site_label",
+                                       "_atom_site_type_symbol",
+                                       "_atom_site_fract_x",
+                                       "_atom_site_fract_y",
+                                       "_atom_site_fract_z",
+                                       "Si1 Si 0.1 0.2 0.3",
+                                       "O1 O 0.4 0.5 0.6"};
+  const auto check = [&](const std::string& cif)
+  {
+    const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+    ASSERT_TRUE(parsed.has_value());
+    const auto& [simulationBox, hallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+    EXPECT_NEAR(simulationBox.lengthA, 10.0, 1.0e-12);
+    EXPECT_NEAR(simulationBox.lengthB, 11.0, 1.0e-12);
+    EXPECT_NEAR(simulationBox.lengthC, 12.0, 1.0e-12);
+    EXPECT_NEAR(simulationBox.angleBeta, 101.0 * std::numbers::pi / 180.0, 1.0e-12);
+    ASSERT_EQ(definedAtoms.size(), 2uz);
+    EXPECT_NEAR(definedAtoms[0].position.x, 0.1, 1.0e-12);
+    EXPECT_NEAR(definedAtoms[1].position.z, 0.6, 1.0e-12);
+    EXPECT_EQ(unitCellAtoms.size(), 4uz);
+  };
+  for (const std::string lineEnd : {"\n", "\r\n", "\r"})
+    for (const std::string comment : {"#", "#==========", "#angstrom", "# two words"})
+      for (std::size_t commented = 0; commented < lines.size(); ++commented)
+        for (const bool behind : {true, false})
+        {
+          SCOPED_TRACE(std::format("'{}' {} '{}'", comment, behind ? "behind" : "below", lines[commented]));
+          std::string cif;
+          for (std::size_t i = 0; i < lines.size(); ++i)
+          {
+            if (!cif.empty()) cif += lineEnd;
+            cif += lines[i];
+            if (i == commented) cif += (behind ? " " : lineEnd) + comment;
+          }
+          check(cif);
+        }
+  // and after every line at once
+  std::string cif;
+  for (const std::string& line : lines) cif += "#-----\n" + line + " #\n#\n";
+  check(cif);
+}
+
+// The Hermann-Mauguin symbol of an mmCIF file, '_symmetry.space_group_name_H-M': it was not read, and the structure
+// was expanded in P 1, or in the first setting of the group where the file gave its number as well.
+TEST(cif_reader, the_hermann_mauguin_symbol_of_an_mmcif_file)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  for (const std::string symbol : {"P m -3 m", "P 21/n", "F d -3 m :1", "F d -3 m :2", "R -3 m :H", "R -3 m :R"})
+  {
+    const std::size_t reference =
+        hallNumberOfSpaceGroupLines(forceField, std::format("_space_group_name_H-M_alt '{}'", symbol));
+    ASSERT_NE(reference, 1uz) << symbol;
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, std::format("_symmetry.space_group_name_H-M '{}'", symbol)),
+              reference)
+        << symbol;
+  }
+  // next to the number of the group, in either order
+  const std::size_t rhombohedral = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt 'R -3 m :R'");
+  const std::string number = "_symmetry.Int_Tables_number 166", named = "_symmetry.space_group_name_H-M 'R -3 m :R'";
+  ASSERT_NE(hallNumberOfSpaceGroupLines(forceField, number), rhombohedral);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, number + "\n" + named), rhombohedral);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, named + "\n" + number), rhombohedral);
+  // next to the full name, which tells the axes where this one does not, in either order; a placeholder for the full
+  // name leaves this one
+  const std::string group = "_symmetry.space_group_name_H-M 'R -3 m'";
+  const std::string full = "_symmetry.pdbx_full_space_group_name_H-M 'R -3 m :R'";
+  const std::string unknown = "_symmetry.pdbx_full_space_group_name_H-M ?";
+  const std::size_t groupOnly = hallNumberOfSpaceGroupLines(forceField, group);
+  ASSERT_NE(groupOnly, 1uz);
+  ASSERT_NE(groupOnly, rhombohedral);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, group + "\n" + full), rhombohedral);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, full + "\n" + group), rhombohedral);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, group + "\n" + unknown), groupOnly);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, unknown + "\n" + group), groupOnly);
+}

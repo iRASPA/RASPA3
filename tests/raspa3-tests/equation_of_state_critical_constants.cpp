@@ -222,7 +222,8 @@ TEST(EQUATION_OF_STATE, a_mixture_takes_one_compressibility_root_for_all_its_com
 // The two ions of a pair swap are one species of the fluid, the salt, and both carry its mole fraction. The mixture
 // counted it for either ion: a salt by itself had twice its co-volume and four times its attraction, and a gas with a
 // salt next to it was a vapor at pressures where it is a liquid. The salt is counted once, with the constants of the
-// driver of its moves, in whichever order the ions are listed, and its partner has the same coefficient.
+// driver of its moves, and its partner has the same coefficient. The driver is the ion with the lower index, also of a
+// pair whose moves are named on both ions, which was still counted twice.
 TEST(EQUATION_OF_STATE, the_two_ions_of_a_pair_swap_are_one_species_of_the_fluid)
 {
   struct Species
@@ -263,22 +264,25 @@ TEST(EQUATION_OF_STATE, the_two_ions_of_a_pair_swap_are_one_species_of_the_fluid
   const std::vector<Component> alone = fluidOf(300.0, 5.0e6, {{tc, pc, omega, 1.0}});
   ASSERT_NEAR(alone[0].compressibility, 0.90183, 1.0e-4);
   ASSERT_NEAR(alone[0].fugacityCoefficient.value(), 0.90137, 1.0e-4);
-  for (const std::size_t driver : {0uz, 1uz})
+  for (const bool namedOnBoth : {false, true})
   {
-    SCOPED_TRACE(driver);
+    SCOPED_TRACE(namedOnBoth);
     const std::vector<Component> salt =
-        fluidOf(300.0, 5.0e6, {{tc, pc, omega, 1.0, 1uz, driver == 0uz}, {tc, pc, omega, 1.0, 0uz, driver == 1uz}});
+        fluidOf(300.0, 5.0e6, {{tc, pc, omega, 1.0, 1uz, true}, {tc, pc, omega, 1.0, 0uz, namedOnBoth}});
     for (const Component& ion : salt)
     {
       EXPECT_NEAR(ion.compressibility, alone[0].compressibility, 1.0e-10);
       EXPECT_NEAR(ion.fugacityCoefficient.value(), alone[0].fugacityCoefficient.value(), 1.0e-10);
     }
     // the constants of the partner play no part, given or not
-    const std::vector<Component> other =
-        fluidOf(300.0, 5.0e6, {{driver == 0uz ? tc : 500.0, driver == 0uz ? pc : 1.0e6, omega, 1.0, 1uz, driver == 0uz},
-                               {driver == 1uz ? tc : 0.0, driver == 1uz ? pc : 0.0, omega, 1.0, 0uz, driver == 1uz}});
-    for (const Component& ion : other)
-      EXPECT_NEAR(ion.fugacityCoefficient.value(), alone[0].fugacityCoefficient.value(), 1.0e-10);
+    for (const auto& [temperature, pressure] : {std::pair{500.0, 1.0e6}, std::pair{0.0, 0.0}})
+    {
+      const std::vector<Component> other =
+          fluidOf(300.0, 5.0e6,
+                  {{tc, pc, omega, 1.0, 1uz, true}, {temperature, pressure, omega, 1.0, 0uz, namedOnBoth}});
+      for (const Component& ion : other)
+        EXPECT_NEAR(ion.fugacityCoefficient.value(), alone[0].fugacityCoefficient.value(), 1.0e-10);
+    }
   }
 
   // Carbon dioxide with a tenth of a salt without critical constants, at 240 K: a liquid at both pressures.

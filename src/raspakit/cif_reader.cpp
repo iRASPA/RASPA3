@@ -442,12 +442,16 @@ void CIFReader::parseSymmetry(std::string& string)
     }
   }
 
+  // (the name of an mmCIF file, which was not read: with that name alone the structure was expanded in P 1. Its
+  // companion '_symmetry.pdbx_full_space_group_name_H-M' tells the setting where this one may not, the axes of a
+  // rhombohedral group say, and is kept whatever the order of the two.)
+  const bool shortName = string == std::string("_symmetry.space_group_name_h-m");
   if ((string == std::string("_space_group_name_h-m_alt")) || (string == std::string("_space_group.name_h-m_alt")) ||
-      (string == std::string("_symmetry_space_group_name_h-m")) ||
+      (string == std::string("_symmetry_space_group_name_h-m")) || shortName ||
       (string == std::string("_symmetry.pdbx_full_space_group_name_h-m")))
   {
     std::optional<std::string> possibleString = scanString();
-    if (possibleString)
+    if (possibleString && !(shortName && hallNumberOfHermannMauguinSymbol.has_value()))
     {
       // (a symbol that names no setting, a placeholder say, leaves the one of an earlier tag of this kind)
       if (const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumberFromHMString(*possibleString))
@@ -642,8 +646,11 @@ void CIFReader::resetBlock()
 
 void CIFReader::skipComment()
 {
+  // The rest of the line, which is empty after a comment of one word ('#', '#=====', '#angstrom'). A scan up to the
+  // next newline first skips the white space in front of it, newlines as well: after such a comment it went on to the
+  // next line that holds something and dropped that one (a cell angle, the space group, 'loop_', an atom).
   std::string tempString;
-  scanner.scanUpToCharacters(CharacterSet::newlineCharacterSet(), tempString);
+  scanner.scanLine(tempString);
 }
 
 std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]] std::string& string, const ForceField& forceField)

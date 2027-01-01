@@ -297,7 +297,8 @@ void System::determineFractionalComponents()
     // the probability on both members the higher one used to claim the slots as a second driver, which was
     // refused as two pairs sharing a fractional molecule; with the probability on the higher member alone the
     // slots were made and the move never ran. The higher member is now a second mention of the same pair, and
-    // on its own it is refused by name.
+    // on its own it is refused by name. That holds for the pair swaps of whole molecules as well: named on the
+    // higher member alone they returned at once, and a salt that was to be exchanged was never inserted.
     if (i > partner)
     {
       const bool lowerDrives =
@@ -307,10 +308,16 @@ void System::determineFractionalComponents()
                           pinsFixedLambda(components[partner], Component::FixedLambdaCoordinate::PairSwap));
       const bool lowerWantsPairSwapCB =
           lowerDrives && components[partner].mc_moves_probabilities.getProbability(Move::Types::PairSwapCBCFCMC) > 0.0;
-      if ((wantsPairSwap && !lowerWantsPairSwap) || (wantsPairSwapCB && !lowerWantsPairSwapCB))
+      const auto inert = [&](Move::Types move)
+      {
+        return components[i].mc_moves_probabilities.getProbability(move) > 0.0 &&
+               !(lowerDrives && components[partner].mc_moves_probabilities.getProbability(move) > 0.0);
+      };
+      if ((wantsPairSwap && !lowerWantsPairSwap) || (wantsPairSwapCB && !lowerWantsPairSwapCB) ||
+          inert(Move::Types::PairSwap) || inert(Move::Types::PairSwapCBMC))
       {
         throw std::runtime_error(std::format(
-            "[System]: component '{}' enables a CFCMC pair swap with '{}', but the pair is moved by its first "
+            "[System]: component '{}' enables a pair swap with '{}', but the pair is moved by its first "
             "(lowest-index) component: set 'PairComponent' and the pair-swap probability on '{}'.\n",
             components[i].name, components[partner].name, components[partner].name));
       }

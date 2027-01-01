@@ -1257,6 +1257,13 @@ with pair moves keeps that width. A partner component belongs to one pair:
 two salts that share an ion (NaCl and KCl) each take a component of their own
 for it, the same molecule defined twice.
 
+The component of the pair with the lower index performs the move: the
+probability, `"PairComponent"` and `"MaximumPairDistance"` belong there. This
+holds for all four pair-swap moves. Named on both components it is still one
+pair; named on the second one alone it would do nothing, and the input is
+refused. The two components are one species of the bulk fluid, the salt: both
+carry its mole fraction, which counts once in the sum of the mole fractions.
+
 Steps:
 
 - select a random box,
