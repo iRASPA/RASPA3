@@ -546,3 +546,43 @@ TEST(TMMC_SWAP_MODEL, an_exploration_with_local_counts_continues_from_the_restar
   for (std::size_t k = 0; k < driver.retainedLinks.front().size(); ++k)
     EXPECT_EQ(driver.retainedLinks.front()[k].counts.up, restored.retainedLinks.front()[k].counts.up);
 }
+
+// Full pores of which the scout has not settled, with the numbers of CBMC of argon in LAU: 83 molecules at the end, 96
+// at most, and a range of 152 with the margin of an unsettled scout. The pores of the model hold 98. The range was
+// locked at 152, and LAU did not start a test in 710,000 cycles. The model has no slow packing and is less severe:
+// with the old rule 9 of 12 such runs had found the end after 175,000 cycles, and two had not after 400,000. From the
+// loadings that the scouts saw all twelve took 115,000 to 220,000.
+TEST(TMMC_SWAP_MODEL, a_scout_that_did_not_settle_leads_to_the_end_of_the_pores)
+{
+  ScopedDirectory scratch("tmmc_swap_model_first_range");
+  const std::size_t full = 98;
+  auto model = makeModel(std::array<Sites, 3>{{{64, -12, 0.3}, {34, -5, 1.0}, {60, 18, 0}}});
+  // Every molecule beyond full pores is harder to insert, and less favourable, than the one before.
+  for (std::size_t N = full; N < model.maximum(); ++N)
+  {
+    model.accessible[N] *= std::exp(-1.5 * static_cast<double>(N + 1 - full));
+    model.increment[N] -= 1.5 * static_cast<double>(N + 1 - full);
+  }
+  ParallelTMMC driver(makeSystem(152), {87.302}, makeParameters(5));
+  driver.nitrogenBETFillingCeiling = NitrogenBETFillingCeiling{
+      .maxMacrostate = 152, .meanOccupancy = 82.77, .standardDeviation = 1.4, .peakOccupancy = 96, .cycles = 50000,
+      .converged = false, .gurvichCap = model.maximum(), .saturationPressure = 101325.0};
+  driver.nitrogenBETPressurePlan = NitrogenBETPressurePlan{
+      .lowestPressure = 1e-3, .highestPressure = 101325.0, .samplingPressures = {1.0, 100.0, 101325.0}};
+  NitrogenBETScoutPoint middle, high;
+  middle.meanOccupancy = 40.0;
+  high.meanOccupancy = 90.0;
+  high.standardDeviation = 1.0;
+  high.peakOccupancy = 92;
+  driver.applyCeilingScouts(middle, high);
+  EXPECT_EQ(driver.maxMacrostate, 109uz);
+  // (the scout from full pores is one of atoms and energies)
+  driver.denseScoutDone = true;
+  driver.outputJson["output"]["tmmc"]["denseCeilingScout"] = {{"agreement", true}};
+  driver.swapModel = model;
+  driver.setup();
+  equilibrate(driver);
+  for (const auto& test : driver.windowTravelTests) EXPECT_TRUE(test.passed);
+  EXPECT_GE(driver.maxMacrostate, full);
+  EXPECT_LE(driver.maxMacrostate, full + 2);
+}

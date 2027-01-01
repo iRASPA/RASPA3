@@ -3260,22 +3260,29 @@ std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, doubl
 }
 }  // namespace
 
-// A range is extended by at most this number of loadings at first. Each change restarts the tests of the last windows,
-// and the next check can add more.
+// The loadings over which the tail beyond a range is summed with the ratio of its last step, and the least that an
+// extension may add.
 constexpr std::size_t ceilingExtension = 4uz;
 
-// The most loadings that the next extension may add. An extension that proved too short is followed by one of at most
-// twice its length, so that a range that starts far too low takes a few extensions and not dozens: each of them waits
-// until the bias of the new last window is stable. For CFCMC of argon in MWF at 87 K the scout ended at 598 atoms,
-// while WHAM has up to 616 at P0. The range grew ten times by at most four, every 55,000 to 110,000 cycles, and was at
-// 628 atoms after 695,000 cycles. The measured tail decides how much of this is used, see ceilingGrowth.
-static std::size_t longestExtension(const nlohmann::json& stats)
+// The most loadings that the next extension may add. The first may add as many as the spread of independent molecules,
+// the square root of their number: what a few loadings are to a range depends on its size. An extension that proved too
+// short is followed by one of at most twice its length. A range that starts far too low then takes a few extensions
+// and not dozens. Each of them restarts the tests of the last windows and waits until the bias of the new last window
+// is stable. For CFCMC of argon in MWF at 87 K the scout ended at 598 atoms, while WHAM has up to 616 at P0. The range
+// grew ten times by at most four, every 55,000 to 110,000 cycles, and was at 628 atoms after 695,000 cycles. With
+// steps of 4, 8 and 16 CBMC still went from 599 to 603 atoms at cycle 165,000 and to 611 at 275,000, and asked for 627
+// after that. On 25 model isotherms with a range that starts 4 % too low, the longer first step took the equilibration
+// from 348,000 to 291,000 cycles on average, with 1.7 changes of the range and not 2.7. The measured tail decides how
+// much of it is used, see ceilingGrowth.
+static std::size_t longestExtension(const nlohmann::json& stats, std::size_t upper)
 {
+  const auto first =
+      std::max(ceilingExtension, static_cast<std::size_t>(std::ceil(std::sqrt(static_cast<double>(upper)))));
   const auto updates = stats.find("ceilingUpdates");
-  if (updates == stats.end() || updates->empty()) return ceilingExtension;
+  if (updates == stats.end() || updates->empty()) return first;
   const auto previous = updates->back().at("previous").get<std::size_t>();
   const auto maximum = updates->back().at("maximum").get<std::size_t>();
-  return maximum > previous ? std::max(ceilingExtension, 2uz * (maximum - previous)) : ceilingExtension;
+  return maximum > previous ? std::max(first, 2uz * (maximum - previous)) : first;
 }
 
 // The relative change of the mean loading when the range is extended once, by ceilingExtension loadings. On a stable
@@ -3321,7 +3328,7 @@ static bool missesLoading(double missing, double error, double limit) { return m
 // further extension would change the loading by less than the limit, with the same tail. Always adding the most is
 // too much for a full pore, where each loading costs a factor of ten and its insertions are accepted a few times in a
 // million trials: argon in FAU went from 132 to 136 atoms and had to come back to 134.
-// Beyond the length of a first extension the tail is taken to steepen as it did from the mean loading to the top, which
+// Beyond 'ceilingExtension' loadings the tail is taken to steepen as it did from the mean loading to the top, which
 // is exact for a Gaussian. With one ratio for all loadings a long extension overshoots: a model with a Gaussian that
 // needs 188 molecules went from 178 to 210, and took 150,000 cycles to come back.
 static std::size_t ceilingGrowth(double edge, double slope, double upper, double mean, double limit,
@@ -3536,19 +3543,30 @@ void ParallelTMMC::applyCeilingScouts(const NitrogenBETScoutPoint& middle, const
   const auto peak = std::max({scout.peakOccupancy, high.peakOccupancy, middle.peakOccupancy});
   ceilingFloor = std::min(maxMacrostate, std::max(peak + 3uz, static_cast<std::size_t>(
                                               std::ceil(scout.meanOccupancy + 5.0 * scout.standardDeviation))));
-  // Agreement permits a measured contraction even if the scouts timed out.
-  // Only a sharp plateau can tighten the starting windows without TMMC evidence.
-  if (!agree) ceilingFloor = maxMacrostate;
+  // Scouts that disagree do not lock the range at its start: the loadings that they reached are the floor in every
+  // case, and a contraction to it needs reliable counts, a scout from full pores and two checks. For CBMC of argon in
+  // LAU the scout at P0 ended at 83 molecules and the one at 0.8 P0 at 90. The floor became the start of 152
+  // molecules, where other runs needed 95 to 99, and no window started a test in 710,000 cycles.
   ceilingFloor = std::max(ceilingFloor, std::min(maxMacrostate, numberOfWindows + (sharedBias ? 2uz : 0uz)));
   ceilingLimit = scout.gurvichCap;
   // Only an adaptive run can grow back if a sharp plateau proves premature.
   // Reserve two more states above the floor and cover fluctuations at both
   // high pressures, instead of adding sqrt(peak) regardless of compressibility.
+  // A scout that did not settle gives half as much again as it saw, for a range that has to be right at once. This one
+  // can grow, and loadings that no pressure reaches cost far more than an extension: the walkers have to fill them
+  // before the first check of the range. It starts with the margin of a settled scout above the highest peak.
   const auto original = maxMacrostate;
-  if (plateau && std::abs(high.meanOccupancy - scout.meanOccupancy) <= std::max(1.0, 0.02 * scout.meanOccupancy))
+  const bool sharp =
+      plateau && std::abs(high.meanOccupancy - scout.meanOccupancy) <= std::max(1.0, 0.02 * scout.meanOccupancy);
+  if (sharp || !scout.converged)
   {
     const auto highMargin = static_cast<std::size_t>(std::ceil(high.meanOccupancy + 5.0 * high.standardDeviation));
-    const auto initial = std::max(ceilingFloor + 2uz, highMargin);
+    auto initial = std::max(ceilingFloor + 2uz, highMargin);
+    if (!sharp)
+    {
+      const double seen = static_cast<double>(peak);
+      initial = std::max(initial, static_cast<std::size_t>(std::ceil(seen + std::sqrt(seen) + 3.0)));
+    }
     if (initial < maxMacrostate)
     {
       scout.maxMacrostate = maxMacrostate = numberOfStepsPerCycle = initial;
@@ -5849,7 +5867,7 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
     const double negligibleEdge = reversible ? 1.e-6 : 1.e-8;
     const auto estimate =
         estimateCeiling(anchor, ceilingFloor, ceilingLimit, std::array{tail}, contractionLimit, loadingLimit,
-                        longestExtension(stats));
+                        longestExtension(stats, upper));
     // The second of two checks that agree shortens the range. An end that the loading needs is not held by the floor
     // of the scouts, once the scout from full pores has run.
     // Such an end is final. The walkers at the new end come from the loadings above it, in packings that take hundreds
@@ -6022,7 +6040,8 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
 
   const double loadingLimit = missingLoadingLimit(*this);
   auto estimate = tmmcEstimateCeiling(start, ceilingFloor, ceilingLimit, std::span(slopes[0]).subspan(start),
-                                      std::span(slopes[1]).subspan(start), loadingLimit, longestExtension(stats));
+                                      std::span(slopes[1]).subspan(start), loadingLimit,
+                                      longestExtension(stats, upper));
   if (!estimate)
   {
     stableCeilingChecks = 0uz;

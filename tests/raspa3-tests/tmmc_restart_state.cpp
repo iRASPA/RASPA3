@@ -206,19 +206,22 @@ TEST(TMMC_SHARED_BIAS, only_a_confirmed_sharp_plateau_tightens_the_initial_windo
     EXPECT_EQ(driver.numberOfStepsPerCycle, expected);
     EXPECT_EQ(driver.windowBoundaries.back(), expected);
     EXPECT_EQ(driver.systems.back().tmmc.maxMacrostate, expected);
-    EXPECT_EQ(driver.ceilingFloor, highMean == 120.0 ? 161uz : 148uz);
+    // (the loadings that the scouts reached, also where they disagree: that only keeps the start where it was)
+    EXPECT_EQ(driver.ceilingFloor, 148uz);
     EXPECT_EQ(driver.ceilingLimit, 250uz);
   }
 }
 
-TEST(TMMC_SHARED_BIAS, agreeing_unconverged_scouts_allow_measured_contraction_from_the_margin)
+// The range of a scout that did not settle has half as much again as it saw. A range that can grow starts at the
+// loadings that were seen, whether the other scouts agree or not.
+TEST(TMMC_SHARED_BIAS, an_unconverged_scout_starts_the_adaptive_range_at_the_loadings_that_it_saw)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 16;
   p.automaticWindows = p.automaticEquilibration = true;
   auto system = makeSystem(Move::Types::SwapCBCFCMC);
   system.tmmc.maxMacrostate = 158;
-  ParallelTMMC driver(std::move(system), {300.0}, p);
+  ParallelTMMC driver(system, {300.0}, p);
   auto& scout = driver.nitrogenBETFillingCeiling.emplace();
   scout.meanOccupancy = 85.32;
   scout.standardDeviation = 0.89;
@@ -231,10 +234,29 @@ TEST(TMMC_SHARED_BIAS, agreeing_unconverged_scouts_allow_measured_contraction_fr
   driver.applyCeilingScouts(middle, high);
   EXPECT_TRUE(driver.adaptiveCeiling);
   EXPECT_EQ(driver.ceilingFloor, 90uz);
-  EXPECT_EQ(driver.maxMacrostate, 158uz);
+  EXPECT_EQ(driver.maxMacrostate, 100uz);
+  EXPECT_EQ(driver.numberOfStepsPerCycle, 100uz);
+  EXPECT_EQ(driver.windowBoundaries.back(), 100uz);
+  EXPECT_EQ(driver.systems.back().tmmc.maxMacrostate, 100uz);
+  EXPECT_EQ(driver.ceilingLimit, 200uz);
   high.meanOccupancy = 65.0;
   driver.applyCeilingScouts(middle, high);
-  EXPECT_EQ(driver.ceilingFloor, 158uz);
+  EXPECT_EQ(driver.ceilingFloor, 90uz);
+
+  // The scouts of CBMC of argon in LAU, where the range stayed at 152 molecules.
+  system.tmmc.maxMacrostate = 152;
+  ParallelTMMC lau(system, {300.0}, p);
+  lau.nitrogenBETFillingCeiling = NitrogenBETFillingCeiling{
+      .maxMacrostate = 152, .meanOccupancy = 82.77, .standardDeviation = 1.4, .peakOccupancy = 96, .cycles = 50000,
+      .converged = false, .gurvichCap = 450, .saturationPressure = 101325.0};
+  high.meanOccupancy = 90.0;
+  high.standardDeviation = 1.0;
+  high.peakOccupancy = 92;
+  high.converged = true;
+  lau.applyCeilingScouts(middle, high);
+  EXPECT_EQ(lau.ceilingFloor, 99uz);
+  EXPECT_EQ(lau.maxMacrostate, 109uz);
+  EXPECT_EQ(lau.ceilingLimit, 450uz);
 }
 
 TEST(TMMC_SHARED_BIAS, auto_walkers_respect_the_tightened_floor_and_thread_budget)
@@ -892,7 +914,8 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   sample(30000, 100);
   EXPECT_EQ(driver.unsafeCeilingChecks, 2uz);
   sample(35000, 100);
-  ASSERT_EQ(driver.maxMacrostate, 24uz);
+  // (a flat tail takes the longest first step, the square root of the range)
+  ASSERT_EQ(driver.maxMacrostate, 25uz);
   EXPECT_EQ(driver.ceilingFloor, 20uz);
   test.refining = true;
   // An edge around 1e-7 was too large for the old 1e-8 gate, even
@@ -903,13 +926,14 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   EXPECT_LT(driver.lastCeilingProbability, 1.e-6);
   sample(45000, 53);
   EXPECT_EQ(driver.maxMacrostate, 20uz);
-  driver.resizeCeiling(24, 50000);
-  EXPECT_EQ(driver.ceilingFloor, 24uz);
+  // The same extension once more locks the range.
+  driver.resizeCeiling(25, 50000);
+  EXPECT_EQ(driver.ceilingFloor, 25uz);
 
   test.refining = true;
   test.stableIntervals = 1;
   for (auto cycle : {880000uz, 885000uz, 890000uz}) sample(cycle, 100);
-  EXPECT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_EQ(driver.maxMacrostate, 25uz);
   EXPECT_FALSE(driver.equilibrationHasConverged());
   EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
   // A direct call past the budget must not wrap the remaining cycle count.
@@ -978,7 +1002,7 @@ TEST(TMMC_SHARED_BIAS, a_settled_ceiling_ignores_a_last_loading_that_adds_nothin
     EXPECT_GT(checks.back().at("missingLoading").get<double>(), 3.e-3);
     EXPECT_FALSE(driver.equilibrationHasConverged());
   }
-  EXPECT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_EQ(driver.maxMacrostate, 25uz);
   EXPECT_GE(cycle, 45000uz);
 }
 
@@ -1075,7 +1099,7 @@ TEST(TMMC_SHARED_BIAS, first_counts_do_not_take_an_extension_back)
 
 // A range that starts far too low used to grow by at most four loadings at a time, and each extension has to wait for a
 // stable bias. After one that proved too short the next can be twice as long. A range that was shortened, or never
-// extended, starts with four.
+// extended, starts with the square root of its size.
 TEST(TMMC_SHARED_BIAS, an_extension_that_was_too_short_is_followed_by_a_longer_one)
 {
   ParallelTMMCParameters p;
@@ -1107,13 +1131,13 @@ TEST(TMMC_SHARED_BIAS, an_extension_that_was_too_short_is_followed_by_a_longer_o
     return driver.maxMacrostate;
   };
   ASSERT_EQ(driver.maxMacrostate, 20uz);
-  EXPECT_EQ(grow(), 24uz);
-  EXPECT_EQ(grow(), 32uz);
-  EXPECT_EQ(grow(), 48uz);
+  EXPECT_EQ(grow(), 25uz);
+  EXPECT_EQ(grow(), 35uz);
+  EXPECT_EQ(grow(), 55uz);
   driver.ceilingFloor = 40;
-  driver.resizeCeiling(44, cycle);
-  ASSERT_EQ(driver.maxMacrostate, 44uz);
-  EXPECT_EQ(grow(), 48uz);
+  driver.resizeCeiling(49, cycle);
+  ASSERT_EQ(driver.maxMacrostate, 49uz);
+  EXPECT_EQ(grow(), 56uz);
 }
 
 // Late growth resets windows that may not qualify again in time. Once all of them have passed, though, an excess at the
@@ -1151,7 +1175,7 @@ TEST(TMMC_SHARED_BIAS, a_late_excess_extends_the_range_once_every_window_has_pas
         EXPECT_FALSE(driver.equilibrationHasConverged());
       }
       // The last tenth of the cycles is too short to qualify the new range.
-      EXPECT_EQ(driver.maxMacrostate, passed && start == 800000uz ? 24uz : 20uz);
+      EXPECT_EQ(driver.maxMacrostate, passed && start == 800000uz ? 25uz : 20uz);
     }
 }
 
@@ -2114,7 +2138,7 @@ TEST(TMMC_SHARED_BIAS, a_steep_tail_extends_the_range_by_what_it_needs)
     std::size_t maximum;
   };
   // (with a decline of 3 the last loading has a probability of 0.15 %, and the range misses 0.0016 % of the loading)
-  for (const auto& [decline, maximum] : {Case{3.0, 20uz}, Case{2.0, 21uz}, Case{1.7, 22uz}, Case{0.5, 24uz}})
+  for (const auto& [decline, maximum] : {Case{3.0, 20uz}, Case{2.0, 21uz}, Case{1.7, 22uz}, Case{0.5, 25uz}})
   {
     SCOPED_TRACE(decline);
     ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
@@ -2668,7 +2692,7 @@ TEST(TMMC_SHARED_BIAS, ceiling_requires_two_supported_safe_lanes_across_restart)
     driver.refineCeiling(cycle);
     if (cycle < 285000) EXPECT_FALSE(driver.equilibrationHasConverged());
   }
-  EXPECT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_EQ(driver.maxMacrostate, 25uz);
   EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
   EXPECT_FALSE(driver.windowTravelTests.back().passed);
 }

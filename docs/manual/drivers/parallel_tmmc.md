@@ -1030,7 +1030,13 @@ rounded up and capped by Gurvich packing.
   \f$\sqrt{N_{\rm peak}}+3\f$ molecules.
 
 These margins are heuristics. A scout can miss a denser state. If the
-tail remains unstable, the driver uses the wider unconverged scout margin.
+tail remains unstable, a range that stays fixed gets the wider margin of an
+unconverged scout, half as much again. A range that can grow (see below)
+starts at the second of the two estimates above, from the highest count of
+all scouts: loadings that no pressure reaches cost far more than an
+extension. For CBMC of argon in LAU at 87 K a scout that had seen at most 96
+molecules started a range of 152. Other runs needed 95 to 99, and no window
+of this one had started a test after 710,000 cycles.
 Check the production probability at the ceiling before using the isotherm.
 An explicit maximum bypasses this scout.
 
@@ -1038,26 +1044,26 @@ An explicit maximum bypasses this scout.
 
 `TMMCAdaptiveCeiling` defaults to `true`. For single-temperature BET
 runs it applies when the pressure range, maximum, windows and equilibration
-length are automatic, the minimum is zero, the saturation scout has
-converged, and at least two walkers sample either integer CBMC swaps
-(`SwapProbability`) or an \f$(N,\lambda)\f$ chain.
+length are automatic, the minimum is zero, and at least two walkers
+sample either integer CBMC swaps (`SwapProbability`) or an
+\f$(N,\lambda)\f$ chain.
 Set it to `false` to keep the original scout ceiling. A numeric maximum
 bypasses this adaptation.
 
 The saturation loading divided by the Henry coefficient in matching
 units places a short intermediate scout, capped at \f$0.5 P_0\f$.
-A stable scout at \f$0.8 P_0\f$ must agree with the saturation mean
-within 5% or one molecule, whichever is larger, before the ceiling can
-shrink. An intermediate loading above this high-pressure mean by more
-than the same tolerance also blocks contraction. The starting floor
+The scouts do not have to agree for the ceiling to shrink during
+equilibration: that takes reliable counts of the tail, a scout from full
+pores and two successive checks. The starting floor
 keeps three spare states beyond the highest empty-start peak and at
 least five standard deviations above the saturation mean, within the
-initial range. For an adaptive run with agreement within 2% or one
-molecule, whichever is larger, the driver can reduce the initial
-square-root margin. It starts at the larger of the floor plus two
-states and the \f$0.8 P_0\f$ mean plus five standard deviations, capped
-at the original scout maximum. The JSON fields `scoutMaximum` and `initialMaximum`
-record the two values. Fixed ranges retain the original margin.
+initial range. If a stable scout at \f$0.8 P_0\f$ agrees with the
+saturation mean within 2% or one molecule, whichever is larger, and the
+intermediate loading does not exceed the high-pressure mean by more than 5%
+or one molecule, the driver reduces the initial square-root margin. It
+starts at the larger of the floor plus two states and the \f$0.8 P_0\f$
+mean plus five standard deviations, capped at the original scout maximum.
+The JSON fields `scoutMaximum` and `initialMaximum` record the two values. Fixed ranges retain the original margin.
 
 The driver checks every 5,000 cycles until the pair deadline or until
 shared bias releases a stable ceiling for pooled checks. Integer
@@ -1093,15 +1099,18 @@ Both pools must support the same direction of change at two successive
 checks. If each misses more of the loading than the limit above,
 the window grows within the Gurvich cap. The measured tail tells by how
 many molecules: with the flatter of its last two steps, as few as leave
-less than the limit to a further extension, and at most four at first. A tail
-that does not decline adds the most allowed. After an extension that proved
+less than the limit to a further extension. The first extension adds at most
+\f$\sqrt{N_{\max}}\f$ molecules, the spread of independent ones, and never
+less than four are allowed. A tail that does not decline adds the most allowed. After an extension that proved
 too short, the next one may be twice as long as that one. A range that starts
 far too low then takes a few extensions, each of which waits for a stable
 bias at the new wall. Beyond four molecules the tail is taken to steepen as
 it did from the mean loading to the wall, which is exact for a Gaussian. For
 CFCMC of argon in MWF at 87 K the scout ended at 598 atoms, while WHAM has up
 to 616 at saturation. In steps of at most four the range had reached 628 atoms
-after 695,000 cycles. In a full pore each further molecule can be ten
+after 695,000 cycles. With a first step of at most four and twice as many each
+time, CBMC had come from 599 to 611 atoms after 275,000 cycles, and asked for
+627. In a full pore each further molecule can be ten
 times less probable than the one before, and its insertions are accepted a
 few times in a million attempts. A molecule that is added without need
 lengthens equilibration there, and removing it again restarts the tests of

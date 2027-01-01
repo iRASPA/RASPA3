@@ -2505,7 +2505,7 @@ void writeNitrogenBETFillingCeiling(std::ostream& stream, const NitrogenBETFilli
              ceiling.standardDeviation);
   std::print(stream, "    Peak occupancy:                        {}\n", ceiling.peakOccupancy);
   std::print(stream, "    Scout cycles:                          {}{}\n", ceiling.cycles,
-             ceiling.converged ? "" : " (did not plateau; 1.5× margin applied)");
+             ceiling.converged ? "" : " (did not plateau)");
   std::print(stream, "    Gurvich cap:                           {}\n", ceiling.gurvichCap);
   std::print(stream, "    Macrostate / cycle-length ceiling:     {} molecules\n\n", ceiling.maxMacrostate);
 }
