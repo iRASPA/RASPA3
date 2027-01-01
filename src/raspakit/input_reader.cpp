@@ -1707,6 +1707,107 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
   }
   matrix.joint.emplace(lower, upper, ids, sampleEvery, writeEvery, matrix.useBias);
 }
+
+// 'LambdaBiasFileName' of a component: the file with the bias factors of its lambda, or an object that names the file
+// of each lambda where the component has more than one.
+//
+// Every family of CFCMC moves has a lambda of its own, with its own bias and its own file in 'bias_factors'. The file
+// was always read into the one of the grand-canonical swap ('lambdaGC'), which the conventional Gibbs, the pair and
+// the group moves do not look at: they ran without the bias, and nothing said so.
+void readLambdaBias(System& system, std::size_t componentId, const nlohmann::basic_json<nlohmann::raspa_map>& value,
+                    const std::filesystem::path& inputDirectory)
+{
+  Component& component = system.components[componentId];
+  const auto uses = [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; };
+
+  struct Coordinate
+  {
+    std::string_view name;
+    PropertyLambdaProbabilityHistogram* histogram;
+    bool active;
+  };
+  // (the serial Gibbs swaps move along the lambda of the grand-canonical swap; the names are those of
+  // 'ThermodynamicIntegration')
+  const std::array coordinates{
+      Coordinate{"CFCMC", &component.lambdaGC,
+                 uses(Move::Types::SwapCFCMC) || uses(Move::Types::SwapCBCFCMC) || uses(Move::Types::WidomCFCMC) ||
+                     uses(Move::Types::WidomCBCFCMC) || uses(Move::Types::GibbsSwapCFCMC) ||
+                     uses(Move::Types::GibbsSwapCBCFCMC)},
+      Coordinate{"CFCMC_Gibbs", &component.lambdaGibbs, component.usesGibbsConventionalCFCMC()},
+      Coordinate{"CFCMC_PairSwap", &component.lambdaPairSwap,
+                 system.componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC)},
+      Coordinate{"CFCMC_CBMC_PairSwap", &component.lambdaPairSwapCB,
+                 system.componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC)},
+      Coordinate{"CFCMC_GroupSwap", &component.lambdaGroupSwap,
+                 system.componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC)},
+      Coordinate{"CFCMC_CBMC_GroupSwap", &component.lambdaGroupSwapCB,
+                 system.componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC)}};
+  std::string activeNames{};
+  for (const Coordinate& coordinate : coordinates)
+    if (coordinate.active) activeNames += std::format("{}'{}'", activeNames.empty() ? "" : ", ", coordinate.name);
+
+  const auto read = [&](PropertyLambdaProbabilityHistogram& histogram, const auto& file)
+  {
+    if (!file.is_string())
+      throw std::runtime_error(std::format("[Input reader]: component '{}': 'LambdaBiasFileName' takes the name of a "
+                                           "file, {} was given\n",
+                                           component.name, file.dump()));
+    std::filesystem::path path = file.template get<std::string>();
+    if (path.is_relative()) path = inputDirectory / path;
+    path = path.lexically_normal();
+    try
+    {
+      histogram.readBiasingFile(path);
+    }
+    catch (const nlohmann::json::exception& ex)
+    {
+      throw std::runtime_error(
+          std::format("[Input reader]: error in 'LambdaBiasFileName' '{}': {}\n", path.string(), ex.what()));
+    }
+  };
+
+  if (value.is_object())
+  {
+    if (value.empty())
+      throw std::runtime_error(
+          std::format("[Input reader]: component '{}': 'LambdaBiasFileName' needs at least one file, the object is "
+                      "empty\n",
+                      component.name));
+    for (const auto& [name, file] : value.items())
+    {
+      const auto coordinate = std::ranges::find_if(
+          coordinates, [&](const Coordinate& c) { return caseInSensStringCompare(std::string(c.name), name); });
+      if (coordinate == coordinates.end() || !coordinate->active)
+        throw std::runtime_error(
+            std::format("[Input reader]: component '{}': 'LambdaBiasFileName' has a file for the lambda '{}', which "
+                        "the component does not move along (it has: {})\n",
+                        component.name, name, activeNames.empty() ? "none" : activeNames));
+      read(*coordinate->histogram, file);
+    }
+    return;
+  }
+
+  const auto numberOfActive = std::ranges::count_if(coordinates, &Coordinate::active);
+  if (numberOfActive > 1)
+    throw std::runtime_error(
+        std::format("[Input reader]: component '{}' moves along more than one lambda ({}): name the one that "
+                    "'LambdaBiasFileName' is for, as in {{\"CFCMC\" : \"file.json\"}}\n",
+                    component.name, activeNames));
+  // (the fractional molecules of a reaction are counted by themselves, and not by 'hasFractionalMolecule')
+  const bool followsReaction =
+      system.numberOfParallelReactionFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz ||
+      system.numberOfSerialReactionFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz;
+  if (numberOfActive == 0 && !component.fixedLambdaBin.has_value() &&
+      (component.hasFractionalMolecule || followsReaction))
+    throw std::runtime_error(
+        std::format("[Input reader]: component '{}' has a 'LambdaBiasFileName', but its fractional molecule follows "
+                    "the lambda of a reaction (which takes no file) or of another component: give the file with the "
+                    "component that has the move (the first ion of a pair, the central component of a group)\n",
+                    component.name));
+  // (without a lambda the file has no effect; it is still read, so that a wrong name does not wait for the moves)
+  const auto active = std::ranges::find_if(coordinates, &Coordinate::active);
+  read(active == coordinates.end() ? component.lambdaGC : *active->histogram, value);
+}
 }  // namespace
 
 void WHAMSettings::validateTargets(bool computeBET, bool hasFramework, std::span<const double> temperatures,
@@ -4117,26 +4218,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
-      if (item.contains("LambdaBiasFileName") && item["LambdaBiasFileName"].is_string())
-      {
-        std::string lambda_bias_file_name = item["LambdaBiasFileName"].get<std::string>();
-
-        try
-        {
-          std::filesystem::path path(lambda_bias_file_name);
-          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
-          {
-            jsonComponents[i][componentId].lambdaGC.readBiasingFile(path);
-          }
-        }
-        catch (nlohmann::json::parse_error& ex)
-        {
-          throw std::runtime_error(
-              std::format("[Input reader]: parse error in 'LambdaBiasFileName' '{}' at byte {}\n{}\n",
-                          lambda_bias_file_name, ex.byte, ex.what()));
-        }
-      }
-
       if (item.contains("BlockingPockets"))
       {
         BlockingPockets::Specification specification = BlockingPockets::parse(item["BlockingPockets"]);
@@ -4446,26 +4527,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           speciesName = jsonComponentName;
         }
         jsonLnPartitionFunctionSpecies[componentId] = speciesName;
-      }
-
-      if (item.contains("LambdaBiasFileName") && item["LambdaBiasFileName"].is_array())
-      {
-        std::vector<std::string> lambda_bias_file_names =
-            parseList<std::string>(jsonNumberOfSystems, "LambdaBiasFileName", item["LambdaBiasFileName"]);
-        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
-        {
-          try
-          {
-            std::filesystem::path path(lambda_bias_file_names[i]);
-            jsonComponents[i][componentId].lambdaGC.readBiasingFile(path);
-          }
-          catch (nlohmann::json::parse_error& ex)
-          {
-            throw std::runtime_error(
-                std::format("[Input reader]: parse error in 'LambdaBiasFileName' '{}' at byte {}\n{}\n",
-                            lambda_bias_file_names[i], ex.byte, ex.what()));
-          }
-        }
       }
 
       componentId++;
@@ -8249,33 +8310,35 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // The force-based estimator needs gradients of the full sampled potential.
+  // The preset bias of the lambda of a component. Which lambda that is follows from the moves of the whole system, so
+  // that the files are read when the systems are there.
+  if (parsed_data.contains("Components"))
+  {
+    for (std::size_t componentId = 0; const auto& [_, item] : parsed_data["Components"].items())
+    {
+      if (item.contains("LambdaBiasFileName"))
+      {
+        const auto& value = item["LambdaBiasFileName"];
+        if (value.is_array() && value.empty())
+          throw std::runtime_error("[Input reader]: 'LambdaBiasFileName' needs at least one file, the list is empty\n");
+        for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
+        {
+          // (a list has one entry per system, the last of which goes for the systems after it)
+          readLambdaBias(systems[systemId], componentId,
+                         value.is_array() ? value[std::min(systemId, value.size() - 1uz)] : value, inputDirectory);
+        }
+      }
+      ++componentId;
+    }
+  }
+
+  // The force-based estimator needs gradients of the full sampled potential, and the force along the free
+  // displacement of each site.
   for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
   {
-    const auto& box = systems[systemId];
-    if (box.propertyRadialDistributionFunction &&
-        (box.hasExternalField || (box.forceField.computePolarization && !box.forceField.usesEwaldFourier())))
-    {
-      throw std::runtime_error(std::format(
-          "[Input reader]: 'ComputeRDF' (the force-based RDF) is not available with an external field or with "
-          "polarization without full Ewald (system {}). Use 'ComputeConventionalRDF' instead.\n", systemId));
-    }
-    // And it needs the force along the free displacement of each site. A rigid group carries the total force of
-    // its body, in which the constraint forces cancel; an atom held by a fixed bond length or angle outside a
-    // rigid group has a constraint force of its own, which the gradients do not hold: the estimator then
-    // converges to a g(r) with another limit than one.
-    if (systems[systemId].propertyRadialDistributionFunction.has_value())
-    {
-      for (const Component& component : systems[systemId].components)
-      {
-        if (component.rigid || component.distanceConstraints.empty()) continue;
-        throw std::runtime_error(std::format(
-            "[Input reader]: 'ComputeRDF' (the force-based RDF) is not available with the distance constraints of "
-            "component '{}' (system {}): the constraint forces are not part of the forces it uses; use "
-            "'ComputeConventionalRDF', or make the constrained atoms a rigid group\n",
-            component.name, systemId));
-      }
-    }
+    if (!systems[systemId].propertyRadialDistributionFunction.has_value()) continue;
+    if (const std::optional<std::string> reason = systems[systemId].forceBasedRDFUnsupportedReason())
+      throw std::runtime_error(std::format("[Input reader]: system {}: {}\n", systemId, reason.value()));
   }
 
   // The full Ewald gradient pass includes direct polarization forces.

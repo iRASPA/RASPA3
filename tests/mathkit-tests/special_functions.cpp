@@ -433,3 +433,30 @@ TEST(special_functions, hypergeometric2F1_with_a_polynomial_that_ends_between_tw
     EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / expected, 1.0, 1.0e-11) << a;
   }
 }
+
+// The product of five gamma functions in a term of the connection formula lies among the smallest numbers on its way,
+// where it loses its digits, and the last factor, 1 / Gamma(-79.5) = 1e117, brings it back into the range: the values
+// came out as -3.419e46 and -1.207, with an error estimate of the rounding. (Reference values to a hundred digits.)
+TEST(special_functions, hypergeometric2F1_with_a_gamma_product_that_leaves_the_range_and_comes_back)
+{
+  EXPECT_NEAR(hypergeometric2F1(2.5e-208, -5.25, -79.5, -1.0e50) / -2.395405689165452386e+46, 1.0, 1.0e-12);
+  EXPECT_NEAR(hypergeometric2F1(-5.25, 2.5e-208, -79.5, -1.0e50) / -2.395405689165452386e+46, 1.0, 1.0e-12);
+  EXPECT_NEAR(hypergeometric2F1(1.0e-230, -54.25, -79.5, 1.0 - 1.0e-10) / -1.4277500427455729, 1.0, 1.0e-12);
+}
+
+// A polynomial at one is the product of the quotients (c - b + k) / (c + k). For a c next to nought the first of them
+// is beyond the range of a double, and what came out was its infinity, whatever the others make of the product.
+TEST(special_functions, hypergeometric2F1_at_one_of_a_polynomial_with_a_third_parameter_next_to_nought)
+{
+  const auto expectRelative = [](double a, double b, double c, double reference)
+  {
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, 1.0) / reference, 1.0, 1.0e-13) << a << " " << b << " " << c;
+  };
+  expectRelative(-1022.0, 511.5, 1.0e-306, 0.56853027449599826);
+  expectRelative(-1022.0, 511.5, -1.0e-306, -0.56853027449599826);
+  expectRelative(-1023.0, 511.75, 1.0e-307, 2.0093184881399042);
+  expectRelative(-1100.0, 550.25, 3.0e-308, -4.5956863682413489e-23);
+  // (quotients within the range)
+  expectRelative(-1024.0, 300.5, 1.0e-250, -1.1622995472048083e-18);
+  expectRelative(-200.0, 100.25, 1.0e-306, -4.9870184145651821e+246);
+}

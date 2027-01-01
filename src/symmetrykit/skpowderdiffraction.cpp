@@ -137,9 +137,9 @@ std::vector<Species> gatherSpecies(std::span<const SKPowderDiffraction::Atom> at
   return species;
 }
 
-// Every reflection out to `maximumReciprocalLength`, with its |F|^2. Without anomalous scattering the scattering
-// factors are real and a reflection and its Friedel mate are equally strong, so half of them are worked out and
-// counted twice.
+// Every reflection out to `maximumReciprocalLength` that is not extinguished, with its |F|^2. Without anomalous
+// scattering the scattering factors are real and a reflection and its Friedel mate are equally strong, so half of them
+// are worked out and counted twice.
 std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector<Species>& species,
                                     const SKPowderDiffraction::Settings& settings, double maximumReciprocalLength)
 {
@@ -190,6 +190,20 @@ std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector
   const int kmax = static_cast<int>(std::floor(reach * b.length()));
   const int lmax = static_cast<int>(std::floor(reach * c.length()));
 
+  // the number of atoms and the largest coordinates, for the rounding of the sums below
+  double numberOfAtoms = 0.0;
+  double3 largestCoordinate(1.0, 1.0, 1.0);
+  for (const Species& kind : species)
+  {
+    numberOfAtoms += static_cast<double>(kind.positions.size());
+    for (const double3& position : kind.positions)
+    {
+      largestCoordinate = double3(std::max(largestCoordinate.x, std::fabs(position.x)),
+                                  std::max(largestCoordinate.y, std::fabs(position.y)),
+                                  std::max(largestCoordinate.z, std::fabs(position.z)));
+    }
+  }
+
   std::vector<Reflection> result;
   for (int h = anomalous ? -hmax : 0; h <= hmax; ++h)
   {
@@ -208,47 +222,55 @@ std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector
         const double sSquared = 0.25 * reciprocalLength * reciprocalLength;
 
         std::complex<double> structureFactor(0.0, 0.0);
+        double uncancelled = 0.0;  // the sum of the magnitudes of its terms
         for (std::size_t i = 0; i < species.size(); ++i)
         {
           double real = 0.0;
           double imaginary = 0.0;
+          double occupied = 0.0;
           for (std::size_t j = 0; j < species[i].positions.size(); ++j)
           {
             const double phase = 2.0 * std::numbers::pi * double3::dot(index, species[i].positions[j]);
             real += species[i].occupancies[j] * std::cos(phase);
             imaginary += species[i].occupancies[j] * std::sin(phase);
+            occupied += std::fabs(species[i].occupancies[j]);
           }
           const double factor =
               SKScatteringFactors::scatteringFactor(settings.radiation, species[i].atomicNumber, sSquared).value();
-          structureFactor += (factor + dispersion[i]) * std::exp(-species[i].isotropicB * sSquared) *
-                             std::complex<double>(real, imaginary);
+          const double damping = std::exp(-species[i].isotropicB * sSquared);
+          structureFactor += (factor + dispersion[i]) * damping * std::complex<double>(real, imaginary);
+          uncancelled += std::abs(factor + dispersion[i]) * damping * occupied;
+        }
+        const double structureFactorSquared = std::norm(structureFactor);
+        // (exp(-B s^2) of a large negative B overflows: the pattern is refused and does not come out empty)
+        if (!isFiniteValue(structureFactorSquared))
+        {
+          throw std::invalid_argument(
+              "powder diffraction: the structure factors are not finite (check the displacement factors)");
         }
 
-        result.push_back(Reflection{int3(h, k, l), reciprocalLength, std::norm(structureFactor),
+        // A reflection the symmetry (or the repetition of a supercell) extinguishes is no part of a peak: its |F| is
+        // zero, or the rounding left of a sum that cancels. Left in, it was gathered with the allowed reflections of
+        // the same d-spacing: in P2_13 the absent (3,0,0) with (2,2,1), in Fd-3m (6,0,0) with (4,4,2), in a 3x3x3
+        // supercell (4,1,1) with (3,3,0). The peak then carried the index of the absent reflection, its multiplicity
+        // as well, and a mean |F|^2 diluted by it.
+        // The rounding is that of its own sum: of the additions, one for each atom, and of the phases, a coordinate
+        // (a few operations old by the time it is here) times the index. (It was taken as 1e-12 of the strongest
+        // |F|^2 of all angles, which the allowed reflections at high angles are below where the scattering falls off
+        // steeply, as it does for electrons and with large displacement factors: their peaks were missing.)
+        const double largestPhase =
+            2.0 * std::numbers::pi *
+            (std::abs(h) * largestCoordinate.x + std::abs(k) * largestCoordinate.y + std::abs(l) * largestCoordinate.z);
+        const double rounding =
+            4.0 * std::numeric_limits<double>::epsilon() * (numberOfAtoms + largestPhase) * uncancelled;
+        if (!(std::abs(structureFactor) > rounding) || !(structureFactorSquared > 0.0)) continue;
+
+        result.push_back(Reflection{int3(h, k, l), reciprocalLength, structureFactorSquared,
                                     anomalous ? std::size_t{1} : std::size_t{2}});
       }
     }
   }
 
-  // A reflection the symmetry (or the repetition of a supercell) extinguishes is no part of a peak: its |F|^2 is
-  // zero, or the rounding left of sums that cancel. Left in, it was gathered with the allowed reflections of the same
-  // d-spacing: in P2_13 the absent (3,0,0) with (2,2,1), in Fd-3m (6,0,0) with (4,4,2), in a 3x3x3 supercell (4,1,1)
-  // with (3,3,0). The peak then carried the index of the absent reflection, its multiplicity as well, and a mean
-  // |F|^2 diluted by it.
-  double strongest = 0.0;
-  for (const Reflection& reflection : result)
-  {
-    // (exp(-B s^2) of a large negative B overflows: against an infinite strongest reflection every one, the infinite
-    // ones included, was taken for extinguished, and the pattern came out empty instead of refused)
-    if (!isFiniteValue(reflection.structureFactorSquared))
-    {
-      throw std::invalid_argument(
-          "powder diffraction: the structure factors are not finite (check the displacement factors)");
-    }
-    strongest = std::max(strongest, reflection.structureFactorSquared);
-  }
-  std::erase_if(result, [&](const Reflection& reflection)
-                { return !(reflection.structureFactorSquared > 1.0e-12 * strongest); });
   return result;
 }
 
@@ -444,7 +466,10 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
     }
   }
 
-  // the table: the strongest peak of the range is 100, and what is left without intensity is not a peak
+  // The table: the strongest peak of the range is 100, and what has no intensity, as of a line without weight, is not
+  // a peak. Every other is listed, however weak, as it is drawn in the pattern below. (Those weaker than 1e-12 of the
+  // strongest were left out: the peaks at high angles of a range that starts at low ones, for electrons and with large
+  // displacement factors. The reflections that are extinct are told apart in 'reflections'.)
   double strongest = 0.0;
   for (const Peak& peak : result.peaks) strongest = std::max(strongest, peak.intensity);
   // (every reflection that is drawn, also those past the range whose tails reach into it: one that is not finite made
@@ -460,7 +485,7 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
     const PercentOf percent(strongest);
     for (Peak& peak : result.peaks) peak.intensity = percent(peak.intensity);
   }
-  std::erase_if(result.peaks, [](const Peak& peak) { return !(peak.intensity > 1.0e-10); });
+  std::erase_if(result.peaks, [](const Peak& peak) { return !(peak.intensity > 0.0); });
   std::ranges::stable_sort(result.peaks, {}, &Peak::twoTheta);
 
   // the pattern

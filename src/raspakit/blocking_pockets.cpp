@@ -35,6 +35,7 @@ bool hasNoVanDerWaalsInteraction(const VDWParameters &self)
          (VDWParameters::isLennardJonesForm(self.type) && self.parameters.y == 0.0) ||
          (self.type == VDWParameters::Type::Potential12_6 && self.parameters.x == 0.0 && self.parameters.y == 0.0);
 }
+}  // namespace
 
 void requireSphere(const double4 &sphere, const std::string &where)
 {
@@ -50,7 +51,6 @@ void requireSphere(const double4 &sphere, const std::string &where)
         sphere.w));
   }
 }
-}  // namespace
 
 Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item)
 {

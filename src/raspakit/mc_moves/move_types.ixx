@@ -198,3 +198,11 @@ export inline std::unordered_set<Move::Types> groupMoves = {Move::Types::Reactio
                                                             Move::Types::ReactionConventionalCBCFCMC,
                                                             Move::Types::ReactionCFCMC,
                                                             Move::Types::ReactionCBCFCMC};
+
+/// Whether a move is one of the whole system, whose probability is that of the system and not of a component: the
+/// Gibbs transfers go between two systems but are moves of a component.
+export inline bool isMoveOfTheSystem(Move::Types move)
+{
+  return systemMoves.contains(move) || groupMoves.contains(move) || move == Move::Types::GibbsVolume ||
+         move == Move::Types::ParallelTempering;
+}

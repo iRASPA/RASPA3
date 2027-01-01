@@ -60,7 +60,10 @@ void validateGrandBlock(const std::vector<System>& systems)
       s.tmmc.doTMMC || s.tmmc.joint)
     throw std::invalid_argument(
         "MBX blocks require rigid integer molecules in one bulk box or fixed framework without transition-matrix sampling");
-  // (a block length of RASPA_MBX_CBMC_BLOCK is not the option that 'System::validateMBX' tests)
+  // (a block length of RASPA_MBX_CBMC_BLOCK is not the option that 'System::validateMBX' tests: what is refused
+  // there with the option, and not covered above, is refused here for both)
+  if (!s.forceField.orientationRows.empty())
+    throw std::invalid_argument("MBX blocks are unsupported with orientational host terms");
   if (!s.mbx.mutualInduction)
     throw std::invalid_argument("MBX blocks need the mutual induction: they are unsupported with "
                                 "'MBXMutualInduction' false");

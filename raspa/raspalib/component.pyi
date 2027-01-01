@@ -51,7 +51,9 @@ class Component:
             component_name: The name of the component. Defaults to the name
                 of the file without its extension.
             particle_probabilities: The probabilities of the Monte Carlo
-                moves of the component.
+                moves of the component. Those of the whole system (volume,
+                hybrid Monte Carlo, parallel tempering, reactions) go to the
+                system (``ValueError`` otherwise).
             type: Adsorbate (the default) or cation.
             fugacity_coefficient: Optional fugacity coefficient; ``None``
                 takes it from the equation of state.
@@ -117,7 +119,9 @@ class Component:
                 Defaults to ``41``.
             particle_probabilities: Monte Carlo move probabilities for this
                 component. Defaults to a fresh
-                :class:`MCMoveProbabilities` instance.
+                :class:`MCMoveProbabilities` instance. The probabilities of
+                the moves of the whole system go to the system (``ValueError``
+                otherwise).
         """
 
     @property
@@ -127,7 +131,8 @@ class Component:
 
     @blocking_pockets.setter
     def blocking_pockets(self, arg0: collections.abc.Sequence[tuple[float, float, float, float]]) -> None:
-        """Set blocking-pocket definitions as ``(x, y, z, radius)`` tuples."""
+        """Set blocking-pocket definitions as ``(x, y, z, radius)`` tuples: finite numbers, and a radius that is
+        not negative (``ValueError`` otherwise)."""
         ...
 
     @property
@@ -227,7 +232,8 @@ class Component:
     @property
     def ideal_gas_rosenbluth_weight(self) -> float | None:
         """The Rosenbluth weight of the isolated molecule [-]; None computes
-        it at the start of the run."""
+        it at the start of the run. That of a rigid molecule or a single atom
+        is known, and another value is replaced with a warning."""
         ...
 
     @ideal_gas_rosenbluth_weight.setter

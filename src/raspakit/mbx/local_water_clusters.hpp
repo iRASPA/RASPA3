@@ -108,6 +108,10 @@ inline bool diagonalCell(const std::vector<double>& box) {
 }
 
 // A conservative fractional bound for skew cells. AddClusters still applies the exact radius.
+// The margins for rounding depend on the cell only, although RASPA lets a molecule drift through any number of
+// cells: both caches first put every oxygen into the central cell with systools::FixMonomerCoordinates, and the
+// states they keep hold those coordinates. The separations then round off by a few eps of a cell length (a few
+// hundredths of the margin, also in a cell with an angle of 20 degrees). Do not call this with other coordinates.
 struct NearbyOxygen {
     const std::vector<double>& box;
     const std::vector<double>& inverse;

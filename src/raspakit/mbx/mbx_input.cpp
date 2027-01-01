@@ -635,7 +635,7 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
            value.contains("MBXGPUFrameworkInternal") || value.contains("MBXFrameworkAttempts") ||
            value.contains("MBXFrameworkMaxDisplacement") || value.contains("MBXFrameworkVerify"))
     throw std::invalid_argument("MBX framework options require MBXFrameworkTopology");
-  plan->resolve(value, current, mbxTMMC, useChargesFrom, run.restartFromBinary);
+  plan->resolve(value, current, mbxTMMC, useChargesFrom, run.restartFromBinary, effectiveBlockLength);
   // The plan can move automatic flexible water back to the CPU after the input system was built.
   // Reread the resolved device choice, so that later checks, defaults and the restart record
   // describe the system that runs.
@@ -1132,9 +1132,12 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
     throw std::invalid_argument(
         "MBXLocalCO2Clusters requires single-component rigid CO2 in a rigid framework or with "
         "MBXGPUBulkCO2Electrostatics");
+  // (the full CUDA solve of flexible water is one of them, and has no option of its own besides the electrostatics:
+  // the generic solver takes its place, and the engine, which asks for it, stopped the run at the first energy with
+  // a message about the cell and the memory of the device)
   if (execution.mixedMolecularPCG &&
       (execution.gpuInductionMolecularPCG || execution.gpuCO2ESP || execution.gpuWaterESP ||
-       execution.gpuCO2PairTensorReuse || execution.gpuBulkCO2Electrostatics))
+       execution.gpuCO2PairTensorReuse || execution.gpuBulkCO2Electrostatics || gpuFlexibleWater))
     throw std::invalid_argument("Native molecular PCG conflicts with the dedicated CUDA solver options");
   if (frameworkWater &&
       (execution.gpuInductionGraph || execution.gpuInductionGraphReuse || execution.gpuInductionPollInterval))

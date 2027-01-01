@@ -376,6 +376,40 @@ TEST(SYMMETRY_CELL_AND_DIAGRAM_FIXES, the_voronoi_cell_of_a_site_that_is_not_the
   EXPECT_NEAR(voronoi.computeCell(0).volume + voronoi.computeCell(1).volume, 1000.0, 1.0e-9);
 }
 
+// A vertex counts as on a plane within a tolerance, which was at least 1e-10 Angstrom squared for the product of the
+// vertex with the vector to the neighbour: as a distance more than the width of the cell between two sites that are
+// less than 1e-5 Angstrom apart. That cell was taken for the one of a hidden site, without faces or volume.
+TEST(SYMMETRY_CELL_AND_DIAGRAM_FIXES, the_voronoi_cells_of_sites_close_together_fill_the_cell)
+{
+  const auto sumOfVolumes = [](const SKVoronoi& voronoi, std::size_t facesAtLeast)
+  {
+    double sum = 0.0;
+    for (const SKVoronoiCell& cell : voronoi.computeAllCells())
+    {
+      EXPECT_GE(cell.faces.size(), facesAtLeast);
+      EXPECT_GT(cell.volume, 0.0);
+      sum += cell.volume;
+    }
+    return sum;
+  };
+  for (const double distance : {1.0e-3, 1.0e-5, 1.0e-6, 1.0e-7})
+  {
+    const double d = distance / 10.0;
+    const std::vector<double3> sites{double3(0.5, 0.5, 0.5), double3(0.5 + d, 0.5, 0.5), double3(0.5 - d, 0.5, 0.5)};
+    const SKVoronoi voronoi(layerCell, sites);
+    EXPECT_NEAR(sumOfVolumes(voronoi, 6), 1000.0, 1.0e-9) << distance;
+    // the one in the middle is a slab as thick as the sites are apart
+    EXPECT_NEAR(voronoi.computeCell(0).volume / (100.0 * distance), 1.0, 1.0e-6) << distance;
+  }
+
+  // a cell that is itself that thin
+  const double3x3 plate(9.0e-6, 4.0e-4, 4.0e-4);
+  EXPECT_NEAR(sumOfVolumes(SKVoronoi(plate, {double3(0.1, 0.2, 0.3)}), 6) / plate.determinant(), 1.0, 1.0e-9);
+
+  // and one that is so much longer than it is thin that the shells of its neighbours cannot be counted is refused
+  EXPECT_THROW(SKVoronoi(double3x3(9.0e-6, 9.0e-6, 1.0e5), {double3(0.1, 0.2, 0.3)}), std::runtime_error);
+}
+
 // The number of replicas that hold a cut-off was the bare conversion of twice the cut-off over the width of the
 // cell: none for a cut-off of nought, a negative number for one below it, and the conversion of an infinity or of
 // a NaN for a cell without a width.

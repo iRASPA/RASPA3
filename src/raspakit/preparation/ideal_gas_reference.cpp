@@ -39,6 +39,8 @@ struct IdealGasGrows
   std::vector<double> energySlope{};
   // ln of the weight of each grow for the molecule with its charges decoupled (lambda = 0): filled on request only
   std::vector<double> logDecoupledWeight{};
+  // the energy of each grow with the Hamiltonian of another system, minus 'energy': filled on request only
+  std::vector<double> energyDifference{};
   bool converged{false};
 
   // ln sum_j W_j exp(-(beta' U'_j - beta U_j)) for beta' = beta + betaShift, with U' the energy at beta': the
@@ -67,19 +69,31 @@ struct IdealGasGrows
     return largest + std::log(sum);
   }
 
+  // ln of the weight of each grow for the Hamiltonian that is the given part of the way to that of the other system
+  // (one: the other Hamiltonian itself)
+  std::vector<double> logWeightTowardsOther(double part) const
+  {
+    std::vector<double> result(logWeight);
+    for (std::size_t j = 0; j < result.size(); ++j) result[j] -= part * beta * energyDifference[j];
+    return result;
+  }
+
   double logMeanWeight() const { return logSum(0.0) - std::log(static_cast<double>(attempts)); }
 
   bool hasErrorEstimate() const { return !logWeight.empty() && attempts >= 2uz; }
 
   // the standard error of the mean weight over the mean weight (the grows are independent of each other): the
-  // larger of the two when the weights of the decoupled molecule are asked for
+  // larger of the two when the weights of the decoupled molecule, or those halfway to the Hamiltonian of another
+  // system, are asked for
   double relativeError() const
   {
     // (no error estimate from fewer than two grows: the largest number, not an infinity, which a comparison under
     // -ffast-math is free to call anything; 'hasErrorEstimate' is what the convergence test asks)
     if (!hasErrorEstimate()) return std::numeric_limits<double>::max();
-    const double error = relativeErrorOf(logWeight);
-    return logDecoupledWeight.empty() ? error : std::max(error, relativeErrorOf(logDecoupledWeight));
+    double error = relativeErrorOf(logWeight);
+    if (!logDecoupledWeight.empty()) error = std::max(error, relativeErrorOf(logDecoupledWeight));
+    if (!energyDifference.empty()) error = std::max(error, relativeErrorOf(logWeightTowardsOther(0.5)));
+    return error;
   }
 
   double relativeErrorOf(const std::vector<double>& logWeights) const
@@ -193,9 +207,12 @@ void forEachChunk(std::size_t count, const std::function<void(std::size_t)>& bod
 // component of its own (the growth fills caches of the component as it goes): what a chunk gives does not depend on
 // the thread that makes it nor on the chunks made before it.
 //
-// 'weighDecoupled' asks for the weights of the molecule with decoupled charges as well ('logDecoupledWeight').
+// 'weighDecoupled' asks for the weights of the molecule with decoupled charges as well ('logDecoupledWeight'), and
+// 'otherSystem' for the energies of the same conformations with the Hamiltonian of that system, at the same
+// temperature ('energyDifference').
 IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::size_t seed,
-                           const Preparation::IdealGasSettings& settings, bool weighDecoupled = false)
+                           const Preparation::IdealGasSettings& settings, bool weighDecoupled = false,
+                           const System* otherSystem = nullptr)
 {
   const CBMC::GrowContext context = system.makeIdealGasGrowContext();
 
@@ -213,6 +230,7 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
     std::vector<double> energy{};
     std::vector<double> energySlope{};
     std::vector<double> logDecoupledWeight{};
+    std::vector<double> energyDifference{};
   };
 
   // A force field with Feynman-Hibbs pairs has an energy that depends on the temperature: the energy of every grow
@@ -288,6 +306,25 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
           chunk.logDecoupledWeight.push_back(chunk.logWeight.back() -
                                              system.beta * system.intraCoulombScalingEnergy(decoupled));
         }
+        if (otherSystem)
+        {
+          // (the atoms of a molecule carry its charges: those of the other system are its own, which solute tempering
+          // scales. With the charges of the grown molecule the energy was that of neither of the two)
+          const Component& otherComponent = otherSystem->components[componentId];
+          std::vector<Atom> otherAtoms = growData->atoms;
+          for (std::size_t j = 0; j < otherAtoms.size(); ++j)
+          {
+            otherAtoms[j].charge = otherComponent.atoms[j].charge;
+            otherAtoms[j].type = otherComponent.atoms[j].type;
+          }
+          const double otherEnergy =
+              otherComponent.intraMolecularPotentials
+                  .computeInternalEnergies(otherSystem->forceField, otherSystem->simulationBox, otherAtoms)
+                  .potentialEnergy() -
+              otherSystem->ewaldIntraCoulombCompensationEnergy(componentId, otherAtoms) +
+              otherSystem->isolatedChargeCorrectionEnergy(otherAtoms);
+          chunk.energyDifference.push_back(otherEnergy - chunk.energy.back());
+        }
       }
     });
     for (const Chunk& chunk : chunks)
@@ -297,6 +334,8 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
       grows.energySlope.insert(grows.energySlope.end(), chunk.energySlope.begin(), chunk.energySlope.end());
       grows.logDecoupledWeight.insert(grows.logDecoupledWeight.end(), chunk.logDecoupledWeight.begin(),
                                       chunk.logDecoupledWeight.end());
+      grows.energyDifference.insert(grows.energyDifference.end(), chunk.energyDifference.begin(),
+                                    chunk.energyDifference.end());
     }
     numberOfChunks = wanted;
     grows.attempts = numberOfChunks * growsPerChunk;
@@ -360,6 +399,48 @@ std::pair<double, double> logPartitionFunctionRatio(System& scratch, std::size_t
   return {0.5 * (forward + backward), std::abs(forward - backward)};
 }
 
+// ln sum_j exp(logWeights_j)
+double logSumOfWeights(const std::vector<double>& logWeights)
+{
+  const double largest = *std::ranges::max_element(logWeights);
+  double sum = 0.0;
+  for (const double value : logWeights) sum += std::exp(value - largest);
+  return largest + std::log(sum);
+}
+
+struct HamiltonianRatio
+{
+  double logRatio{0.0};
+  // the disagreement of the ratios that the conformations of either Hamiltonian give alone
+  double disagreement{0.0};
+  double relativeError{0.0};
+  bool converged{true};
+};
+
+// ln q / q_other at 'temperature', of the isolated molecule with the Hamiltonian of 'system' and that of 'other'
+//
+// From grows of both, each weighted with the mean of the two energies: the ratio of the two integrals to that of the
+// mean is a step of half the width from either side. (Taken from the conformations of one of them in a step of the
+// whole width, those that matter to the other can all be missing, and nothing tells.)
+HamiltonianRatio hamiltonianRatio(const System& system, const System& other, std::size_t componentId,
+                                  double temperature, const Preparation::IdealGasSettings& settings)
+{
+  // (systems of different molecules are no replicas of each other: nothing is exchanged between them)
+  if (system.components[componentId].atoms.size() != other.components[componentId].atoms.size()) return {};
+  System scratch = system;
+  System scratchOther = other;
+  setTemperature(scratch, temperature);
+  setTemperature(scratchOther, temperature);
+  const IdealGasGrows own = growIdealGas(scratch, componentId, 1500uz, settings, false, &scratchOther);
+  const IdealGasGrows others = growIdealGas(scratchOther, componentId, 1501uz, settings, false, &scratch);
+  const auto step = [](const IdealGasGrows& grows, double part)
+  { return logSumOfWeights(grows.logWeightTowardsOther(part)) - logSumOfWeights(grows.logWeight); };
+  return {.logRatio = step(others, 0.5) - step(own, 0.5),
+          .disagreement = std::abs(step(others, 1.0) + step(own, 1.0)),
+          .relativeError = std::max(own.relativeError(), others.relativeError()),
+          .converged = own.converged && others.converged};
+}
+
 Preparation::IdealGasReference makeReference(double temperature, const IdealGasGrows& grows)
 {
   return {.temperature = temperature,
@@ -380,15 +461,6 @@ void setComputedWeight(Component& component, const Preparation::IdealGasReferenc
                                                   .converged = reference.converged};
 }
 
-// ln sum_j exp(logWeights_j)
-double logSumOfWeights(const std::vector<double>& logWeights)
-{
-  const double largest = *std::ranges::max_element(logWeights);
-  double sum = 0.0;
-  for (const double value : logWeights) sum += std::exp(value - largest);
-  return largest + std::log(sum);
-}
-
 // Whether the free energy of a lambda path of 'system' holds that of the charges of the isolated molecule of
 // component 'componentId', and has to be told what it is: a flexible molecule with fractional molecules under a
 // finite-cutoff charge method (that of a molecule of one conformation follows from its atoms).
@@ -406,6 +478,94 @@ bool needsIsolatedChargeFreeEnergy(const System& system, std::size_t componentId
          std::ranges::any_of(system.numberOfReactionFractionalMoleculesPerComponent_CFCMC,
                              [&](const std::vector<std::size_t>& counts)
                              { return componentId < counts.size() && counts[componentId] > 0uz; });
+}
+
+// Whether the isolated molecule of component 'componentId' has the same Hamiltonian in two systems, whatever their
+// temperatures. The bonded terms are those of one definition, but for the scaling of solute tempering. The pairs that
+// are not excluded are cut off as those between molecules are. Under the full Ewald summation a pair within the
+// cut-off has the bare Coulomb energy; without its Fourier part, and under a finite-cutoff charge method, the energy
+// depends on the damping as well, and under the latter that of the excluded pairs and of each charge does too.
+bool sameIsolatedMolecule(const System& a, const System& b, std::size_t componentId)
+{
+  if (a.components.size() != b.components.size()) return false;
+  const Component& componentA = a.components[componentId];
+  const Component& componentB = b.components[componentId];
+  const ForceField& fieldA = a.forceField;
+  const ForceField& fieldB = b.forceField;
+  const auto scaling = [componentId](const System& system)
+  { return system.soluteTemperingComponent == componentId ? system.soluteTemperingLambda : 1.0; };
+  if (componentA.name != componentB.name || componentA.rigid != componentB.rigid || scaling(a) != scaling(b) ||
+      !std::ranges::equal(componentA.atoms, componentB.atoms, [](const Atom& atomA, const Atom& atomB)
+                          { return atomA.type == atomB.type && atomA.charge == atomB.charge; }) ||
+      fieldA.numberOfPseudoAtoms != fieldB.numberOfPseudoAtoms ||
+      fieldA.cutOffMoleculeVDW != fieldB.cutOffMoleculeVDW || fieldA.data14.size() != fieldB.data14.size())
+  {
+    return false;
+  }
+
+  if (std::ranges::any_of(componentA.atoms, [](const Atom& atom) { return atom.charge != 0.0; }))
+  {
+    if (fieldA.useCharge != fieldB.useCharge || fieldA.chargeMethod != fieldB.chargeMethod ||
+        fieldA.omitEwaldFourier != fieldB.omitEwaldFourier ||
+        fieldA.omitInterInteractions != fieldB.omitInterInteractions)
+    {
+      return false;
+    }
+    if (fieldA.useCharge)
+    {
+      // (without the corrections of a finite-cutoff method the cut-off is that of the pairs that are not excluded)
+      if (fieldA.cutOffCoulomb != fieldB.cutOffCoulomb)
+      {
+        bool cutOffMatters = fieldA.usesRealSpaceChargeCorrections();
+        if (!cutOffMatters)
+        {
+          componentA.intraMolecularPotentials.forEachCoulombPair([&](std::size_t A, std::size_t B, double factor)
+          {
+            const double product = componentA.atoms[A].charge * componentA.atoms[B].charge;
+            cutOffMatters = cutOffMatters || factor * product != 0.0;
+          });
+        }
+        if (cutOffMatters) return false;
+      }
+      if (!fieldA.usesEwaldFourier() && (fieldA.EwaldAlpha != fieldB.EwaldAlpha ||
+                                         fieldA.modifiedShiftedForceBeta != fieldB.modifiedShiftedForceBeta))
+      {
+        return false;
+      }
+    }
+  }
+
+  // The pairs of the types of the molecule: by the parameters that were given, and by whether the pair is shifted to
+  // zero at its cut-off. (The quantum term of a Feynman-Hibbs pair, and with it the shift, follows the temperature.)
+  const auto samePair = [&](std::size_t index, std::size_t typeA, std::size_t typeB, const VDWParameters& pairA,
+                            const VDWParameters& pairB)
+  {
+    if (pairA.type != pairB.type || !(pairA.parameters == pairB.parameters) ||
+        fieldA.shiftPotentials[index] != fieldB.shiftPotentials[index])
+    {
+      return false;
+    }
+    if (pairA.type == VDWParameters::Type::FeynmannHibbs)
+    {
+      return !fieldA.shiftPotentials[index] || fieldA.cutOffVDW(typeA, typeB) == fieldB.cutOffVDW(typeA, typeB);
+    }
+    return pairA.parameters2 == pairB.parameters2 && pairA.shift == pairB.shift;
+  };
+  std::set<std::size_t> types;
+  for (const Atom& atom : componentA.atoms) types.insert(static_cast<std::size_t>(atom.type));
+  for (const std::size_t typeA : types)
+  {
+    for (const std::size_t typeB : types)
+    {
+      const std::size_t index = typeA * fieldA.numberOfPseudoAtoms + typeB;
+      if (!samePair(index, typeA, typeB, fieldA.data[index], fieldB.data[index])) return false;
+      if (!fieldA.data14.empty() && !samePair(index, typeA, typeB, fieldA.data14[index], fieldB.data14[index]))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 // Every component gets the value of its own system: one that was carried over from another temperature or another
@@ -434,13 +594,7 @@ void setIsolatedChargeFreeEnergies(std::span<System> systems, const Preparation:
           {
             const System& other = systems[entry.systemId];
             return entry.componentId == componentId && other.temperature == system.temperature &&
-                   other.soluteTemperingLambda == system.soluteTemperingLambda &&
-                   other.soluteTemperingComponent == system.soluteTemperingComponent &&
-                   other.forceField.chargeMethod == system.forceField.chargeMethod &&
-                   other.forceField.cutOffCoulomb == system.forceField.cutOffCoulomb &&
-                   other.forceField.EwaldAlpha == system.forceField.EwaldAlpha &&
-                   other.components.size() == system.components.size() &&
-                   other.components[componentId].name == system.components[componentId].name;
+                   sameIsolatedMolecule(other, system, componentId);
           });
       if (same != computed.end())
       {
@@ -537,41 +691,48 @@ bool hasSharedGrowingMove(const System& system, std::size_t componentId)
 
 namespace
 {
-// The atoms of a molecule that has one conformation, as the box holds them.
-std::vector<Atom> referenceAtoms(const Component& component, std::size_t componentId)
+// A molecule of one conformation (a rigid one, or a single site) has nothing to grow: its ideal-gas Rosenbluth weight
+// is known, the Boltzmann factor of its energy in isolation. That is one, but for the energy a finite-cutoff charge
+// method gives its charges, which the box adds to every insertion ('System::logIsolatedChargeWeightOfRigidComponent';
+// none with the Ewald summation, without charges, or with MBX, whose sampled energy has none). A weight that was given
+// does not change it: taken at its word, as it was, it only moved the activity that the growing insertions sample, and
+// the loading belonged to another fugacity than the one reported. That holds for the 1.0 that is right with the Ewald
+// summation under a finite cut-off as well.
+void setWeightsOfOneConformation(std::span<System> systems)
 {
-  std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());
-  for (Atom& atom : atoms)
+  // what the rounding of a weight that was copied from an output changes its logarithm by is not worth a warning
+  constexpr double rounding = 1.0e-4;
+  std::set<std::size_t> told;
+  for (System& system : systems)
   {
-    atom.componentId = static_cast<decltype(atom.componentId)>(componentId);
-    atom.moleculeId = 0;
-    atom.scalingCoulomb = 1.0;
-    atom.groupId = 0;
-  }
-  return atoms;
-}
-
-// A molecule of one conformation has nothing to grow and its ideal-gas Rosenbluth weight is one, but for the energy
-// a finite-cutoff charge method gives it in isolation ('System::isolatedChargeCorrectionEnergy'): the box adds
-// that energy to every insertion, so the weight the insertions divide by is its Boltzmann factor. Nothing where
-// there is no such energy (the Ewald summation, no charges), and a weight that was given is kept.
-void setRigidChargeCorrectionWeights(System& system)
-{
-  // (not with MBX: the sampled energy has no isolated-charge energy of the classical proposal, and the weight
-  // shifted the chemical potential of the growing insertions and of the Widom probe by it)
-  if (system.usesMBX()) return;
-  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-  {
-    Component& component = system.components[componentId];
-    if (component.idealGasRosenbluthWeight.has_value()) continue;
-    if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) continue;
-    const double correction = system.isolatedChargeCorrectionEnergy(referenceAtoms(component, componentId));
-    if (correction == 0.0) continue;
-    setComputedWeight(component, Preparation::IdealGasReference{.temperature = system.temperature,
-                                                                .logRosenbluthWeight = -system.beta * correction,
-                                                                .relativeError = 0.0,
-                                                                .numberOfGrows = 0uz,
-                                                                .converged = true});
+    for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+    {
+      Component& component = system.components[componentId];
+      if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) continue;
+      const double logWeight = system.logIsolatedChargeWeightOfRigidComponent(componentId);
+      // (without a weight the moves take it as one)
+      if (component.logIdealGasRosenbluthWeight() == logWeight) continue;
+      const bool given =
+          component.idealGasRosenbluthWeight.has_value() && !component.idealGasRosenbluthWeightEstimate.has_value();
+      // (once for the replicas of a component)
+      if (given && std::abs(component.logIdealGasRosenbluthWeight() - logWeight) > rounding &&
+          told.insert(componentId).second)
+      {
+        std::print(std::cerr,
+                   "[Ideal-gas reference]: warning: the 'IdealGasRosenbluthWeight' of {} for component '{}' is not "
+                   "used: the weight of a {} is known, {}\n",
+                   component.idealGasRosenbluthWeight.value(), component.name,
+                   component.atoms.size() <= 1uz ? "single atom" : "rigid molecule",
+                   logWeight == 0.0 ? std::string("one")
+                                    : std::format("exp({:.8g}) at {} K for its charges with a finite cut-off",
+                                                  logWeight, system.temperature));
+      }
+      setComputedWeight(component, Preparation::IdealGasReference{.temperature = system.temperature,
+                                                                  .logRosenbluthWeight = logWeight,
+                                                                  .relativeError = 0.0,
+                                                                  .numberOfGrows = 0uz,
+                                                                  .converged = true});
+    }
   }
 }
 
@@ -675,8 +836,8 @@ void Preparation::prepareIdealGasRosenbluthWeights(std::span<System> systems, co
       if (!needsIdealGasRosenbluthWeight(system, componentId)) continue;
       setComputedWeight(component, idealGasRosenbluthWeight(system, componentId, settings));
     }
-    setRigidChargeCorrectionWeights(system);
   }
+  setWeightsOfOneConformation(systems);
   setIsolatedChargeFreeEnergies(systems, settings);
 }
 
@@ -780,7 +941,7 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       {
         throw std::runtime_error(std::format(
             "[Ideal-gas reference]: component '{}' has {} values of 'IdealGasRosenbluthWeight' for a ladder of {} "
-            "temperatures; give one per temperature (or a single number for a rigid molecule)\n",
+            "temperatures; give one per temperature (or none for a rigid molecule, whose weight is known)\n",
             component.name, component.idealGasRosenbluthWeightLadder.size(), ladderTemperatures.size()));
       }
       const auto it = std::ranges::find(ladderTemperatures, system.temperature);
@@ -797,6 +958,7 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       component.idealGasRosenbluthWeightEstimate.reset();
     }
   }
+  setWeightsOfOneConformation(systems);
 
   std::vector<double> temperatures;
   for (const System& system : systems) temperatures.push_back(system.temperature);
@@ -804,26 +966,38 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
   temperatures.insert(temperatures.end(), otherTemperatures.begin(), otherTemperatures.end());
   const bool oneTemperature =
       std::ranges::all_of(temperatures, [&](double T) { return T == temperatures.front(); });
+  // one number that was given for a molecule with conformations, on a ladder that holds several temperatures
+  const bool severalTemperatures =
+      !ladderTemperatures.empty() &&
+      std::ranges::any_of(systems, [&](const System& system) { return system.temperature != temperatures.front(); });
+  const auto hasOneGivenWeight = [](const Component& component)
+  {
+    return !component.rigid && component.atoms.size() > 1uz && component.idealGasRosenbluthWeightLadder.empty() &&
+           component.idealGasRosenbluthWeight.has_value() && !component.idealGasRosenbluthWeightEstimate.has_value();
+  };
 
   for (std::size_t componentId = 0; !oneTemperature && componentId < numberOfComponents; ++componentId)
   {
-    const Component& reference = systems.front().components[componentId];
-    if (!isFlexibleOpenComponent(reference))
+    // Decided over all the replicas: with a first one that does not exchange the molecule, none of them got a
+    // normalization, and every exchange between the temperatures of the others was refused without a word.
+    const auto open = std::ranges::find_if(systems, [&](const System& system)
+                                           { return isFlexibleOpenComponent(system.components[componentId]); });
+    const Component& reference = (open != systems.end() ? *open : systems.front()).components[componentId];
+    if (open == systems.end())
     {
       // A rigid or single-site open component under a finite-cutoff charge method: the energy of the isolated
       // molecule ('System::isolatedChargeCorrectionEnergy', which the box adds to every insertion) is its
-      // intramolecular energy, q(beta) = exp(-beta U), and its computed weight (setRigidChargeCorrectionWeights) is
+      // intramolecular energy, q(beta) = exp(-beta U), and its weight ('setWeightsOfOneConformation') is
       // exactly that. Its normalization L(beta) = -beta U enters the reweighting between the temperatures like the
       // one of a flexible molecule; left at zero, the reweighted states were biased by N (beta_k - beta) U.
       //
       // A flexible molecule that is not exchanged but probed (Widom) divides by the weight of the temperature of
       // its replica as well: one number given for the ladder is the weight of one temperature (it bypassed the
       // check of the swappable molecules below and was used at every temperature).
-      if (!ladderTemperatures.empty() && !reference.rigid && reference.atoms.size() > 1uz &&
-          reference.idealGasRosenbluthWeightLadder.empty() && reference.idealGasRosenbluthWeight.has_value() &&
-          !reference.idealGasRosenbluthWeightEstimate.has_value() &&
-          needsIdealGasRosenbluthWeight(systems.front(), componentId) &&
-          std::ranges::any_of(systems, [&](const System& system) { return system.temperature != temperatures.front(); }))
+      if (severalTemperatures && std::ranges::any_of(systems, [&](const System& system)
+      {
+        return hasOneGivenWeight(system.components[componentId]) && needsIdealGasRosenbluthWeight(system, componentId);
+      }))
       {
         throw std::runtime_error(std::format(
             "[Ideal-gas reference]: the 'IdealGasRosenbluthWeight' of the flexible component '{}' is one number for "
@@ -831,38 +1005,31 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
             "leave it out to have it computed\n",
             reference.name));
       }
-      if (!reference.swappable || reference.atoms.empty() || !(reference.rigid || reference.atoms.size() <= 1uz))
+      const auto exchanged = std::ranges::find_if(
+          systems, [&](const System& system) { return system.components[componentId].swappable; });
+      if (exchanged == systems.end() || reference.atoms.empty() || !(reference.rigid || reference.atoms.size() <= 1uz))
       {
         continue;
       }
-      // A weight that was given is what the insertions that grow the molecule divide beta f by, at the replica it
-      // was given for; the insertions that place the molecule whole take the energy of the isolated molecule off
-      // their acceptance whatever the weight. (A weight that was given was skipped here, and the replicas were
-      // reweighted as if they sampled beta f.)
-      // (none with MBX, whose sampled energy does not hold the isolated-charge energy of the classical proposal)
+      // (The insertions that grow the molecule divide by the weight, and those that place it whole take the energy of
+      // the isolated molecule off their acceptance: the same factor. None with MBX, whose sampled energy does not hold
+      // the isolated-charge energy of the classical proposal.)
       if (std::ranges::any_of(systems, [](const System& system) { return system.usesMBX(); })) continue;
-      const double correction = systems.front().isolatedChargeCorrectionEnergy(referenceAtoms(reference, componentId));
       // Decided over all the replicas: the first one having no such energy (no charged pair within its cut-off)
       // ended this here, before the replicas whose own cut-off does give the molecule an energy were looked at, and
-      // their normalizations were left unset. (A weight that is given does not by itself ask for a normalization:
-      // without one the exchange takes the weight from the component.)
+      // their normalizations were left unset. The energy at the other temperatures is that of the first replica that
+      // exchanges the molecule, as it is for a flexible one.
       std::vector<double> normalizations(numberOfSystems, 0.0);
-      bool any = correction != 0.0;
+      bool any = false;
       for (std::size_t i = 0; i < numberOfSystems; ++i)
       {
-        const Component& component = systems[i].components[componentId];
-        const bool dividesByGivenWeight = component.idealGasRosenbluthWeight.has_value() &&
-                                          !component.idealGasRosenbluthWeightEstimate.has_value() &&
-                                          insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId);
-        normalizations[i] =
-            dividesByGivenWeight
-                ? component.logIdealGasRosenbluthWeight()
-                // by the cut-off of the replica itself: an automatic cut-off follows the box of each replica
-                : -systems[i].beta *
-                      systems[i].isolatedChargeCorrectionEnergy(referenceAtoms(component, componentId));
-        any = any || (!dividesByGivenWeight && normalizations[i] != 0.0);
+        // by the cut-off of the replica itself: an automatic cut-off follows the box of each replica
+        normalizations[i] = systems[i].logIsolatedChargeWeightOfRigidComponent(componentId);
+        any = any || normalizations[i] != 0.0;
       }
       if (!any) continue;
+      const double correction =
+          -exchanged->logIsolatedChargeWeightOfRigidComponent(componentId) / exchanged->beta;
       for (std::size_t i = 0; i < numberOfSystems; ++i)
       {
         systems[i].components[componentId].logInsertionNormalization = normalizations[i];
@@ -874,9 +1041,12 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       continue;
     }
     // one number, copied to every replica of the ladder, is the weight of one temperature
-    if (!ladderTemperatures.empty() && reference.idealGasRosenbluthWeightLadder.empty() &&
-        reference.idealGasRosenbluthWeight.has_value() && !reference.idealGasRosenbluthWeightEstimate.has_value() &&
-        std::ranges::any_of(systems, [&](const System& system) { return system.temperature != temperatures.front(); }))
+    if (severalTemperatures && std::ranges::any_of(systems, [&](const System& system)
+    {
+      const Component& component = system.components[componentId];
+      return hasOneGivenWeight(component) &&
+             (isFlexibleOpenComponent(component) || needsIdealGasRosenbluthWeight(system, componentId));
+    }))
     {
       throw std::runtime_error(std::format(
           "[Ideal-gas reference]: the 'IdealGasRosenbluthWeight' of the flexible component '{}' is one number for "
@@ -885,55 +1055,103 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
           reference.name));
     }
 
-    const std::vector<IdealGasReference> references =
-        idealGasReferences(systems.front(), componentId, temperatures, settings);
+    // The replicas by the Hamiltonian their isolated molecule has: systems that were declared one by one can differ in
+    // their cut-offs, and an automatic cut-off follows the box of each. The references of the first replica were
+    // given to all of them, which is another weight (by several k_B T under a finite-cutoff charge method).
+    std::vector<std::size_t> representative(numberOfSystems);
     for (std::size_t i = 0; i < numberOfSystems; ++i)
     {
-      Component& component = systems[i].components[componentId];
-      if (!component.idealGasRosenbluthWeight.has_value())
-      {
-        setComputedWeight(component, references[i]);
-      }
-      // ln(W_used Z_b) with Z_b = q / <W>: what the insertions of this replica divide beta f by. The insertions
-      // that draw the conformation instead of growing it do not divide by the weight and sample beta f / q,
-      // whatever weight was given.
-      component.logInsertionNormalization = references[i].logPartitionFunction;
-      if (insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId))
-      {
-        component.logInsertionNormalization.value() +=
-            component.logIdealGasRosenbluthWeight() - references[i].logRosenbluthWeight;
-      }
+      while (representative[i] < i && !sameIsolatedMolecule(systems[representative[i]], systems[i], componentId))
+        ++representative[i];
     }
+    const std::size_t scale = representative[static_cast<std::size_t>(std::distance(systems.begin(), open))];
+    std::map<std::size_t, std::vector<double>> temperaturesOf;
+    for (std::size_t i = 0; i < numberOfSystems; ++i) temperaturesOf[representative[i]].push_back(temperatures[i]);
+
+    // The configuration integrals of all of them are on one scale, that of the first one that is open: its own at
+    // the temperatures of its replicas and at the others, and the ratio to it at the lowest temperature of each of
+    // the others, by the weight that the conformations of one have with the Hamiltonian of the other.
+    std::vector<double> scaleTemperatures = temperaturesOf[scale];
+    scaleTemperatures.insert(scaleTemperatures.end(), otherTemperatures.begin(), otherTemperatures.end());
+    for (const auto& [id, own] : temperaturesOf)
+    {
+      if (id != scale) scaleTemperatures.push_back(std::ranges::min(own));
+    }
+    const std::vector<IdealGasReference> scaleReferences =
+        idealGasReferences(systems[scale], componentId, scaleTemperatures, settings);
+    std::size_t next = temperaturesOf[scale].size();
     for (std::size_t i = 0; i < otherTemperatures.size(); ++i)
     {
-      others[componentId][i] = references[numberOfSystems + i].logPartitionFunction;
+      others[componentId][i] = scaleReferences[next++].logPartitionFunction;
+    }
+
+    for (const auto& [id, own] : temperaturesOf)
+    {
+      std::vector<IdealGasReference> references = scaleReferences;
+      if (id != scale)
+      {
+        references = idealGasReferences(systems[id], componentId, own, settings);
+        const IdealGasReference& onTheScale = scaleReferences[next++];
+        const HamiltonianRatio ratio =
+            hamiltonianRatio(systems[id], systems[scale], componentId, std::ranges::min(own), settings);
+        for (IdealGasReference& value : references)
+        {
+          value.logPartitionFunction += onTheScale.logPartitionFunction + ratio.logRatio;
+          value.logPartitionFunctionError += onTheScale.logPartitionFunctionError + ratio.disagreement;
+          value.relativeError = std::max(value.relativeError, ratio.relativeError);
+          value.converged = value.converged && ratio.converged;
+        }
+      }
+      std::size_t member = 0;
+      for (std::size_t i = 0; i < numberOfSystems; ++i)
+      {
+        if (representative[i] != id) continue;
+        const IdealGasReference& value = references[member++];
+        Component& component = systems[i].components[componentId];
+        if (!component.idealGasRosenbluthWeight.has_value())
+        {
+          setComputedWeight(component, value);
+        }
+        // ln(W_used Z_b) with Z_b = q / <W>: what the insertions of this replica divide beta f by. The insertions
+        // that draw the conformation instead of growing it do not divide by the weight and sample beta f / q,
+        // whatever weight was given.
+        component.logInsertionNormalization = value.logPartitionFunction;
+        if (insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId))
+        {
+          component.logInsertionNormalization.value() +=
+              component.logIdealGasRosenbluthWeight() - value.logRosenbluthWeight;
+        }
+      }
     }
   }
 
   // What is still without a weight: every component on a ladder of one temperature, and the components that are
-  // not exchanged with a reservoir but probed or converted. The systems are replicas: those of one temperature
-  // share the weight.
+  // not exchanged with a reservoir but probed or converted. The systems are replicas: those of one temperature and
+  // one Hamiltonian of the isolated molecule share the weight.
   for (std::size_t componentId = 0; componentId < numberOfComponents; ++componentId)
   {
-    // (of one temperature and one solute-tempering scaling: the replicas of a solute-tempering ladder are at one
-    // temperature with intramolecular potentials and charges scaled by their own lambda, and took the weight of
-    // the unscaled first replica)
-    std::map<std::pair<double, double>, IdealGasReference> computed;
+    // (the replicas of a solute-tempering ladder are at one temperature, with intramolecular potentials and charges
+    // scaled by their own lambda, and systems that were declared one by one have cut-offs of their own: they took
+    // the weight of the first replica at their temperature)
+    std::vector<std::pair<const System*, IdealGasReference>> computed;
     for (System& system : systems)
     {
       Component& component = system.components[componentId];
       if (component.idealGasRosenbluthWeight.has_value()) continue;
       if (!needsIdealGasRosenbluthWeight(system, componentId)) continue;
-      const std::pair<double, double> key{system.temperature, system.soluteTemperingLambda};
-      auto it = computed.find(key);
+      auto it = std::ranges::find_if(computed,
+                                     [&](const auto& entry)
+                                     {
+                                       return entry.first->temperature == system.temperature &&
+                                              sameIsolatedMolecule(*entry.first, system, componentId);
+                                     });
       if (it == computed.end())
       {
-        it = computed.emplace(key, idealGasRosenbluthWeight(system, componentId, settings)).first;
+        it = computed.emplace(computed.end(), &system, idealGasRosenbluthWeight(system, componentId, settings));
       }
       setComputedWeight(component, it->second);
     }
   }
-  for (System& system : systems) setRigidChargeCorrectionWeights(system);
   setIsolatedChargeFreeEnergies(systems, settings);
   return others;
 }

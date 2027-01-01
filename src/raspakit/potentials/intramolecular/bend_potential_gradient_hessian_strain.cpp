@@ -121,6 +121,7 @@ Potentials::Internal::bendPotentialEnergyGradientHessianStrain(
     // How near a linear geometry the two terms of d2U/dcos2, each as large as 1/sin^2, still leave their
     // difference: beyond it the form is read at this distance from the line instead, where it is smooth.
     constexpr double linearWindow = 1.0e-3;
+    constexpr double smallestSine = 1.0e-8;
     if (sin_true >= linearWindow)
     {
       inCosine(dUdTheta, d2UdTheta2, cos_theta, sin_true, DF, DDF);
@@ -147,10 +148,19 @@ Potentials::Internal::bendPotentialEnergyGradientHessianStrain(
         inCosine(firstThere, secondThere, std::cos(there), std::sin(there), unusedFirst, DDF);
         DF = sin_true > 1.0e-12 ? -dUdTheta / sin_true : towards * d2UdTheta2;
       }
+      else if (sin_true >= smallestSine)
+      {
+        inCosine(dUdTheta, d2UdTheta2, cos_theta, sin_true, DF, DDF);
+      }
       else
       {
-        // not stationary on the line: dU/dcos has no limit there, and is bounded as before
-        inCosine(dUdTheta, d2UdTheta2, cos_theta, std::max(1.0e-8, sin_true), DF, DDF);
+        // Not stationary on the line: dU/dcos has no limit there, and is bounded by holding the sine. The factor
+        // dtheta/dcos = -1 / sin(theta) is then a constant, whose derivative is nought ('angleInternalCoordinate'
+        // holds it in the same way). It was still taken as -cos / sin^3 of the held sine, and that term took away up
+        // to all of the curvature that the gradient returned here has within the plane of the bend.
+        constexpr double dtdx = -1.0 / smallestSine;
+        DF = dUdTheta * dtdx;
+        DDF = d2UdTheta2 * dtdx * dtdx;
       }
     }
   }

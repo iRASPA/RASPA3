@@ -8,6 +8,7 @@ import archive;
 import units;
 import double3;
 import double3x3;
+import dihedral_derivatives;
 
 namespace
 {
@@ -272,12 +273,9 @@ std::string CMAPPotential::print() const
 double CMAPPotential::dihedralAngle(const double3 &posA, const double3 &posB, const double3 &posC,
                                     const double3 &posD)
 {
-  const double3 b1 = posB - posA;
-  const double3 b2 = posC - posB;
-  const double3 b3 = posD - posC;
-  const double3 m = double3::cross(b1, b2);
-  const double3 n = double3::cross(b2, b3);
-  return std::atan2(std::sqrt(double3::dot(b2, b2)) * double3::dot(b1, n), double3::dot(m, n));
+  // (the angle of the torsion potentials, 90 degrees where there is none: a copy of its formula without that case
+  // stood here, which took the energy of a straight bend from any cell of the map)
+  return Potentials::dihedralAngle(posA, posB, posC, posD);
 }
 
 std::pair<double, std::array<double3, 4>> CMAPPotential::dihedralAngleAndGradient(const double3 &posA,
@@ -292,15 +290,19 @@ std::pair<double, std::array<double3, 4>> CMAPPotential::dihedralAngleAndGradien
   const double3 n = double3::cross(b2, b3);
   const double b2Squared = double3::dot(b2, b2);
   const double b2Length = std::sqrt(b2Squared);
-  const double phi = std::atan2(b2Length * double3::dot(b1, n), double3::dot(m, n));
+  const double phi = dihedralAngle(posA, posB, posC, posD);
 
-  // A dihedral with a straight bend or with B on C has no angle, and no gradient of it. (Each denominator used to be
-  // held off zero by itself: one of the end atoms then had a smaller gradient than its geometry asks for, the central
-  // atoms took the full arms of both, and the four forces had a net torque.)
+  // A dihedral with a straight bend or with B on C has no angle, and no gradient of it (the limit is the one of
+  // 'Potentials::dihedralAngle'). (Each denominator used to be held off zero by itself: one of the end atoms then had a
+  // smaller gradient than its geometry asks for, the central atoms took the full arms of both, and the four forces had
+  // a net torque.)
   const double mSquared = double3::dot(m, m);
   const double nSquared = double3::dot(n, n);
-  constexpr double degenerate = 1.0e-20;
-  if (mSquared <= degenerate || nSquared <= degenerate || b2Squared <= degenerate) return {phi, {}};
+  constexpr double limitSquared = 1.0e-10 * 1.0e-10;
+  if (!(b2Squared > limitSquared) || !(mSquared > limitSquared * b2Squared) || !(nSquared > limitSquared * b2Squared))
+  {
+    return {phi, {}};
+  }
 
   // Blondel & Karplus (1996); the central atoms by translation and rotation invariance
   const double3 gradientA = (-b2Length / mSquared) * m;

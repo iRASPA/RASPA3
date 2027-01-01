@@ -119,11 +119,19 @@ void compactVertices(Polyhedron &poly, Workspace &ws)
   std::swap(poly.vertices, ws.compactedVertices);
 }
 
-// Cuts the polyhedron by the halfspace { x : x·n <= b }. The closing face inherits the
-// neighbor bookkeeping of `source`. Returns true when the plane actually cut something.
-bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &source, Workspace &ws)
+// Cuts the polyhedron by the halfspace { x : x·n <= b }, with n the vector to the neighbor. The closing face
+// inherits the neighbor bookkeeping of `source`. `extent` is the half-width of the cube that the polyhedron was
+// cut from. Returns true when the plane actually cut something.
+bool cutByPlane(Polyhedron &poly, const double3 &n, double b, double extent, const PolyFace &source, Workspace &ws)
 {
-  const double tolerance = 1.0e-10 * std::max(1.0, std::fabs(b));
+  // A vertex counts as on the plane within 1e-10 of the distance to it (of half the distance between the two sites
+  // where a radical plane passes closer by), and within the rounding of x·n. The coordinates of a vertex come out of
+  // cuts of edges as long as the first cube, so that they carry some ten rounding units of its size, however small the
+  // cell has become.
+  // (The tolerance was at least 1e-10 Å^2, which is 1e-10 / |n| as a distance: more than the width of the cell between
+  // two sites less than 1e-5 Å apart, whose cells were taken for those of hidden sites and had no volume.)
+  const double tolerance = std::max(1.0e-10 * std::max(0.5 * n.length_squared(), std::fabs(b)),
+                                    16.0 * std::numeric_limits<double>::epsilon() * extent * n.length());
   const std::size_t oldVertexCount = poly.vertices.size();
 
   ws.distance.resize(oldVertexCount);
@@ -413,6 +421,15 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   {
     throw std::runtime_error("SKVoronoi: the unit cell is too flat or too large to bin");
   }
+  // The cells of the sites together reach across the cell along its widest direction, so that one of them at least is
+  // as wide as that over the number of sites, and its walk goes as far out. In a needle that is more shells than an
+  // integer counts (a walk that does not end); it is refused from half of that on, as in SKApolloniusDiagram.
+  const double widest = std::max({_perpendicularWidths.x, _perpendicularWidths.y, _perpendicularWidths.z});
+  const double shells = widest / (static_cast<double>(_positions.size()) * _minimumBinWidth);
+  if (!(shells < static_cast<double>(std::numeric_limits<std::int32_t>::max() / 2)))
+  {
+    throw std::runtime_error("SKVoronoi: the unit cell is too thin for its length to search for neighbors");
+  }
 
   _bins.assign(static_cast<std::size_t>(_gridSize.x) * static_cast<std::size_t>(_gridSize.y) *
                    static_cast<std::size_t>(_gridSize.z),
@@ -607,7 +624,7 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
       // Radical (power) plane offset; ½|Δ|² for the unweighted case (all radii zero).
       double offset = 0.5 * (candidate.rsq + siteRadiusSquared - _radiiSquared[candidate.index]);
 
-      if (cutByPlane(poly, candidate.delta, offset, source, ws))
+      if (cutByPlane(poly, candidate.delta, offset, _initialHalfWidth, source, ws))
       {
         if (poly.faces.empty()) break;  // hidden site: radical cell is empty
         maxRadiusSquared = maximumRadiusSquared(poly);

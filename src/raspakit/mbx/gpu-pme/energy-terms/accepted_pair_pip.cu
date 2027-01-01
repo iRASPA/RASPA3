@@ -217,7 +217,9 @@ __global__ void result(int n, const double* row, double* out)
   out[1] = mag;
 }
 // The first atom (oxygen or carbon) anchors the MBX cluster search. The caller
-// checks the single-image condition using the three reciprocal plane spacings.
+// checks the single-image condition using the three reciprocal plane spacings,
+// and has put the anchors into the central cell (FixMonomerCoordinates): the
+// guard, that of linearPairs in accepted_pair_pip.hpp, depends on the cell only.
 __device__ bool inRangeAt(const double* a, const double* b, const double* cell, const double* inv, double r2, int* count)
 {
   double d[3], image[3];

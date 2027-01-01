@@ -211,6 +211,17 @@ inline double permanentGradient(const ForceField& ff, const SimulationBox& box, 
           else if (p.index >= fixedCount)
             hostDynamics[p.index].gradient -= g;
         }
+        // A site of the framework follows the cell, and its bond dipole turns with the bond at a fixed magnitude, as
+        // in 'BondDipoles::real'. These terms were left out. (The callers that ask for a virial have no framework.)
+        if (virial)
+        {
+          accumulateStrainDerivative(virial->strain, p.r - (atom.position - virial->com[a]), g);
+          const double mm = p.bond ? p.bond->moment.length_squared() : 0.0;
+          if (mm > 0.0)
+            accumulateStrainDerivative(virial->strain, p.bond->moment,
+                                       BondDipoles::dipoleTransverse(
+                                           p.bond->moment, BondDipoles::chargeGradient(p.f1, p.f2, 1.0, m, p.r), mm));
+        }
         continue;
       }
       if (virial)

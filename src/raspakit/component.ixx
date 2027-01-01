@@ -218,8 +218,10 @@ export struct Component
 
   std::optional<double> idealGasRosenbluthWeight{};  ///< Optional ideal gas Rosenbluth weight [-].
   /// How an ideal-gas Rosenbluth weight that was not given but computed was got: from grows of the isolated
-  /// molecule at the start of the run ('Preparation::prepareIdealGasRosenbluthWeights'). Empty for a weight that
-  /// was given. A computed weight belongs to its temperature and is computed again at another.
+  /// molecule at the start of the run ('Preparation::prepareIdealGasRosenbluthWeights'), or, with no grows, from the
+  /// one conformation of a rigid molecule or a single atom, whose weight is known and takes the place of one that was
+  /// given. Empty for a weight that was given. A computed weight belongs to its temperature and is computed again at
+  /// another.
   struct IdealGasRosenbluthWeightEstimate
   {
     double temperature{0.0};       ///< The temperature the weight was computed at [K].

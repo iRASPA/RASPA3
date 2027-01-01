@@ -256,7 +256,10 @@ struct MBXPlan
     }
   }
 
-  void resolve(auto& input, System& system, bool tmmc, CIFReader::UseChargesFrom charges, bool binaryRestart)
+  // 'blockLength' is the one of the option or of RASPA_MBX_CBMC_BLOCK. The system holds the option only: read from
+  // there, a run with blocks set by the environment was given the choices for runs without blocks.
+  void resolve(auto& input, System& system, bool tmmc, CIFReader::UseChargesFrom charges, bool binaryRestart,
+               std::size_t blockLength)
   {
     // TMMC collects transition probabilities even for rejected trials. Check
     // the proposal force field also when individual options bypass Auto.
@@ -361,7 +364,7 @@ struct MBXPlan
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
       if (rigidBulkWater && !binaryRestart && !strict && !esp && !system.hasExternalField &&
-          system.mbx.cbmcBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          blockLength == 0 && !flag(input,"MBXBlockGuestEwald") &&
           !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
       {
         if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
@@ -378,7 +381,7 @@ struct MBXPlan
         }
       }
       if (rigidBulkWater && !binaryRestart && !strict && esp && !system.hasExternalField &&
-          system.mbx.cbmcBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          blockLength == 0 && !flag(input,"MBXBlockGuestEwald") &&
           !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
       {
         if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
@@ -416,8 +419,10 @@ struct MBXPlan
         if (esp) enable({"MBXGPUFlexibleWaterPressureVirial"});
         // As for rigid water: only a fresh run with a known tight dipole tolerance opts in. Strict selects
         // the dedicated device route, not a tolerance-dependent initial iterate. A continuation inherits the
-        // archived choice instead of a new automatic request (see MBXRestart).
-        if (cache && !binaryRestart && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system))
+        // archived choice instead of a new automatic request (see MBXRestart). The FP32 and Hylleraas solvers
+        // keep their own start as well. (No test for a field or blocks: flexible water is refused with either.)
+        if (cache && !binaryRestart && !strict && !flag(input,"MBXGPUFP32DefectCorrection") &&
+            !flag(input,"MBXGPUHylleraasEnergy") && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system))
           enable({"MBXGPUInductionWarmStart"});
         if (!restorePCGSchedule && !polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
@@ -462,7 +467,9 @@ struct MBXPlan
     }
     if (!flexible && flag(input,"MBXGPUAcceptedDimerCache")) enable({"MBXDimerModelCutoff"});
     // (not with an external field, as for the options above: the input refuses the rebuilds with one, and set here
-    // without the test a run with a field that asked for nothing of the kind stopped at its configuration)
+    // without the test a run with a field that asked for nothing of the kind stopped at its configuration. Strict
+    // mode, blocks and the FP32 and Hylleraas solvers do have them: this is where the dispersion is summed, and
+    // changes neither the induction solver nor its first iterate.)
     if (rigidBulkWater && !binaryRestart && esp && !system.hasExternalField &&
         flag(input,"MBXGPULocalRealSpaceDispersion") && !input.contains("MBXGPURigidWaterDispersionRebuilds"))
     {

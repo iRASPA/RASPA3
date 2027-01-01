@@ -110,6 +110,8 @@ inline std::vector<int> pairs(bblock::System& system, const std::vector<double>&
 
 // A single-image sphere is guaranteed when 2*r is below all plane spacings.
 // A boundary within the arithmetic guard delegates to MBX's spatial tree.
+// The guard needs no term for the distance that a molecule has drifted: 'evaluate' has put the first atoms into
+// the central cell (systools::FixMonomerCoordinates), so that no coordinate is larger than the cell vectors.
 inline std::vector<int> linearPairs(const std::vector<double>& xyz, int moved, double cutoff,
                                     const std::vector<double>& box, const std::vector<double>& inv, bool& boundary)
 {

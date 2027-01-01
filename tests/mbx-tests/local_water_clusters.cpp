@@ -26,6 +26,54 @@ void check(bool value, const char* message)
   if (!value) throw std::runtime_error(message);
 }
 
+// The margins for rounding in the filters of the caches depend on the cell only. They count on
+// systools::FixMonomerCoordinates to put the first atoms into the central cell: molecules that have drifted
+// through many cells are then kept whenever the search of MBX takes them, also at the cutoff itself.
+void checkDriftedMolecules()
+{
+  const double eps = std::numeric_limits<double>::epsilon();
+  std::size_t taken = 0;
+  for (const XYZ& box : {XYZ{20.3, 0, 0, 0, 20.3, 0, 0, 0, 20.3}, XYZ{26., 0, 0, -13., 22.5166604984, 0, 0, 0, 27.4},
+                         XYZ{24.1, 0, 0, 10.98, 27.16, 0, 3.86, 5.77, 30.93}})
+  {
+    const XYZ inverse = InvertUnitCell(box);
+    const double cutoff = 9.0;
+    for (const double cells : {0., 1., 300., 1.e6})
+      for (int k = 0; k < 3; ++k)
+        for (int step = -40; step <= 40; ++step)
+        {
+          // At the cutoff along the normal of a face of the cell, where the fractional bound is sharp.
+          const double length = std::hypot(inverse[k], inverse[k + 3], inverse[k + 6]);
+          const double distance = cutoff + step * eps * box[0], start = 0.01 * step;
+          XYZ xyz;
+          appendWater(xyz, start, 2 * start, -start);
+          appendWater(xyz, start + distance * inverse[k] / length, 2 * start + distance * inverse[k + 3] / length,
+                      -start + distance * inverse[k + 6] / length);
+          for (std::size_t axis = 0; axis < 3; ++axis)
+          {
+            shift(xyz, 0, axis, cells * (box[axis] - box[axis + 3]));
+            shift(xyz, 1, axis, cells * (box[axis + 6] - box[axis]));
+          }
+          const std::vector<std::size_t> first{0, 3}, local{1, 1};
+          systools::FixMonomerCoordinates(xyz, box, inverse, {3, 3}, first);
+          for (std::size_t c = 0; c < 3; ++c)
+            for (std::size_t m = 0; m < 2; ++m)
+              check(std::abs(inverse[c] * xyz[9 * m] + inverse[c + 3] * xyz[9 * m + 1] +
+                             inverse[c + 6] * xyz[9 * m + 2]) < 0.5 + 1e-12,
+                    "MBX left a first atom outside the central cell");
+          std::vector<std::size_t> native;
+          systools::AddClusters(2, cutoff, {0, 1}, 2, true, box, inverse, xyz, first, local, {1, 2, 3, 4, 5, 6}, native,
+                                false);
+          if (native.empty()) continue;
+          ++taken;
+          check(raspa_water_clusters::NearbyOxygen(box, inverse, cutoff)(xyz, 0, 1), "a water of MBX was filtered out");
+          check(raspa_co2_clusters::candidateCenters(xyz, 1, cutoff, inverse).size() == 2,
+                "a CO2 of MBX was filtered out");
+        }
+  }
+  check(taken > 100, "no pairs at the cutoff");
+}
+
 void checkIncidentList()
 {
   const XYZ box{25., 0, 0, 0, 25., 0, 0, 0, 25.};
@@ -269,6 +317,7 @@ extern "C" void mbx_gpu_pme_require_device();
 int main(int argc, char** argv)
 {
   checkIncidentList();
+  checkDriftedMolecules();
   const bool gpuRebuilds = argc > 1 && std::string(argv[1]) == "--gpu-rebuilds";
   const bool gpuTrimers = argc > 1 && std::string(argv[1]) == "--gpu-water-trimers";
 #if defined(RASPA_TEST_WATER_TRIMER_CUDA)

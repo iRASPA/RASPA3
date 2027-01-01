@@ -2,6 +2,7 @@
 
 import std;
 
+import finite_value;
 import marching_cubes;
 import int3;
 
@@ -319,14 +320,15 @@ TEST(marchingcubes, the_complement_of_case_13_5_is_case_13_5)
   }
 }
 
-// A corner exactly on the level counts as above it, by the smallest number there is. It was by epsilon, which is a
-// value of the field: next to corners 1e-20 below the level the vertices of its edges were put at the far ends, so
-// that the surface of a field depended on the unit it was given in.
+// A corner exactly on the level counts as above it, with the value zero. It was given the value epsilon, which is one
+// of the field too: next to corners 1e-20 below the level the vertices of its edges were put at the far ends, so
+// that the surface of a field depended on the unit it was given in. (With the smallest normal number in its place they
+// were put halfway next to corners that are as far below the level.)
 TEST(marchingcubes, a_corner_on_the_level_keeps_its_vertices_whatever_the_size_of_the_field)
 {
   MarchingCubes cubes(2, 2, 2);
   cubes.init_all();
-  for (double scale : {1.0, 1.0e-9, 1.0e-20, 1.0e-100})
+  for (double scale : {1.0, 1.0e-9, 1.0e-20, 1.0e-100, std::numeric_limits<double>::min()})
   {
     for (int p = 0; p < 8; ++p) cubes.set_data(p == 0 ? 0.0 : -scale, p & 1, (p >> 1) & 1, p >> 2);
     cubes.run(0.0);
@@ -351,9 +353,9 @@ TEST(marchingcubes, a_grid_without_points_is_initialised)
   EXPECT_EQ(cubes.ntrigs(), 0uz);
 }
 
-// A corner on the level next to an ambiguous face. The corner is above the level by the smallest number there is,
-// and the face was decided by the sign of that number times the difference of the two products of the face: a
-// zero for a difference below one, which reads as "joined" whatever the sign of the difference. The two positive
+// A corner on the level next to an ambiguous face. The face was decided by the sign of the value of that corner, the
+// smallest normal number then, times the difference of the two products of the face: a zero for a difference below
+// one, which reads as "joined" whatever the sign of the difference. The two positive
 // corners of this face are not joined, as they are not for a corner that is above the level by any other amount.
 TEST(marchingcubes, an_ambiguous_face_with_a_corner_on_the_level_is_decided_by_its_saddle)
 {
@@ -420,6 +422,173 @@ TEST(marchingcubes, every_triangle_knows_the_cube_it_was_cut_from)
         EXPECT_LE(vertex.y, static_cast<double>(cube.y) + 1.0 + 1.0e-9) << "triangle " << t;
         EXPECT_GE(vertex.z, static_cast<double>(cube.z) - 1.0e-9) << "triangle " << t;
         EXPECT_LE(vertex.z, static_cast<double>(cube.z) + 1.0 + 1.0e-9) << "triangle " << t;
+      }
+    }
+  }
+}
+
+// A corner on the level is nearer to it than any other, however near that one is: the positive corners of this face,
+// one of them on the level, are not joined over two that are 1e-160 below it. (With the smallest normal number for the
+// corner on the level the product of the positive ones was the larger.)
+TEST(marchingcubes, a_corner_on_the_level_is_nearer_to_it_than_the_smallest_values_of_the_field)
+{
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (const double below : {1.0e-3, 1.0e-150, 1.0e-160, 1.0e-200, 1.0e-300})
+  {
+    for (const auto& [first, third] : {std::pair{0.0, 1.0}, std::pair{1.0, 0.0}, std::pair{0.0, 1.0e300}})
+    {
+      const std::array<double, 8> values{first, -below, third, -below, -1.0, -1.0, -1.0, -1.0};
+      for (std::size_t p = 0; p < 8; ++p) cubes.set_data(values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+      cubes.run(0.0);
+      EXPECT_EQ(cubes.ntrigs(), 2uz) << below << " " << first << " " << third;
+    }
+  }
+}
+
+// The mesh of a field is that of the field in any other unit, over the whole range of a double: the tests of the faces
+// and of the interior of a cube compare products of two values, which were all zero for values below 1e-162 (the
+// weights exp(-U / kT) of repulsive energies) and infinite for values above 1e154. Every ambiguous face was then
+// joined, and no cube had a tunnel. (A unit that is a power of two changes no digit of the values.)
+TEST(marchingcubes, the_mesh_does_not_depend_on_the_unit_of_the_field_over_the_whole_range)
+{
+  constexpr std::size_t n = 7;
+  std::mt19937_64 generator(20270101);
+  std::uniform_int_distribution<int> value(-9, 9);  // (integers: corners and saddles on the level among them)
+  for (int field = 0; field < 8; ++field)
+  {
+    std::vector<double> data(n * n * n);
+    for (double& x : data) x = value(generator);
+    MarchingCubes reference(n, n, n);
+    for (const int exponent : {0, -1020, -1000, -540, -300, 300, 540, 1000, 1018})
+    {
+      MarchingCubes cubes(n, n, n);
+      cubes.init_all();
+      for (std::size_t k = 0; k < n; ++k)
+        for (std::size_t j = 0; j < n; ++j)
+          for (std::size_t i = 0; i < n; ++i) cubes.set_data(std::ldexp(data[i + n * (j + n * k)], exponent), i, j, k);
+      cubes.run(0.0);
+      if (exponent == 0)
+      {
+        reference = cubes;
+        ASSERT_GT(reference.ntrigs(), 100uz);
+        continue;
+      }
+      ASSERT_EQ(cubes.ntrigs(), reference.ntrigs()) << "field " << field << ", unit 2^" << exponent;
+      ASSERT_EQ(cubes.nverts(), reference.nverts()) << "field " << field << ", unit 2^" << exponent;
+      std::size_t different = 0;
+      for (std::size_t t = 0; t < cubes.ntrigs(); ++t)
+      {
+        const Triangle &a = cubes.triangles()[t], &b = reference.triangles()[t];
+        if (a.v1 != b.v1 || a.v2 != b.v2 || a.v3 != b.v3) ++different;
+      }
+      for (std::size_t v = 0; v < cubes.nverts(); ++v)
+      {
+        const Vertex &a = cubes.vertices()[v], &b = reference.vertices()[v];
+        const double distance = std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z);
+        const double turn = std::abs(a.nx - b.nx) + std::abs(a.ny - b.ny) + std::abs(a.nz - b.nz);
+        if (!(distance <= 1.0e-12) || !(turn <= 1.0e-12)) ++different;
+      }
+      EXPECT_EQ(different, 0uz) << "field " << field << ", unit 2^" << exponent;
+    }
+  }
+}
+
+// Two cubes that share an ambiguous face decide it alike for values of any size next to one another: the mesh has no
+// border inside the grid. With products beyond the range of a double they did not, and there were holes.
+TEST(marchingcubes, a_field_over_the_whole_range_of_a_double_has_a_closed_mesh)
+{
+  constexpr int n = 8;
+  std::mt19937_64 generator(9);
+  std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+  MarchingCubes cubes(n, n, n);
+  cubes.init_all();
+  int open = 0;
+  for (int field = 0; field < 60; ++field)
+  {
+    for (std::size_t k = 0; k < n; ++k)
+      for (std::size_t j = 0; j < n; ++j)
+        for (std::size_t i = 0; i < n; ++i)
+        {
+          const double sign = generator() % 2 == 0 ? 1.0 : -1.0;
+          const double size = generator() % 10 == 0 ? 0.0 : std::pow(10.0, 300.0 * uniform(generator));
+          cubes.set_data(sign * size, i, j, k);
+        }
+    cubes.run(0.0);
+    std::map<std::pair<int, int>, int> directed;
+    for (std::size_t t = 0; t < cubes.ntrigs(); ++t)
+    {
+      const Triangle &triangle = cubes.triangles()[t];
+      for (const auto &edge : {std::pair{triangle.v1, triangle.v2}, std::pair{triangle.v2, triangle.v3},
+                               std::pair{triangle.v3, triangle.v1}})
+        ++directed[edge];
+    }
+    // an edge that has no triangle on its other side lies on a face of the grid
+    const bool closed = std::ranges::all_of(
+        directed,
+        [&](const auto &entry)
+        {
+          const auto &[edge, count] = entry;
+          const auto other = directed.find({edge.second, edge.first});
+          if (other != directed.end() && other->second == count) return true;
+          const Vertex &p = *cubes.vert(edge.first), &q = *cubes.vert(edge.second);
+          return std::ranges::any_of(std::array{std::pair{p.x, q.x}, std::pair{p.y, q.y}, std::pair{p.z, q.z}},
+                                     [](const auto &c)
+                                     { return c.first == c.second && (c.first == 0.0 || c.first == n - 1); });
+        });
+    if (!closed) ++open;
+  }
+  EXPECT_EQ(open, 0);
+}
+
+// A field that reaches the end of the range of a double. The difference of the two ends of an edge was an infinity,
+// which put its vertex at one of them, as were the differences of a gradient and the sum of the twelve at most that are
+// averaged for a vertex inside a cube: their normals were not numbers.
+TEST(marchingcubes, a_field_at_the_end_of_the_range_has_the_mesh_of_the_field_in_a_unit_of_one)
+{
+  constexpr std::size_t n = 9;
+  std::mt19937_64 generator(11);
+  std::vector<double> data(n * n * n);
+  for (double& x : data)
+  {
+    const double size = 0.05 + 0.94 * static_cast<double>(generator() >> 11) / 9007199254740992.0;
+    x = generator() % 2 == 0 ? size : -size;
+  }
+  for (const bool periodic : {false, true})
+  {
+    for (const double level : {0.0, 0.5})
+    {
+      std::vector<MarchingCubes> meshes;
+      for (const int exponent : {0, 1022, 1023, 1024})
+      {
+        MarchingCubes cubes(n, n, n);
+        cubes.init_all();
+        cubes.set_periodic(periodic);
+        for (std::size_t k = 0; k < n; ++k)
+          for (std::size_t j = 0; j < n; ++j)
+            for (std::size_t i = 0; i < n; ++i)
+              cubes.set_data(std::ldexp(data[i + n * (j + n * k)], exponent), i, j, k);
+        // (twice: the field is as it was after a run)
+        for (int pass = 0; pass < 2; ++pass)
+        {
+          cubes.run(std::ldexp(level, exponent));
+          ASSERT_EQ(cubes.get_data(int3(1, 2, 3)), std::ldexp(data[1 + n * (2 + n * 3)], exponent));
+          if (meshes.empty()) meshes.push_back(cubes);
+          const MarchingCubes& reference = meshes.front();
+          ASSERT_GT(reference.nverts(), 500uz);
+          ASSERT_EQ(cubes.nverts(), reference.nverts()) << exponent;
+          ASSERT_EQ(cubes.ntrigs(), reference.ntrigs()) << exponent;
+          std::size_t different = 0;
+          for (std::size_t v = 0; v < cubes.nverts(); ++v)
+          {
+            const Vertex &a = *cubes.vert(static_cast<std::ptrdiff_t>(v));
+            const Vertex &b = *reference.vert(static_cast<std::ptrdiff_t>(v));
+            const double distance = std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z);
+            const double turn = std::abs(a.nx - b.nx) + std::abs(a.ny - b.ny) + std::abs(a.nz - b.nz);
+            if (!isFiniteValue(distance + turn) || !(distance <= 1.0e-12) || !(turn <= 1.0e-12)) ++different;
+          }
+          EXPECT_EQ(different, 0uz) << "unit 2^" << exponent << ", level " << level << ", periodic " << periodic;
+        }
       }
     }
   }

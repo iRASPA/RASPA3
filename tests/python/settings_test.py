@@ -63,7 +63,10 @@ def methane(
 
 
 def methane_box(
-    components: list[raspalib.Component], number_of_molecules: list[int], pressure: float | None = None
+    components: list[raspalib.Component],
+    number_of_molecules: list[int],
+    pressure: float | None = None,
+    system_probabilities: raspalib.MCMoveProbabilities | None = None,
 ) -> raspalib.System:
     return raspalib.System(
         force_field=methane_force_field(),
@@ -75,7 +78,7 @@ def methane_box(
         components=components,
         initial_number_of_molecules=number_of_molecules,
         number_of_blocks=5,
-        system_probabilities=raspalib.MCMoveProbabilities(),
+        system_probabilities=system_probabilities or raspalib.MCMoveProbabilities(),
     )
 
 
@@ -420,6 +423,170 @@ class ComponentSettings(unittest.TestCase):
             self.assertEqual(getattr(single, name), 0.25)
             setattr(along_axes, name, (0.25, 0.5, 0.75))
             self.assertEqual(tuple(getattr(along_axes, name)), (0.25, 0.5, 0.75))
+
+    def test_the_statistics_of_a_move_take_settings_that_can_be_tuned(self):
+        # the acceptance is divided by its target, the step is clamped between the limits, and a step has a size
+        statistics = co2_system().components[0].mc_moves_statistics
+        along_axes = statistics[raspalib.Move.Types.TRANSLATION]
+        single = statistics[raspalib.Move.Types.VOLUME_CHANGE]
+        single.set_limits(0.5, 2.0)
+        along_axes.set_limits(lower_limit=(0.1, 0.2, 0.3), upper_limit=(1.0, 2.0, 0.3))
+        self.assertEqual((single.lower_limit, single.upper_limit), (0.5, 2.0))
+        self.assertEqual(along_axes.upper_limit, (1.0, 2.0, 0.3))
+        refused = {
+            "target_acceptance": (0.0, -0.5, 1.5),
+            "max_change": (-0.1,),
+            "lower_limit": (-0.1, 3.0),
+            "upper_limit": (-0.1, 0.01),
+        }
+        for name, values in refused.items():
+            for value in values:
+                for settings, given in ((single, value), (along_axes, (0.5, value, 0.5))):
+                    before = getattr(settings, name)
+                    with self.assertRaises(ValueError, msg=f"{name} = {given}"):
+                        setattr(settings, name, given)
+                    self.assertEqual(getattr(settings, name), before)
+        with self.assertRaises(ValueError):
+            single.set_limits(2.0, 1.0)
+        # above both limits, in one step
+        single.set_limits(3.0, 4.0)
+        self.assertEqual((single.lower_limit, single.upper_limit), (3.0, 4.0))
+
+
+class BlockingPockets(unittest.TestCase):
+    def test_a_sphere_has_finite_numbers_and_a_radius_that_is_not_negative(self):
+        # a negative radius was squared into a sphere of that size, and one that is no number blocked every move
+        def component(**settings) -> raspalib.Component:
+            return raspalib.Component(
+                force_field=methane_force_field(),
+                component_name="CH4",
+                critical_temperature=190.564,
+                critical_pressure=4599200.0,
+                acentric_factor=0.01142,
+                defined_atoms=[raspalib.Atom(position=(0.0, 0.0, 0.0), charge=0.0, type=0)],
+                **settings,
+            )
+
+        good = [(0.5, 0.25, 0.0, 3.5), (0.0, 0.0, 0.0, 0.0)]
+        methane_with_pockets = component(blocking_pockets=good)
+        self.assertEqual([tuple(sphere) for sphere in methane_with_pockets.blocking_pockets], good)
+        for sphere in (
+            (0.5, 0.5, 0.5, -3.0),
+            (0.5, 0.5, 0.5, math.nan),
+            (0.5, 0.5, 0.5, math.inf),
+            (math.inf, 0.5, 0.5, 3.0),
+            (0.5, math.nan, 0.5, 3.0),
+        ):
+            with self.assertRaises(ValueError, msg=str(sphere)):
+                component(blocking_pockets=[good[0], sphere])
+            with self.assertRaises(ValueError, msg=str(sphere)):
+                methane_with_pockets.blocking_pockets = [sphere]
+        self.assertEqual([tuple(sphere) for sphere in methane_with_pockets.blocking_pockets], good)
+        methane_with_pockets.blocking_pockets = good[:1]
+        self.assertEqual(len(methane_with_pockets.blocking_pockets), 1)
+
+
+class PartialMolarProperties(unittest.TestCase):
+    """What has no value is an empty list, as for the enthalpy of adsorption."""
+
+    def averages(self, number_of_molecules: int, move: str, system_move: str | None = None):
+        force_field = methane_force_field()
+        moves = raspalib.MCMoveProbabilities(**{"translation_probability": 0.5, move: 1.0})
+        system = raspalib.System(
+            force_field=force_field,
+            simulation_box=raspalib.SimulationBox(a=30.0, b=30.0, c=30.0),
+            external_temperature=300.0,
+            external_pressure=5.0e6,
+            components=[methane(force_field, "CH4", moves)],
+            initial_number_of_molecules=[number_of_molecules],
+            system_probabilities=raspalib.MCMoveProbabilities(**({system_move: 0.1} if system_move else {})),
+        )
+        mc = raspalib.MonteCarlo(
+            number_of_cycles=200, number_of_initialization_cycles=20, systems=[system], random_seed=3
+        )
+        if number_of_molecules > 0:
+            mc.run()
+        sampled = mc.systems[0].average_partial_molar_properties
+        return sampled, *sampled.average_properties()
+
+    def test_a_fixed_volume_has_no_partial_molar_volume(self):
+        sampled, average, error = self.averages(30, "swap_probability")
+        self.assertFalse(sampled.variable_volume)
+        self.assertTrue(average.defined)
+        self.assertEqual((len(average.partial_molar_energy), len(error.partial_molar_energy)), (1, 1))
+        self.assertLess(average.partial_molar_energy[0], 0.0)
+        self.assertEqual((len(average.partial_molar_volume), len(error.partial_molar_volume)), (0, 0))
+
+    def test_a_volume_that_changes_has_one(self):
+        sampled, average, error = self.averages(30, "swap_probability", "volume_change_probability")
+        self.assertTrue(sampled.variable_volume)
+        self.assertTrue(average.defined)
+        self.assertEqual((len(average.partial_molar_volume), len(error.partial_molar_volume)), (1, 1))
+
+    def test_without_samples_there_are_none(self):
+        _, average, error = self.averages(0, "swap_probability")
+        self.assertFalse(average.defined)
+        self.assertFalse(error.defined)
+        for data in (average, error):
+            self.assertEqual((len(data.partial_molar_energy), len(data.partial_molar_volume)), (0, 0))
+
+
+class MovesOfTheSystem(unittest.TestCase):
+    """The moves of the whole system are given to the system, which decides from them what it samples."""
+
+    keywords = (
+        "volume_change_probability",
+        "anisotropic_volume_change_probability",
+        "gibbs_volume_change_probability",
+        "parallel_tempering_probability",
+        "hybrid_mc_probability",
+        "translation_smart_mc_all_probability",
+        "reaction_cbmc_probability",
+        "cross_link_swap_probability",
+    )
+
+    def test_a_component_does_not_take_them(self):
+        force_field = methane_force_field()
+        for keyword in self.keywords:
+            moves = raspalib.MCMoveProbabilities(**{keyword: 0.5})
+            with self.assertRaises(ValueError, msg=keyword):
+                methane(force_field, "CH4", moves)
+        # (the transfers between two boxes are moves of a component)
+        methane(force_field, "CH4", raspalib.MCMoveProbabilities(gibbs_swap_cbmc_probability=0.5))
+
+    def test_one_that_is_set_on_a_component_is_seen_by_the_driver(self):
+        force_field = methane_force_field()
+        component = methane(force_field, "CH4", raspalib.MCMoveProbabilities(translation_probability=1.0))
+        component.mc_moves_probabilities[raspalib.Move.Types.VOLUME_CHANGE] = 0.1
+        system = methane_box([component], [10], pressure=1e5)
+        with self.assertRaises(ValueError):
+            raspalib.MonteCarlo(number_of_cycles=5, number_of_initialization_cycles=5, systems=[system])
+
+    def test_one_that_is_given_to_a_component_without_moves_is_seen_by_the_driver(self):
+        # Such a component is left out of the draw. With a move that the system has as well in its table it was drawn
+        # as often as the one that moves, and made that move every time.
+        force_field = methane_force_field()
+        volume = raspalib.Move.Types.VOLUME_CHANGE
+
+        def box(immobile_probability):
+            components = [
+                methane(force_field, "CH4", raspalib.MCMoveProbabilities(translation_probability=1.0)),
+                methane(force_field, "fixed", raspalib.MCMoveProbabilities()),
+            ]
+            system = methane_box(
+                components,
+                [10, 2],
+                pressure=1e5,
+                system_probabilities=raspalib.MCMoveProbabilities(volume_change_probability=0.01),
+            )
+            self.assertEqual(system.components[1].mc_moves_probabilities[volume], 0.0)
+            system.components[1].mc_moves_probabilities[volume] = immobile_probability
+            return system
+
+        schedule = {"number_of_cycles": 5, "number_of_initialization_cycles": 5}
+        raspalib.MonteCarlo(systems=[box(0.0)], **schedule)
+        with self.assertRaises(ValueError):
+            raspalib.MonteCarlo(systems=[box(0.01)], **schedule)
 
 
 class InsertionStatistics(unittest.TestCase):

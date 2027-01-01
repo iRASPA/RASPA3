@@ -85,11 +85,16 @@ struct Snapshot
   Ids ids;
   long double real;
   unsigned depth;
+  long double rounding;  // at most this (kcal/mol) the additions of the updates since the last full sum lost
 };
 struct Cache
 {
   static constexpr Id empty_bucket = std::numeric_limits<Id>::max();
   static constexpr std::uint64_t empty_pair_key = std::numeric_limits<std::uint64_t>::max();
+  // By this much (kcal/mol) an updated energy may differ from the full sum.
+  static constexpr double tolerance = 1e-8;
+  // An overlap (kcal/mol, the limit of the CUDA companion as well).
+  static constexpr long double overlap_energy = 1e6L;
   struct PairSlot
   {
     std::uint64_t key = empty_pair_key;
@@ -309,22 +314,27 @@ struct Cache
     return sum;
   }
 
-  long double incident(const Ids& ids, size_t m)
+  // The pair energies of molecule m. An addition is rounded by at most half an epsilon of its result: the sizes of
+  // the results are added to "sizes". A pair beyond the cutoff adds an exact zero.
+  long double incident(const Ids& ids, size_t m, long double& sizes)
   {
     if (m == missing) return 0;
     long double value = pair(ids[m], ids[m], true);
     for (size_t i = 0; i < ids.size(); ++i)
     {
-      if (i < m) value += pair(ids[i], ids[m], false);
-      if (i > m) value += pair(ids[m], ids[i], false);
+      if (i == m) continue;
+      const double term = i < m ? pair(ids[i], ids[m], false) : pair(ids[m], ids[i], false);
+      if (term == 0) continue;
+      value += term;
+      sizes += std::abs(value);
     }
     return value;
   }
 
-  void remember(Ids ids, long double e, unsigned depth)
+  void remember(Ids ids, long double e, unsigned depth, long double rounding)
   {
     if (history.size() >= 3) history.pop_back();
-    history.insert(history.begin(), Snapshot{std::move(ids), e, depth});
+    history.insert(history.begin(), Snapshot{std::move(ids), e, depth, rounding});
   }
 
   template <class Native>
@@ -375,7 +385,7 @@ struct Cache
     {
       std::rotate(history.begin(), history.begin() + base, history.begin() + base + 1);
       const auto& parent = history.front();
-      long double delta = 0;
+      long double delta = 0, sizes = 0;
       bool valid = true, use_cpu = true;
       if (mode >= 3)
       {
@@ -419,12 +429,18 @@ struct Cache
       }
       if (use_cpu)
       {
-        const long double old = incident(parent.ids, removed), fresh = incident(ids, added);
+        const long double old = incident(parent.ids, removed, sizes), fresh = incident(ids, added, sizes);
         delta = fresh - old;
-        valid = std::isfinite(static_cast<double>(delta)) && std::abs(old) + std::abs(fresh) < 1e6L;
+        valid = std::isfinite(static_cast<double>(delta)) && std::abs(old) + std::abs(fresh) < overlap_energy;
       }
       const auto e = parent.real + delta;
-      if (valid && std::isfinite(static_cast<double>(e)))
+      // The rounding adds up over the updates, and with long double no wider than double it is not small for every
+      // energy: 32 updates that each bring a term just under the limit of an overlap lost 2.6e-8. For water and CO2
+      // at liquid density (4096 molecules, 32 updates) this bound is 1.4e-10, so that it asks for no more full sums.
+      // (What the CUDA companion loses within its own sum is not known here; it sums in a tree.)
+      sizes += std::abs(delta) + std::abs(e);
+      const long double rounding = parent.rounding + sizes * (std::numeric_limits<long double>::epsilon() / 2);
+      if (valid && std::isfinite(static_cast<double>(e)) && rounding < tolerance)
       {
         const unsigned depth = parent.depth + 1;
         if (mode == 2 || mode == 4 || mode == 6)
@@ -433,11 +449,11 @@ struct Cache
           const double err = std::abs(static_cast<double>(e) - ref);
           metrics.max_error = std::max(metrics.max_error, err);
           ++metrics.checked;
-          if (!std::isfinite(ref) || err > 1e-8)
+          if (!std::isfinite(ref) || err > tolerance)
             throw std::runtime_error("MBX local real dispersion: native energy mismatch");
         }
         ++metrics.updates;
-        remember(std::move(ids), e, depth);
+        remember(std::move(ids), e, depth, rounding);
         return static_cast<double>(e);
       }
     }
@@ -458,7 +474,7 @@ struct Cache
           const double ref = native(), err = std::abs(e - ref);
           metrics.max_error = std::max(metrics.max_error, err);
           ++metrics.checked;
-          if (!std::isfinite(e) || !std::isfinite(ref) || err > 1e-8)
+          if (!std::isfinite(e) || !std::isfinite(ref) || err > tolerance)
             throw std::runtime_error("MBX full real GPU dispersion: native energy mismatch");
         }
       }
@@ -472,7 +488,10 @@ struct Cache
     }
     else
       e = native();
-    remember(std::move(ids), e, 0);
+    // The energy of an overlap (or one that is not a number) is the answer for this configuration, and no state to
+    // update from: taking the overlap away again is a step that the test above refuses. It was kept, and chosen
+    // before the accepted state because its depth is zero: the next trial of that molecule needed a full sum too.
+    if (std::abs(e) < static_cast<double>(overlap_energy)) remember(std::move(ids), e, 0, 0);
     return e;
   }
 };

@@ -715,3 +715,88 @@ TEST(cif_reader, the_hermann_mauguin_symbol_of_an_mmcif_file)
   EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, group + "\n" + unknown), groupOnly);
   EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, unknown + "\n" + group), groupOnly);
 }
+
+// The value of a tag outside a loop, in the ways in which CIF 1.1 lets it be written: behind a comment, as a text
+// field, and with the next tag on the same line. A comment in front of a value was taken for the value (an angle of
+// 90 degrees, P 1), a symbol was read up to the end of its line with the tags behind it, and the ';' that closes a
+// text field was taken for the start of another, in which the atoms were lost.
+TEST(cif_reader, a_value_behind_a_comment_in_a_text_field_or_before_another_tag)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::size_t reference = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt 'P 1 21/n 1'");
+  ASSERT_NE(reference, 1uz);
+  const std::string angle = "_cell_angle_beta 105.5", symbol = "_space_group_name_H-M_alt 'P 1 21/n 1'";
+  const std::vector<std::string> writings{
+      angle + "\n" + symbol,
+      // comments, of one word and of more, also with a word in them that is a tag elsewhere
+      "_cell_angle_beta # monoclinic\n 105.5\n" + symbol,
+      "_cell_angle_beta #\n# loop_ _cell_angle_beta 90\n105.5 # degrees\n" + symbol,
+      angle + "\n_space_group_name_H-M_alt # unique axis b\n  'P 1 21/n 1'",
+      angle + "\n_space_group_name_H-M_alt #\n  P 1 21/n 1 # unique axis b",
+      angle + "\n_space_group_name_Hall # unique axis b\n  '-P 2yn'",
+      // text fields
+      "_cell_angle_beta\n;105.5\n;\n" + symbol,
+      "_cell_angle_beta\n;\n 105.5\n;\n" + symbol,
+      angle + "\n_space_group_name_H-M_alt\n;P 1 21/n 1\n;",
+      angle + "\n_space_group_name_H-M_alt\n;\n  P 1 21/n 1\n;",
+      angle + "\n_space_group_name_Hall\n;-P 2yn\n;",
+      // more than one tag on a line
+      symbol + " " + angle,
+      "_space_group_name_H-M_alt P 1 21/n 1 " + angle,
+      "_space_group_name_H-M_alt \"P 1 21/n 1\" " + angle + " # both",
+      angle + " " + symbol,
+      // without quotes, with the spaces that ask for them, and the short symbol
+      angle + "\n_symmetry_space_group_name_H-M   P 1 21/n 1  ",
+      angle + "\n_symmetry_space_group_name_H-M P 21/n",
+      // the value on the next line
+      "_cell_angle_beta\n105.5\n_space_group_name_H-M_alt\n'P 1 21/n 1'",
+      // a tag without its value leaves the next tag
+      "_space_group_name_Hall\n" + symbol + "\n_cell_angle_gamma\n" + angle + "\n_space_group_IT_number",
+  };
+  for (const std::string lineEnd : {"\n", "\r\n", "\r"})
+    for (const std::string& writing : writings)
+    {
+      SCOPED_TRACE(writing);
+      std::string cif = "data_test\n_cell_length_a 10.0\n_cell_length_b 11.0\n_cell_length_c 12.0\n" + writing +
+                        "\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n"
+                        "_atom_site_fract_z\nSi1 Si 0.1 0.2 0.3\nO1 O 0.4 0.15 0.6\n";
+      for (std::size_t i = cif.find('\n'); i != std::string::npos; i = cif.find('\n', i + lineEnd.size()))
+        cif.replace(i, 1, lineEnd);
+      const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+      if (!parsed.has_value())
+      {
+        ADD_FAILURE() << "not read";
+        continue;
+      }
+      const auto& [simulationBox, hallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+      EXPECT_EQ(hallNumber, reference);
+      EXPECT_NEAR(simulationBox.angleBeta, 105.5 * std::numbers::pi / 180.0, 1.0e-12);
+      EXPECT_NEAR(simulationBox.angleGamma, 90.0 * std::numbers::pi / 180.0, 1.0e-12);
+      EXPECT_EQ(definedAtoms.size(), 2uz);
+      EXPECT_EQ(unitCellAtoms.size(), 8uz);
+    }
+
+  // the number of the group in the same ways
+  const std::size_t cubic = hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 221");
+  ASSERT_NE(cubic, 1uz);
+  for (const std::string writing : {"_space_group_IT_number # cubic\n 221", "_space_group_IT_number '221'",
+                                    "_space_group_IT_number\n;221\n;", "_space_group_IT_number\n_cell_angle_beta 90\n"
+                                                                       "_symmetry_Int_Tables_number 221"})
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, writing), cubic) << writing;
+
+  // the qualifier of a setting inside the quotes, behind them, and without any
+  const std::size_t firstOrigin = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt 'F d -3 m :1'");
+  ASSERT_NE(firstOrigin, hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt 'F d -3 m :2'"));
+  for (const std::string writing : {"'F d -3 m':1", "'F d -3 m' :1", "F d -3 m :1", "\"F d -3 m:1\"  # origin"})
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt " + writing), firstOrigin) << writing;
+  // a Hall symbol with a quote of the other kind and one of its own inside
+  const std::size_t hexagonal = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_Hall '-R 3 2\"'");
+  ASSERT_NE(hexagonal, 1uz);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_name_Hall \"-R 3 2\"\""), hexagonal);
+  // a placeholder, quoted or not, is no symbol
+  for (const std::string writing : {"?", ".", "'?'", "''", "# unknown\n ?"})
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 221\n_space_group_name_H-M_alt " +
+                                                          writing),
+              cubic)
+        << writing;
+}

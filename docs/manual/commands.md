@@ -3416,6 +3416,11 @@ reuses the current gradients. Use `"ComputeConventionalRDF"` with
 external fields or polarization without full Ewald. Fixed bond lengths or
 angles outside a rigid group also require the conventional estimator because
 the force-based estimator lacks the individual constraint forces.
+In Monte Carlo a molecule or a framework that no move displaces counts as
+fixed: a pair then takes the force on its other partner, and a pair of two
+fixed sites is left out (use the conventional estimator for these). Only
+hybrid Monte Carlo displaces a flexible framework, and a rotation alone does
+not displace a molecule.
 A restart file with a force-based RDF written by an
 older version cannot be continued.
 
@@ -4296,7 +4301,12 @@ not improved by it.
     potential follows directly from the fugacity). For equimolar mixtures this is
     essential.
 
-    The key is optional. A rigid molecule and a single atom have the weight 1.
+    The key is optional. A rigid molecule and a single atom have one
+    conformation, so that their weight is known and is always used: 1, or with
+    charges under a finite cut-off (such as `Wolf`) the Boltzmann factor of the
+    energy that the charge method gives the isolated molecule. Another value in
+    the input is not used, and a warning says so.
+
     For a flexible molecule that is inserted, deleted, probed (`Widom`) or
     converted with configurational bias and has no weight given, the weight is
     computed at the start of the run, at the temperature of the system and
@@ -4306,8 +4316,8 @@ not improved by it.
     threads of `NumberOfThreads`; the result does not depend on their number.
     The component section of the output gives the computed weight, the number
     of grows and the error, and warns when the tolerance was not reached. A
-    binary restart keeps the weight. A given value is used as it is (also
-    `1.0`, to run a flexible molecule without the correction).
+    binary restart keeps the weight. A value given for a flexible molecule is
+    used as it is (also `1.0`, to run it without the correction).
 
     A list gives one value per system, `[w1, w2, ...]`. With the drivers that
     replicate the one declared system over a ladder of temperatures
@@ -4320,10 +4330,10 @@ not improved by it.
     give the ratio of the intramolecular configuration integrals of the
     temperatures, which the exchange of configurations with different numbers
     of molecules between two temperatures, and the reweighting between them,
-    need next to the weights. A given list sets the activity the replicas of
-    `ReweightedHistogram` sample. The reweighted isotherms, heats and coexistence
-    points of a ladder of temperatures refer to the true fugacity, also at the
-    temperature of a replica.
+    need next to the weights. A list given for a flexible molecule sets the
+    activity the replicas of `ReweightedHistogram` sample. The reweighted
+    isotherms, heats and coexistence points of a ladder of temperatures refer
+    to the true fugacity, also at the temperature of a replica.
 
 -   `"IdealGasRosenbluthWeightTolerance" : floating-point-number`\
     The relative standard error to which an ideal-gas Rosenbluth weight that
@@ -4459,10 +4469,17 @@ not improved by it.
     [blocking pockets](\ref blocking_pockets_page) explains why, how `"auto"`
     chooses the spheres, and the term they add to thermodynamic integration.
 
--   `"LambdaBiasFileName" : string`\
+-   `"LambdaBiasFileName" : string, [string, string, ...] or object`\
     Points to a JSON file of preset λ values, allowing optimized CFCMC
     simulations to run without re-estimating the biasing weights with
-    Wang-Landau.
+    Wang-Landau. These are the files that a run writes in `bias_factors`. A
+    relative name is taken from the directory of the input file, and a list has
+    one file per system. The file is the bias of the λ that the moves of the
+    component follow. For a pair or a group swap it is given with the component
+    that has the move. A component with more than one λ names them in an object,
+    for example `{"CFCMC_Gibbs" : "gibbs.json", "CFCMC" : "swap.json"}`; the
+    names are `"CFCMC"`, `"CFCMC_Gibbs"`, `"CFCMC_PairSwap"`,
+    `"CFCMC_CBMC_PairSwap"`, `"CFCMC_GroupSwap"` and `"CFCMC_CBMC_GroupSwap"`.
 
 -   `"ThermodynamicIntegration" : boolean or string`\
     Enables thermodynamic integration of dU/dλ for the fractional molecule. As a

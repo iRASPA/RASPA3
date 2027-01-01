@@ -295,7 +295,8 @@ The Widom move inserts a ghost molecule with configurational bias, records
 the Rosenbluth weight \f$W\f$ of the growth, and removes the molecule again.
 The average weight, relative to that of an isolated molecule in the ideal gas
 \f$\langle W^\text{IG}\rangle\f$ (`"IdealGasRosenbluthWeight"`, which is one
-for a rigid molecule), gives the excess chemical potential,
+for a rigid molecule, but for its charges under a finite cut-off), gives the
+excess chemical potential,
 
 \f[
 \mu^\text{ex} = -k_B T\,\ln\frac{\langle W\rangle}{\langle W^\text{IG}\rangle} .
@@ -513,8 +514,11 @@ a full evaluation of the forces is made at each sample, intramolecular forces
 included, so flexible molecules are treated correctly; the sampling interval
 should reflect that cost. The estimator is normalized by the average number
 of pairs, so that it remains valid when the number of molecules or the volume
-fluctuates. It is refused with an external field or with polarization, whose
-forces are not evaluated; the conventional function is available there.
+fluctuates. A molecule or framework that no Monte Carlo move displaces is
+taken as fixed, and the pairs of two fixed sites are left out. The estimator is
+refused with an external field, with polarization without the full Ewald
+summation, and with fixed bonds or angles outside a rigid group; the
+conventional function is available there.
 
 ----------------------------------------------------------------------------------
 

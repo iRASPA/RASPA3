@@ -5,6 +5,7 @@
 import std;
 
 import double3;
+import bend_potential;
 import atom;
 import forcefield;
 import component;
@@ -1264,11 +1265,10 @@ TEST(MC_DOUBLE_BRIDGING, idr_is_not_proposed_where_the_reversal_would_deform_a_r
   }
 }
 
-// A re-projected side group keeps its bend to the neighbour its local frame is built on and its bend to the
-// other neighbour only when the backbone bend at the slot is what it was at the source unit. At the boundary
-// slot a + 4 the side group arrives from unit b, so a FIXED bend to a + 5 holds only when the backbone bends at
-// a + 4 and at b are holonomic with the same value: on flexible backbone bends the pair (1, 9) copies its side
-// groups in place when nothing asks for the re-projection, and is dropped when its declared centres do.
+// At the boundary slot a + 4 the re-projected side group arrives from unit b, and its angle to a + 5 becomes that of
+// its source to b + 1, which no site with a FIXED bend there has: a FIXED bend to a + 5 is broken. The pair (1, 9)
+// copies its side groups in place when nothing asks for the re-projection, and is dropped when its declared centres
+// do.
 //
 // FIXED backbone bends settle the slot a + 4 and not the other boundary slot, b, whose side group arrives from
 // unit a + 4. Its frame is built on b - 1 and its source's on a + 3, so its angle to b - 1 becomes what the
@@ -1300,6 +1300,27 @@ TEST(MC_DOUBLE_BRIDGING, idr_reprojection_that_would_break_a_fixed_side_bend_is_
   const Component holonomicUndecided =
       makeComponent(forceField, "idr-hetero-holonomic-undecided", heteropolymerJson("FIXED", false));
   EXPECT_EQ(reprojectionOf(holonomicUndecided.bridgingTopology()), std::optional<bool>(false));
+
+  // With FIXED backbone bends, and the side bend to the B neighbour FIXED at unit 5 only: the far slot has no bend to
+  // break, and the near one takes the angle of the HARMONIC bend A-C-CH3 of unit 9 for its FIXED one. The FIXED
+  // backbone bends of one value made it pass. (The copy in place would put the HARMONIC bend B-C-CH3 of unit 9 there.)
+  for (const bool declareCentres : {false, true})
+  {
+    Component oneSided =
+        makeComponent(forceField, "idr-hetero-one-sided", heteropolymerJson("FIXED", declareCentres));
+    std::size_t softened = 0;
+    for (BendPotential& bend : oneSided.intraMolecularPotentials.bends)
+    {
+      const std::array<std::size_t, 3>& ids = bend.identifiers;
+      if (ids != std::array<std::size_t, 3>{8, 9, 16} && ids != std::array<std::size_t, 3>{16, 9, 8}) continue;
+      ASSERT_EQ(bend.type, BendType::Fixed);
+      bend = BendPotential(ids, BendType::Harmonic, {62500.0, 112.0});
+      ++softened;
+    }
+    ASSERT_EQ(softened, 1uz);
+    oneSided.bridgingTopologyCache.reset();
+    EXPECT_EQ(reprojectionOf(oneSided.bridgingTopology()), std::nullopt) << declareCentres;
+  }
 }
 
 // Rebridging of chains with side groups and declared chiral centres in a Lennard-Jones melt: every accepted

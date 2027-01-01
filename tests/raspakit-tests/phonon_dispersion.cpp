@@ -1424,3 +1424,47 @@ TEST(phonon_dispersion, density_of_states_keeps_its_norm_for_a_broadening_below_
   const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
   EXPECT_THROW(computePhononDensityOfStates(system, int3(1, 1, 1), 60, infinite), std::invalid_argument);
 }
+
+// The force constants have no term for the forces of the MBX library: the phonons of an MBX system came back as
+// those of its bonded terms and its framework alone. Each of the routes refuses it and says what there is instead.
+// (Settings without an engine: nothing is evaluated.)
+TEST(phonon_dispersion, an_mbx_system_has_no_force_constants_and_is_refused_by_every_route)
+{
+  const std::vector<double3> path{double3(0.0, 0.0, 0.0), double3(0.5, 0.0, 0.0)};
+  const auto refuses = [](const auto& route, const std::string& name)
+  {
+    try
+    {
+      route();
+      ADD_FAILURE() << name << " took an MBX system";
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string_view(error.what()).find("an MBX system is not supported"), std::string_view::npos)
+          << name << ": " << error.what();
+    }
+  };
+  for (const bool rigid : {false, true})
+  {
+    System system = rigid ? makeChargedRigidMoleculeChainSystem() : makeChargedMoleculePairSystem();
+    EXPECT_NO_THROW(static_cast<void>(computePhononDispersion(system, path)));
+    std::vector<double> weights;
+    ForceConstants forceConstants(0);
+    if (!rigid)
+    {
+      weights = phononInverseSqrtMasses(system);
+      forceConstants = computeRealSpaceForceConstants(system);
+    }
+    system.mbx.settings = "{}";
+    ASSERT_TRUE(system.usesMBX());
+
+    const std::string kind = rigid ? "rigid molecules, " : "flexible molecules, ";
+    refuses([&] { static_cast<void>(computeRealSpaceForceConstants(system)); }, kind + "force constants");
+    refuses([&] { static_cast<void>(computeEwaldReciprocalDynamicalMatrix(system, weights, path[1])); },
+            kind + "reciprocal matrix");
+    refuses([&] { static_cast<void>(computePhononModes(system, forceConstants, weights, path[1])); }, kind + "modes");
+    refuses([&] { static_cast<void>(computePhononDispersion(system, path)); }, kind + "dispersion");
+    refuses([&] { static_cast<void>(computePhononDensityOfStates(system, int3(1, 1, 1), 20, 1.0)); },
+            kind + "density of states");
+  }
+}

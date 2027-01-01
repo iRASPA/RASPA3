@@ -461,7 +461,19 @@ double gammaRatio(const Parameter& n1, const Parameter& n2, const Parameter& d1,
       {std::fabs(n1.value), std::fabs(n2.value), std::fabs(d1.value), std::fabs(d2.value), std::fabs(d3.value)});
   if (largest < 80.0)
   {
-    const double ratio = gammaOf(n1) * gammaOf(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+    // (As mantissas and a sum of exponents: a part of the product can lie among the smallest numbers, where it loses
+    // its digits, and the factors after it bring it back into the range. In 2F1(2.5e-208, -5.25; -79.5; -1e50) =
+    // -2.395e46 the product was one unit of the smallest number on its way, and the value came out as -3.419e46.)
+    double mantissa = 1.0;
+    int exponent = 0;
+    for (const double factor :
+         {gammaOf(n1), gammaOf(n2), reciprocalGamma(d1), reciprocalGamma(d2), reciprocalGamma(d3)})
+    {
+      int exponentOfFactor = 0;
+      mantissa *= std::frexp(factor, &exponentOfFactor);
+      exponent += exponentOfFactor;
+    }
+    const double ratio = std::ldexp(mantissa, exponent);
     // The product as it is where it is an ordinary number, times the scale where that is one too. A product out
     // of range goes through the logarithms, with or without a scale: one of the two may bring the other back,
     // and so may a factor of the product itself (1 / Gamma(-79.5) is 1e117: with Gamma(79)^2 before it and a
@@ -1567,15 +1579,15 @@ double chuVandermonde(double m, double q, double c)
     {
       const double factor = shiftedBy(cMinusQ, k);
       if (factor == 0.0) return 0.0;
-      mantissa *= factor / (c + k);
+      // (each factor by its mantissa and its exponent: for a small c the first quotient alone can be beyond the
+      // range, and 2F1(-1022, 511.5; 1e-306; 1) = 0.5685 came out as minus infinity)
+      int exponentOfFactor = 0;
+      int exponentOfDivisor = 0;
+      int shift = 0;
+      const double digits = std::frexp(factor, &exponentOfFactor) / std::frexp(c + k, &exponentOfDivisor);
+      mantissa = std::frexp(mantissa * digits, &shift);
+      exponent += shift + exponentOfFactor - exponentOfDivisor;
       if (!isFiniteValue(mantissa)) return mantissa;
-      const double size = std::fabs(mantissa);
-      if (size > 0x1p+500 || size < 0x1p-500)
-      {
-        int shift = 0;
-        mantissa = std::frexp(mantissa, &shift);
-        exponent += shift;
-      }
     }
     return std::ldexp(mantissa, static_cast<int>(std::clamp(exponent, -100000LL, 100000LL)));
   }

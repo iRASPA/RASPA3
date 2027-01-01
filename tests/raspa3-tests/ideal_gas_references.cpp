@@ -23,6 +23,7 @@ import threadpool;
 import archive;
 import running_energy;
 import reweighted_histogram;
+import monte_carlo;
 
 // The ideal-gas references of a flexible molecule: the Rosenbluth weight of the temperature of each replica, and the
 // ratio of the intramolecular configuration integrals of two temperatures that an exchange of configurations with
@@ -285,7 +286,7 @@ TEST(IDEAL_GAS_REFERENCES, given_weight_is_in_the_exchange_only_where_the_insert
     }
   }
   {
-    // a rigid molecule: no normalization is prepared, and the weight divides beta f in the grown insertions only
+    // a rigid molecule: its weight is one, whatever was given, and no normalization is prepared
     constexpr std::string_view rigidDimerJson =
         R"({
   "CriticalTemperature" : 305.32,
@@ -320,7 +321,7 @@ TEST(IDEAL_GAS_REFERENCES, given_weight_is_in_the_exchange_only_where_the_insert
 
     const std::optional<double> grown = MC_Moves::ParallelTemperingLogAcceptance(systems[0], systems[1]);
     ASSERT_TRUE(grown.has_value());
-    EXPECT_NEAR(grown.value(), withoutWeights - 3.0 * (std::log(0.5) - std::log(0.25)), 1e-9);
+    EXPECT_NEAR(grown.value(), withoutWeights, 1e-9);
 
     for (System& system : systems)
     {
@@ -767,16 +768,12 @@ TEST(IDEAL_GAS_REFERENCES, a_shared_growing_move_counts_for_the_components_it_ta
   EXPECT_TRUE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 0));
 }
 
-// A rigid charged molecule under a finite-cutoff charge method that was given a weight: the conventional swap places
-// it whole and takes the energy of the isolated molecule off its acceptance, whatever the weight, and the swap that
-// grows it divides by the weight. Its normalization on a temperature ladder is the one of the insertions it has (it
-// was left out when a weight was given, and the reweighting took the replicas to sample beta f).
-TEST(IDEAL_GAS_REFERENCES, charged_rigid_molecule_with_a_given_weight_has_the_normalization_of_its_insertions)
+// A molecule of one conformation has a known ideal-gas Rosenbluth weight: one, and with charges under a finite cut-off
+// the Boltzmann factor of the energy that the charge method gives it in isolation. A weight that was given was taken in
+// its place by the insertions that grow the molecule, also the 1.0 that is right with the Ewald summation, and they
+// sampled another fugacity than the one asked for.
+TEST(IDEAL_GAS_REFERENCES, weight_of_a_molecule_of_one_conformation_is_known_whatever_is_given)
 {
-  ForceField forceField({{"Na", false, 22.99, 0.8, 0.0, 11, false}}, {{50.0, 2.5}},
-                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, true);
-  forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
-  forceField.EwaldAlpha = 0.2;
   constexpr std::string_view ionJson = R"({
   "CriticalTemperature" : 300.0,
   "CriticalPressure" : 4000000.0,
@@ -784,46 +781,137 @@ TEST(IDEAL_GAS_REFERENCES, charged_rigid_molecule_with_a_given_weight_has_the_no
   "pseudoAtoms" : [["Na", [0.0, 0.0, 0.0]]]
 }
 )";
+  constexpr std::string_view dipoleJson = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["Na", [0.0, 0.0, 0.0]], ["Cl", [1.2, 0.0, 0.0]]]
+}
+)";
   const std::vector<double> temperatures{300.0, 400.0};
-  auto makeLadder = [&](bool grown)
+  using ChargeMethod = ForceField::ChargeMethod;
+  for (const ChargeMethod method : {ChargeMethod::Ewald, ChargeMethod::Wolf})
   {
-    std::vector<System> systems;
-    for (const double temperature : temperatures)
+    ForceField forceField({{"Na", false, 22.99, 0.8, 0.0, 11, false}, {"Cl", false, 35.45, -0.8, 0.0, 17, false}},
+                          {{50.0, 2.5}, {50.0, 3.5}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true,
+                          false, true);
+    forceField.chargeMethod = method;
+    forceField.EwaldAlpha = 0.2;
+    for (const auto& [name, json] : {std::pair{"ion", ionJson}, std::pair{"dipole", dipoleJson}})
     {
-      systems.push_back(makeSystem(forceField, "ion", ionJson, temperature));
-      systems.back().components[0].idealGasRosenbluthWeight = 0.5;
-      if (!grown)
+      for (const Move::Types swap : {Move::Types::SwapCBMC, Move::Types::Swap})
       {
-        systems.back().components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 0.0);
-        systems.back().components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+        for (const std::optional<double> weight : {std::optional<double>{}, std::optional(1.0), std::optional(0.5)})
+        {
+          const std::string label = std::format("{} {} {} {}", method == ChargeMethod::Wolf ? "Wolf" : "Ewald", name,
+                                                std::to_underlying(swap), weight.value_or(0.0));
+          auto makeLadder = [&]
+          {
+            std::vector<System> systems;
+            for (const double temperature : temperatures)
+            {
+              systems.push_back(makeSystem(forceField, name, json, temperature));
+              Component& component = systems.back().components[0];
+              component.idealGasRosenbluthWeight = weight;
+              component.mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 0.0);
+              component.mc_moves_probabilities.setProbability(swap, 1.0);
+            }
+            return systems;
+          };
+          const double energy = makeLadder()[0].isolatedChargeCorrectionEnergy(makeLadder()[0].components[0].atoms);
+          ASSERT_EQ(energy != 0.0, method == ChargeMethod::Wolf) << label;
+          const auto expectKnown = [&](double value, double temperature)
+          {
+            const double known = -energy / (Units::KB * temperature);
+            EXPECT_NEAR(value, known, 1e-12 * std::abs(known)) << label;
+          };
+
+          // each on its own, as grand-canonical Monte Carlo and TMMC prepare them
+          std::vector<System> alone = makeLadder();
+          Preparation::prepareSystems(alone);
+          for (const System& system : alone)
+            expectKnown(system.components[0].logIdealGasRosenbluthWeight(), system.temperature);
+
+          // as replicas of a ladder, also with one weight given per temperature
+          for (const bool list : {false, true})
+          {
+            std::vector<System> ladder = makeLadder();
+            if (list && !weight.has_value()) continue;
+            if (list)
+            {
+              for (System& system : ladder)
+                system.components[0].idealGasRosenbluthWeightLadder = {weight.value(), 2.0 * weight.value()};
+            }
+            const std::vector<std::vector<double>> others =
+                Preparation::prepareIdealGasReferences(ladder, temperatures, std::vector<double>{350.0});
+            for (const System& system : ladder)
+            {
+              expectKnown(system.components[0].logIdealGasRosenbluthWeight(), system.temperature);
+              expectKnown(system.components[0].logInsertionNormalization.value_or(0.0), system.temperature);
+            }
+            expectKnown(others[0][0], 350.0);
+          }
+        }
       }
     }
-    return systems;
+  }
+}
+
+// It is told once for the replicas of a ladder, and not where the weight that was given is the known one.
+TEST(IDEAL_GAS_REFERENCES, a_weight_that_is_not_used_is_told_once)
+{
+  const ForceField forceField({{"X", false, 1.0, 0.0, 0.0, 1, false}}, {{0.0, 1.0}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  constexpr std::string_view atomJson = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["X", [0.0, 0.0, 0.0]]]
+}
+)";
+  const auto told = [&](std::optional<double> weight)
+  {
+    std::vector<System> systems;
+    for (const double temperature : {300.0, 350.0, 400.0})
+    {
+      systems.push_back(makeSystem(forceField, "atom", atomJson, temperature));
+      systems.back().components[0].idealGasRosenbluthWeight = weight;
+    }
+    std::ostringstream captured;
+    std::streambuf* const before = std::cerr.rdbuf(captured.rdbuf());
+    Preparation::prepareSystems(systems);
+    std::cerr.rdbuf(before);
+    return captured.str();
   };
-  {
-    std::vector<System> systems = makeLadder(false);
-    const double correction = systems[0].isolatedChargeCorrectionEnergy(systems[0].components[0].atoms);
-    ASSERT_NE(correction, 0.0);
-    const std::vector<double> other{350.0};
-    const std::vector<std::vector<double>> others =
-        Preparation::prepareIdealGasReferences(systems, temperatures, other);
-    for (const System& system : systems)
-    {
-      ASSERT_TRUE(system.components[0].logInsertionNormalization.has_value());
-      EXPECT_NEAR(system.components[0].logInsertionNormalization.value(), -system.beta * correction,
-                  1e-12 * std::abs(system.beta * correction));
-    }
-    EXPECT_NEAR(others[0][0], -correction / (Units::KB * 350.0), 1e-12 * std::abs(correction / (Units::KB * 350.0)));
-  }
-  {
-    std::vector<System> systems = makeLadder(true);
-    Preparation::prepareIdealGasReferences(systems, temperatures);
-    for (const System& system : systems)
-    {
-      ASSERT_TRUE(system.components[0].logInsertionNormalization.has_value());
-      EXPECT_NEAR(system.components[0].logInsertionNormalization.value(), std::log(0.5), 1e-12);
-    }
-  }
+  EXPECT_EQ(told(std::nullopt), "");
+  EXPECT_EQ(told(1.0), "");
+  const std::string warning = told(2.0);
+  EXPECT_NE(warning.find("'atom' is not used"), std::string::npos) << warning;
+  EXPECT_EQ(std::ranges::count(warning, '\n'), 1) << warning;
+}
+
+// An ideal gas of single atoms in grand-canonical Monte Carlo: the loading is beta f V, also with a weight in the
+// input. The insertions with configurational bias divided by it, and a weight of two gave half the loading.
+TEST(IDEAL_GAS_REFERENCES, a_given_weight_does_not_change_the_loading_of_single_atoms)
+{
+  const ForceField forceField({{"X", false, 1.0, 0.0, 0.0, 1, false}}, {{0.0, 1.0}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  Component atom(forceField, "atom", 1.0, 1.0, 0.0, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5,
+                 21);
+  atom.mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  atom.swappable = true;
+  atom.fugacityCoefficient = 1.0;
+  atom.idealGasRosenbluthWeight = 2.0;
+  const double pressure = 3.0e6;
+  const System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, pressure, 1.0, {}, {atom}, {}, {20},
+                      5);
+  const double expected = system.beta * system.pressure * system.simulationBox.volume;
+  ASSERT_GT(expected, 15.0);
+
+  MonteCarlo simulation({8000, 0, 500, 0, 1000000, 10000000, 500, 5000}, {system}, 12uz, 5, false);
+  simulation.run();
+  const double loading = simulation.systems[0].averageLoadings.averageLoadingNumberOfMolecules(0).first;
+  EXPECT_NEAR(loading, expected, 0.05 * expected);
 }
 
 // A flexible molecule that is probed (Widom) and not exchanged divides by the weight of the temperature and the
@@ -970,6 +1058,244 @@ TEST(IDEAL_GAS_REFERENCES, a_flexible_charged_molecule_has_the_free_energy_of_it
     systems[0].components[0].hasFractionalMolecule = false;
     Preparation::prepareIdealGasRosenbluthWeights(systems);
     EXPECT_EQ(systems[0].isolatedChargeFreeEnergy(0), 0.0);
+  }
+}
+
+// Systems that were declared one by one exchange their configurations as replicas do. With a first one that does not
+// exchange its molecules, none of them was given the ratio of the configuration integrals, and every exchange between
+// the temperatures of the others was refused.
+TEST(IDEAL_GAS_REFERENCES, a_closed_first_replica_leaves_the_exchange_of_the_open_ones)
+{
+  const ForceField forceField = makeForceField();
+  std::vector<System> systems;
+  systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 300.0, 2));
+  systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 300.0, 2));
+  systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 400.0, 5));
+  systems[0].components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 0.0);
+  systems[0].components[0].swappable = false;
+  for (System& system : systems) system.buildConformationReservoirs();
+  Preparation::prepareIdealGasReferences(systems);
+
+  const std::vector<double> temperatures{300.0, 400.0};
+  const std::vector<Preparation::IdealGasReference> references =
+      Preparation::idealGasReferences(systems[1], 0, temperatures);
+  ASSERT_TRUE(systems[1].components[0].logInsertionNormalization.has_value());
+  ASSERT_TRUE(systems[2].components[0].logInsertionNormalization.has_value());
+  EXPECT_NEAR(systems[2].components[0].logInsertionNormalization.value() -
+                  systems[1].components[0].logInsertionNormalization.value(),
+              references[1].logPartitionFunction - references[0].logPartitionFunction, 0.02);
+  EXPECT_TRUE(MC_Moves::ParallelTemperingLogAcceptance(systems[1], systems[2]).has_value());
+}
+
+// Under a finite-cutoff charge method the energy of a charged molecule in isolation depends on the cut-off, which
+// replicas that were declared one by one (or whose automatic cut-off follows their box) have each for themselves. The
+// weight and the configuration integral of the first replica were given to all of them.
+TEST(IDEAL_GAS_REFERENCES, replicas_with_cut_offs_of_their_own_have_the_references_of_their_own_molecule)
+{
+  constexpr std::string_view json = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["P", [0.0, 0.0, 0.0]], ["M", [2.0, 0.0, 0.0]]],
+  "Connectivity" : [[0, 1]],
+  "Bonds" : [[["P", "M"], "HARMONIC", [40000.0, 2.0]]]
+}
+)";
+  ForceField forceField({{"P", false, 15.0, 0.6, 0.0, 6, false}, {"M", false, 15.0, -0.2, 0.0, 6, false}},
+                        {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true,
+                        false, true);
+  forceField.EwaldAlpha = 0.2;
+  forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+  auto makeReplica = [&](double temperature, double cutOff, std::size_t numberOfMolecules = 0)
+  {
+    ForceField own = forceField;
+    own.cutOffCoulomb = cutOff;
+    return makeSystem(own, "ion-pair", json, temperature, numberOfMolecules);
+  };
+  // ln int r^2 exp(-beta U(r)) dr of one molecule in the box
+  auto logConfigurationIntegral = [&](double temperature, double cutOff)
+  {
+    System box = makeReplica(temperature, cutOff, 1);
+    std::span<Atom> atoms = box.spanOfMoleculeAtoms();
+    constexpr std::size_t steps = 2000;
+    std::vector<double> exponents(steps);
+    for (std::size_t i = 0; i != steps; ++i)
+    {
+      const double r = 1.0 + 2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+      atoms[0].position = double3(10.0, 10.0, 10.0);
+      atoms[1].position = double3(10.0 + r, 10.0, 10.0);
+      exponents[i] = 2.0 * std::log(r) - box.beta * box.computeTotalEnergies().potentialEnergy();
+    }
+    const double largest = std::ranges::max(exponents);
+    double sum = 0.0;
+    for (const double value : exponents) sum += std::exp(value - largest);
+    return largest + std::log(sum);
+  };
+  auto ownWeight = [&](const System& replica)
+  {
+    std::vector<System> alone{replica};
+    alone[0].components[0].idealGasRosenbluthWeight.reset();
+    alone[0].components[0].idealGasRosenbluthWeightEstimate.reset();
+    Preparation::prepareIdealGasRosenbluthWeights(alone);
+    return alone[0].components[0].logIdealGasRosenbluthWeight();
+  };
+
+  // one temperature: the weight is all a replica needs
+  {
+    std::vector<System> systems{makeReplica(300.0, 12.0), makeReplica(300.0, 5.0), makeReplica(300.0, 12.0)};
+    Preparation::prepareIdealGasReferences(systems);
+    for (const System& system : systems)
+    {
+      EXPECT_FALSE(system.components[0].logInsertionNormalization.has_value());
+      EXPECT_NEAR(system.components[0].logIdealGasRosenbluthWeight(), ownWeight(system), 1e-12);
+    }
+    EXPECT_GT(std::abs(systems[1].components[0].logIdealGasRosenbluthWeight() -
+                       systems[0].components[0].logIdealGasRosenbluthWeight()),
+              0.5);
+  }
+
+  // several temperatures: the weights, and the configuration integrals on one scale
+  const std::vector<std::pair<double, double>> states{{300.0, 12.0}, {400.0, 5.0}, {300.0, 5.0}, {400.0, 12.0}};
+  std::vector<System> systems;
+  for (const auto& [temperature, cutOff] : states) systems.push_back(makeReplica(temperature, cutOff));
+  const std::vector<double> other{350.0};
+  const std::vector<std::vector<double>> others = Preparation::prepareIdealGasReferences(systems, {}, other);
+  const double zero = logConfigurationIntegral(300.0, 12.0);
+  for (std::size_t i = 0; i < states.size(); ++i)
+  {
+    const Component& component = systems[i].components[0];
+    const double expected = logConfigurationIntegral(states[i].first, states[i].second) - zero;
+    ASSERT_TRUE(component.logInsertionNormalization.has_value());
+    EXPECT_NEAR(component.logInsertionNormalization.value() -
+                    systems[0].components[0].logInsertionNormalization.value(),
+                expected, 0.03)
+        << states[i].first << " K, " << states[i].second;
+    EXPECT_NEAR(component.logIdealGasRosenbluthWeight(), ownWeight(systems[i]), 0.03)
+        << states[i].first << " K, " << states[i].second;
+  }
+  EXPECT_NEAR(others[0][0] - systems[0].components[0].logInsertionNormalization.value(),
+              logConfigurationIntegral(350.0, 12.0) - zero, 0.03);
+}
+
+// Two replicas whose molecules have other charges: the conformations of one are weighed with the energy that the other
+// molecule has in them, by its own charges. They were weighed with the charges of the molecule that was grown, and the
+// configuration integrals of the two replicas were not on one scale.
+TEST(IDEAL_GAS_REFERENCES, replicas_with_charges_of_their_own_are_weighed_by_their_own_charges)
+{
+  constexpr std::string_view json = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["P", [0.0, 0.0, 0.0]], ["M", [2.0, 0.0, 0.0]]],
+  "Connectivity" : [[0, 1]],
+  "Bonds" : [[["P", "M"], "HARMONIC", [40000.0, 2.0]]]
+}
+)";
+  ForceField forceField({{"P", false, 15.0, 0.6, 0.0, 6, false}, {"M", false, 15.0, -0.2, 0.0, 6, false}},
+                        {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true,
+                        false, true);
+  forceField.EwaldAlpha = 0.2;
+  forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+  const auto makeReplica = [&](double temperature, double scaling, std::size_t numberOfMolecules = 0)
+  {
+    System system = makeSystem(forceField, "ion-pair", json, temperature, numberOfMolecules);
+    if (scaling != 1.0) system.scaleSoluteHamiltonian(0, scaling);
+    return system;
+  };
+  const auto logConfigurationIntegral = [&](double temperature, double scaling)
+  {
+    System box = makeReplica(temperature, scaling, 1);
+    std::span<Atom> atoms = box.spanOfMoleculeAtoms();
+    constexpr std::size_t steps = 2000;
+    std::vector<double> exponents(steps);
+    for (std::size_t i = 0; i != steps; ++i)
+    {
+      const double r = 1.0 + 2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+      atoms[0].position = double3(10.0, 10.0, 10.0);
+      atoms[1].position = double3(10.0 + r, 10.0, 10.0);
+      exponents[i] = 2.0 * std::log(r) - box.beta * box.computeTotalEnergies().potentialEnergy();
+    }
+    const double largest = std::ranges::max(exponents);
+    double sum = 0.0;
+    for (const double value : exponents) sum += std::exp(value - largest);
+    return largest + std::log(sum);
+  };
+
+  const std::vector<std::pair<double, double>> states{{300.0, 1.0}, {400.0, 0.5}, {300.0, 0.5}, {400.0, 1.0}};
+  std::vector<System> systems;
+  for (const auto& [temperature, scaling] : states) systems.push_back(makeReplica(temperature, scaling));
+  Preparation::prepareIdealGasReferences(systems);
+  const double zero = logConfigurationIntegral(300.0, 1.0);
+  for (std::size_t i = 0; i < states.size(); ++i)
+  {
+    const Component& component = systems[i].components[0];
+    ASSERT_TRUE(component.logInsertionNormalization.has_value());
+    EXPECT_NEAR(component.logInsertionNormalization.value() -
+                    systems[0].components[0].logInsertionNormalization.value(),
+                logConfigurationIntegral(states[i].first, states[i].second) - zero, 0.03)
+        << states[i].first << " K, " << states[i].second;
+  }
+}
+
+// Everything that the energy of the isolated molecule depends on tells two replicas apart, whichever comes first. The
+// Fourier part of the Ewald summation was looked at in the first of the two only, and the cut-off of the charges under
+// that summation, the shift of a pair and the charges of the molecule were not looked at: the second replica got the
+// weight of the first.
+TEST(IDEAL_GAS_REFERENCES, replicas_share_a_weight_only_when_their_isolated_molecules_are_the_same)
+{
+  constexpr std::string_view json = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "Intra14VanDerWaalsScalingValue" : 1.0,
+  "Intra14ChargeChargeScalingValue" : 1.0,
+  "pseudoAtoms" : [["P", [0.0, 0.0, 0.0]], ["N", [0.0, 0.0, 0.0]], ["N", [0.0, 0.0, 0.0]], ["M", [0.0, 0.0, 0.0]]],
+  "Connectivity" : [[0, 1], [1, 2], [2, 3]],
+  "Bonds" : [[["P", "N"], "FIXED", [1.54]], [["N", "N"], "FIXED", [1.54]], [["N", "M"], "FIXED", [1.54]]],
+  "Bends" : [[["P", "N", "N"], "HARMONIC", [62500.0, 114]], [["N", "N", "M"], "HARMONIC", [62500.0, 114]]],
+  "Torsions" : [[["P", "N", "N", "M"], "TRAPPE", [0.0, 355.03, -68.19, 791.32]]]
+}
+)";
+  const auto makeReplica = [&](auto&& change, double charge = 0.3, bool shifted = true)
+  {
+    ForceField forceField({{"P", false, 15.0, charge, 0.0, 6, false},
+                           {"N", false, 14.0, 0.0, 0.0, 6, false},
+                           {"M", false, 15.0, -charge, 0.0, 6, false}},
+                          {{100.0, 3.4}, {60.0, 3.4}, {100.0, 3.4}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0,
+                          5.0, 12.0, shifted, false, true);
+    change(forceField);
+    return makeSystem(forceField, "zwitterion", json, 400.0);
+  };
+  const auto nothing = [](ForceField&) {};
+  const System reference = makeReplica(nothing);
+  const std::vector<std::pair<std::string, System>> others{
+      {"no Fourier part", makeReplica([](ForceField& field) { field.omitEwaldFourier = true; })},
+      {"cut-off of the charges", makeReplica([](ForceField& field) { field.cutOffCoulomb = 3.3; })},
+      {"no shift", makeReplica(nothing, 0.3, false)},
+      {"charges", makeReplica(nothing, 0.25)}};
+  // (few grows: the same grows give the same weight, whatever its error is)
+  const Preparation::IdealGasSettings few{
+      .growsPerChunk = 500, .minimumNumberOfGrows = 2000, .maximumNumberOfGrows = 2000};
+  const auto weightAlone = [&](const System& replica)
+  {
+    std::vector<System> alone{replica};
+    Preparation::prepareIdealGasRosenbluthWeights(alone, few);
+    return alone[0].components[0].logIdealGasRosenbluthWeight();
+  };
+  const double weightOfReference = weightAlone(reference);
+  for (const auto& [what, other] : others)
+  {
+    const double weightOfOther = weightAlone(other);
+    EXPECT_GT(std::abs(weightOfOther - weightOfReference), 1e-3) << what;
+    for (const bool otherFirst : {false, true})
+    {
+      std::vector<System> systems{otherFirst ? other : reference, otherFirst ? reference : other};
+      Preparation::prepareIdealGasReferences(systems, {}, {}, few);
+      EXPECT_NEAR(systems[otherFirst ? 1 : 0].components[0].logIdealGasRosenbluthWeight(), weightOfReference, 1e-12)
+          << what << ", other first: " << otherFirst;
+      EXPECT_NEAR(systems[otherFirst ? 0 : 1].components[0].logIdealGasRosenbluthWeight(), weightOfOther, 1e-12)
+          << what << ", other first: " << otherFirst;
+    }
   }
 }
 

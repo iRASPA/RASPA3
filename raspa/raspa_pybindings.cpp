@@ -35,6 +35,7 @@ import mc_moves_move_types;
 import move_statistics;
 import mc_moves_statistics;
 import framework;
+import blocking_pockets;
 import component;
 import system;
 import randomnumbers;
@@ -177,6 +178,23 @@ bool castNumberNoThrow(const Source &source, Number &number) noexcept
   }
 }
 
+// The whole conversion of a Python object inside a caster, for the same reason: the length, the iteration and the
+// items of a sequence are calls into Python that can fail. An array of NumPy without dimensions passes for a sequence
+// and has no length, and a class may raise from '__len__' or '__getitem__': both ended the interpreter.
+template <typename Conversion>
+bool convertNoThrow(Conversion &&conversion) noexcept
+{
+  try
+  {
+    return conversion();
+  }
+  catch (...)
+  {
+    PyErr_Clear();
+    return false;
+  }
+}
+
 template <>
 struct type_caster<int3> 
 {
@@ -199,7 +217,12 @@ struct type_caster<int3>
   // second argument indicates whether implicit conversions should be allowed.
   // The accepted types should reflect the type hint specified by the first argument of
   // `io_name`.
-  bool from_python(handle src, uint8_t flags, cleanup_list *cleanup) noexcept
+  bool from_python(handle src, uint8_t /* flags */, cleanup_list * /* cleanup */) noexcept
+  {
+    return convertNoThrow([&] { return convert(src); });
+  }
+
+  bool convert(handle src)
   {
     // Check if handle is a Sequence
     if (!nanobind::isinstance<nanobind::sequence>(src)) 
@@ -241,7 +264,12 @@ public:
   }
 
   // Python -> C++
-  bool from_python(handle src, uint8_t flags, cleanup_list *cleanup) noexcept
+  bool from_python(handle src, uint8_t /* flags */, cleanup_list * /* cleanup */) noexcept
+  {
+    return convertNoThrow([&] { return convert(src); });
+  }
+
+  bool convert(handle src)
   {
     // Case 1: Single scalar value passed directly (e.g., 5.0 -> [5.0, 5.0, 5.0])
     if (nanobind::isinstance<nanobind::float_>(src) || nanobind::isinstance<nanobind::int_>(src))
@@ -319,7 +347,12 @@ struct type_caster<double3x3>
         .release();
   }
 
-  bool from_python(handle src, uint8_t /* flags */, cleanup_list* /* cleanup */) noexcept
+  bool from_python(handle src, uint8_t /* flags */, cleanup_list * /* cleanup */) noexcept
+  {
+    return convertNoThrow([&] { return convert(src); });
+  }
+
+  bool convert(handle src)
   {
     if (!nanobind::isinstance<nanobind::sequence>(src)) return false;
     auto rows = nanobind::borrow<nanobind::sequence>(src);
@@ -358,7 +391,12 @@ public:
   }
 
   // Python -> C++
-  bool from_python(handle src, uint8_t flags, cleanup_list *cleanup) noexcept
+  bool from_python(handle src, uint8_t /* flags */, cleanup_list * /* cleanup */) noexcept
+  {
+    return convertNoThrow([&] { return convert(src); });
+  }
+
+  bool convert(handle src)
   {
     // Case 1: Single scalar value passed directly (e.g., 5.0 -> [5.0, 5.0, 5.0])
     if (nanobind::isinstance<nanobind::float_>(src) || nanobind::isinstance<nanobind::int_>(src))
@@ -1727,14 +1765,96 @@ auto moveSetting(T MoveStatistics<T>::* member)
   return [member](const MoveStatistics<T>& statistics) { return statistics.*member; };
 }
 
+// Every value of the setting (one, or one for x, y and z) passes the test.
+template <typename Test>
+bool everySetting(double value, Test&& test) { return test(value); }
+template <typename Test>
+bool everySetting(const double3& value, Test&& test) { return test(value.x) && test(value.y) && test(value.z); }
+
+// The maximum change and its limits are sizes of a step: a negative one was taken, and gave a hybrid Monte Carlo move
+// a negative time step.
 template <typename T>
-auto finiteMoveSetting(const char* name, T MoveStatistics<T>::* member)
+void requireMoveStep(const char* name, const T& value)
 {
-  return [name, member](MoveStatistics<T>& statistics, const T& value)
+  if (!isFiniteSetting(value) || !everySetting(value, [](double v) { return v >= 0.0; }))
+    throw std::invalid_argument(std::format("{} must be finite and not negative", name));
+}
+
+template <typename T>
+void setMoveLimits(MoveStatistics<T>& statistics, const T& lower, const T& upper)
+{
+  requireMoveStep("lower_limit", lower);
+  requireMoveStep("upper_limit", upper);
+  if (!everySetting(upper - lower, [](double v) { return v >= 0.0; }))
   {
-    if (!isFiniteSetting(value)) throw std::invalid_argument(std::format("{} must be finite", name));
-    statistics.*member = value;
-  };
+    throw std::invalid_argument(
+        "lower_limit must not be above upper_limit (set_limits(lower_limit, upper_limit) sets the two together)");
+  }
+  statistics.lowerLimit = lower;
+  statistics.upperLimit = upper;
+}
+
+// The settings of the optimization of a move, the same for a move of one and of three channels.
+template <typename T>
+void bindMoveSettings(nanobind::class_<MoveStatistics<T>>& statistics)
+{
+  using Statistics = MoveStatistics<T>;
+  statistics
+      .def_prop_rw("max_change", moveSetting(&Statistics::maxChange),
+                   [](Statistics& s, const T& value)
+                   {
+                     requireMoveStep("max_change", value);
+                     s.maxChange = value;
+                   })
+      .def_prop_rw("target_acceptance", moveSetting(&Statistics::targetAcceptance),
+                   [](Statistics& s, const T& value)
+                   {
+                     // the measured acceptance is divided by it: with zero a move that is never accepted grew its
+                     // step at every optimization
+                     if (!isFiniteSetting(value) || !everySetting(value, [](double v) { return v > 0.0 && v <= 1.0; }))
+                       throw std::invalid_argument("target_acceptance must be above 0 and at most 1");
+                     s.targetAcceptance = value;
+                   })
+      .def_prop_rw("lower_limit", moveSetting(&Statistics::lowerLimit),
+                   [](Statistics& s, const T& value) { setMoveLimits(s, value, s.upperLimit); })
+      .def_prop_rw("upper_limit", moveSetting(&Statistics::upperLimit),
+                   [](Statistics& s, const T& value) { setMoveLimits(s, s.lowerLimit, value); })
+      .def("set_limits", &setMoveLimits<T>, nanobind::arg("lower_limit"), nanobind::arg("upper_limit"),
+           "Set the two limits of the maximum change together.")
+      .def_rw("optimize", &Statistics::optimize);
+}
+
+// The blocking spheres of a component, held to what the readers of an input and of a '.block' file ask: a negative
+// radius was squared into a sphere of its size, and a position or a radius that is no finite number blocked every move.
+std::vector<double4> checkedBlockingPockets(std::vector<double4> pockets)
+{
+  for (std::size_t i = 0; i != pockets.size(); ++i)
+  {
+    try
+    {
+      BlockingPockets::requireSphere(pockets[i], std::format("sphere {}", i));
+    }
+    catch (const std::runtime_error& error)
+    {
+      throw std::invalid_argument(error.what());
+    }
+  }
+  return pockets;
+}
+
+// A move of the whole system (the volume, hybrid Monte Carlo, a reaction) is given to the system. It is drawn through
+// the tables of the components, and was taken there, but whether the framework can follow a change of the volume and
+// what the averages of an ensemble hold is decided from the table of the system: the box of a rigid framework was
+// scaled without its atoms, and the enthalpy of adsorption missed the term p V.
+void requireComponentMoves(const MCMoveProbabilities& probabilities)
+{
+  for (const auto& [name, move] : moveTypeNames)
+  {
+    if (!isMoveOfTheSystem(move) || !(probabilities.getProbability(move) > 0.0)) continue;
+    throw std::invalid_argument(std::format("Component: the move {} is one of the whole system: give its probability "
+                                            "to the system ('system_probabilities')",
+                                            name));
+  }
 }
 
 // The limits of an energy histogram are finite numbers: an infinite upper limit lies above every lower one, was
@@ -2247,6 +2367,15 @@ EXPAND_MODULE(MODULE_NAME)
             std::vector<bool> mixedVDW14(numberOfPseudoAtoms * numberOfPseudoAtoms, false);
             if (hasParameters14)
             {
+              // The regular table is mixed already here, and that of a file is not yet: the mixing leaves a pair of
+              // two forms, or of a form without a mixing rule, as it finds it. Such a 1-4 pair kept the regular
+              // mixed pair of the two pseudo-atoms, which passed for a mixed 1-4 pair below as well, so that a
+              // binary interaction did not replace it. The pairs start without an interaction, as in a file.
+              forceField->ensurePair14Table();
+              const VDWParameters none(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
+              for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+                for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
+                  if (i != j) forceField->data14[i * numberOfPseudoAtoms + j] = none;
               for (std::size_t i = 0; i < parameters_14.size(); ++i)
               {
                 if (parameters_14[i].has_value()) forceField->setPair14SelfInteraction(i, *parameters_14[i]);
@@ -2967,41 +3096,27 @@ EXPAND_MODULE(MODULE_NAME)
       .def_ro("cmaps", &Potentials::IntraMolecularPotentials::cmaps)
       .def_ro("chiral_centers", &Potentials::IntraMolecularPotentials::chiralCenters);
 
-  nanobind::class_<MoveStatistics<double>>(m, "MoveStatisticsDouble")
+  nanobind::class_<MoveStatistics<double>> moveStatisticsDouble(m, "MoveStatisticsDouble");
+  moveStatisticsDouble
     .def_ro("counts", &MoveStatistics<double>::counts)
     .def_ro("constructed", &MoveStatistics<double>::constructed)
     .def_ro("accepted", &MoveStatistics<double>::accepted)
     .def_ro("all_counts", &MoveStatistics<double>::allCounts)
     .def_ro("total_counts", &MoveStatistics<double>::totalCounts)
     .def_ro("total_constructed", &MoveStatistics<double>::totalConstructed)
-    .def_ro("total_accepted", &MoveStatistics<double>::totalAccepted)
-    .def_prop_rw("max_change", moveSetting(&MoveStatistics<double>::maxChange),
-                 finiteMoveSetting("max_change", &MoveStatistics<double>::maxChange))
-    .def_prop_rw("target_acceptance", moveSetting(&MoveStatistics<double>::targetAcceptance),
-                 finiteMoveSetting("target_acceptance", &MoveStatistics<double>::targetAcceptance))
-    .def_prop_rw("lower_limit", moveSetting(&MoveStatistics<double>::lowerLimit),
-                 finiteMoveSetting("lower_limit", &MoveStatistics<double>::lowerLimit))
-    .def_prop_rw("upper_limit", moveSetting(&MoveStatistics<double>::upperLimit),
-                 finiteMoveSetting("upper_limit", &MoveStatistics<double>::upperLimit))
-    .def_rw("optimize", &MoveStatistics<double>::optimize);
+    .def_ro("total_accepted", &MoveStatistics<double>::totalAccepted);
+  bindMoveSettings(moveStatisticsDouble);
 
-  nanobind::class_<MoveStatistics<double3>>(m, "MoveStatisticsDouble3")
+  nanobind::class_<MoveStatistics<double3>> moveStatisticsDouble3(m, "MoveStatisticsDouble3");
+  moveStatisticsDouble3
     .def_ro("counts", &MoveStatistics<double3>::counts)
     .def_ro("constructed", &MoveStatistics<double3>::constructed)
     .def_ro("accepted", &MoveStatistics<double3>::accepted)
     .def_ro("all_counts", &MoveStatistics<double3>::allCounts)
     .def_ro("total_counts", &MoveStatistics<double3>::totalCounts)
     .def_ro("total_constructed", &MoveStatistics<double3>::totalConstructed)
-    .def_ro("total_accepted", &MoveStatistics<double3>::totalAccepted)
-    .def_prop_rw("max_change", moveSetting(&MoveStatistics<double3>::maxChange),
-                 finiteMoveSetting("max_change", &MoveStatistics<double3>::maxChange))
-    .def_prop_rw("target_acceptance", moveSetting(&MoveStatistics<double3>::targetAcceptance),
-                 finiteMoveSetting("target_acceptance", &MoveStatistics<double3>::targetAcceptance))
-    .def_prop_rw("lower_limit", moveSetting(&MoveStatistics<double3>::lowerLimit),
-                 finiteMoveSetting("lower_limit", &MoveStatistics<double3>::lowerLimit))
-    .def_prop_rw("upper_limit", moveSetting(&MoveStatistics<double3>::upperLimit),
-                 finiteMoveSetting("upper_limit", &MoveStatistics<double3>::upperLimit))
-    .def_rw("optimize", &MoveStatistics<double3>::optimize);
+    .def_ro("total_accepted", &MoveStatistics<double3>::totalAccepted);
+  bindMoveSettings(moveStatisticsDouble3);
 
   nanobind::class_<Move> move(m, "Move");
     move.def(nanobind::init());
@@ -3237,6 +3352,7 @@ EXPAND_MODULE(MODULE_NAME)
                std::optional<double> fugacity_coefficient, bool thermodynamic_integration,
                std::size_t number_of_blocks, std::size_t number_of_lambda_bins)
             {
+              requireComponentMoves(particle_probabilities);
               if (number_of_blocks == 0) throw std::invalid_argument("Component: number_of_blocks must be positive");
               // (a lambda grid of no points has no first bin, and one of a single point no spacing)
               if (number_of_lambda_bins < 2)
@@ -3307,6 +3423,8 @@ EXPAND_MODULE(MODULE_NAME)
                                                            force_field.pseudoAtoms.size()));
                  }
                }
+               requireComponentMoves(particle_probabilities);
+               blocking_pockets = checkedBlockingPockets(std::move(blocking_pockets));
                if (number_of_blocks == 0) throw std::invalid_argument("Component: number_of_blocks must be positive");
                // (a lambda grid of no points has no first bin, and one of a single point no spacing)
                if (number_of_lambda_bins < 2)
@@ -3436,7 +3554,10 @@ EXPAND_MODULE(MODULE_NAME)
           nanobind::rv_policy::reference_internal)
         .def_ro("mc_moves_probabilities", &Component::mc_moves_probabilities)
         .def_ro("mc_moves_statistics", &Component::mc_moves_statistics)
-        .def_rw("blocking_pockets", &Component::blockingPockets)
+        .def_prop_rw(
+            "blocking_pockets", [](const Component& c) { return c.blockingPockets; },
+            [](Component& c, std::vector<double4> pockets)
+            { c.blockingPockets = checkedBlockingPockets(std::move(pockets)); })
         // (the moves index the statistics by the block of the run: with fewer blocks than the component they wrote past
         // the end of them)
         .def_prop_rw(
@@ -3560,7 +3681,8 @@ EXPAND_MODULE(MODULE_NAME)
               c.idealGasRosenbluthWeightEstimate.reset();
             },
             nanobind::for_setter(nanobind::arg("value").none()),
-                "The Rosenbluth weight of the isolated molecule [-]; None computes it at the start of the run.")
+                "The Rosenbluth weight of the isolated molecule [-]; None computes it at the start of the run. That "
+                "of a rigid molecule or a single atom is known, and another value is replaced with a warning.")
         .def_prop_rw(
             "ideal_gas_rosenbluth_weight_tolerance",
             [](const Component& c) { return c.idealGasRosenbluthWeightTolerance; },
@@ -4946,17 +5068,35 @@ EXPAND_MODULE(MODULE_NAME)
       .def(nanobind::init<std::size_t>(),
             nanobind::arg("number_of_components"))
       .def_ro("partial_molar_energy", &PartialMolarPropertiesData::partialMolarEnergy)
-      .def_ro("partial_molar_volume", &PartialMolarPropertiesData::partialMolarVolume);
+      .def_ro("partial_molar_volume", &PartialMolarPropertiesData::partialMolarVolume)
+      .def_ro("defined", &PartialMolarPropertiesData::defined,
+              "False when no block has a particle-number covariance that can be inverted: there are no partial molar "
+              "properties then.");
 
   nanobind::class_<PropertyPartialMolarProperties>(m, "PropertyPartialMolarProperties")
       .def(nanobind::init<std::size_t, std::size_t>(),
             nanobind::arg("number_of_blocks"),
             nanobind::arg("number_of_components"))
-      // convert the partial molar energies to units of Kelvin
+      .def_ro("variable_volume", &PropertyPartialMolarProperties::variableVolume,
+              "Whether the volume fluctuates. A fixed volume has no partial molar volume.")
+      // Convert the partial molar energies to units of Kelvin. What is not defined is an empty list, as for the
+      // enthalpy of adsorption (null in the output file): the zeros that an average starts from passed for the
+      // properties of an ideal gas, and the rounding of a fixed volume for a partial molar volume.
       .def("average_properties",
            [](const PropertyPartialMolarProperties& p)
            {
              auto [average, error] = p.average();
+             if (!average.defined)
+             {
+               average.partialMolarEnergy.clear();
+               error.partialMolarEnergy.clear();
+             }
+             if (!average.defined || !p.variableVolume)
+             {
+               average.partialMolarVolume.clear();
+               error.partialMolarVolume.clear();
+             }
+             error.defined = average.defined;
              for (double& value : average.partialMolarEnergy) value *= Units::EnergyToKelvin;
              for (double& value : error.partialMolarEnergy) value *= Units::EnergyToKelvin;
              return std::pair{average, error};

@@ -500,6 +500,15 @@ bool systemHasRigidBodies(const System& system)
 
 ForceConstants computeRealSpaceForceConstants(const System& system)
 {
+  // The forces between the MBX molecules come from the MBX library, which gives no Hessian per lattice vector. The
+  // phonons were those of what is left without them: the pairs with the framework and the bonded terms. The phonon
+  // dispersion and the density of states come through here, also for rigid molecules.
+  if (system.usesMBX())
+  {
+    throw std::runtime_error(
+        "computeRealSpaceForceConstants: an MBX system is not supported: the force constants have no MBX term; use "
+        "computeNormalModes, which has the MBX forces, for the vibrations at the Gamma point");
+  }
   if (systemHasRigidBodies(system))
   {
     throw std::runtime_error(

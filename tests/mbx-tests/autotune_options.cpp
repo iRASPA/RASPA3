@@ -452,6 +452,75 @@ TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
   EXPECT_THROW({ InputReader bad("simulation_invalid_pressure_tune.json"); }, std::exception);
 }
 
+// What Auto adds for bulk water with a tight solve depends on the solver modes and on the moves of the run. The warm
+// start of flexible water was also added in strict mode and to the FP32 and Hylleraas solvers, and a block length of
+// the environment was not seen. The generic solver was accepted next to the full CUDA solve of flexible water.
+TEST(mbx_autotune_options, automatic_water_schedules_leave_solver_modes_and_blocks_alone)
+{
+  ScopedEnvVar fullCUDA("MBX_GPU_ELECTROSTATICS", "1");
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir, 1.0e-22);
+  ScopedCurrentPath cwd(dir.path());
+  const auto read = [&](const nlohmann::json& options, bool flexible)
+  {
+    nlohmann::json sim = baseSimulationJson();
+    auto& sys = sim["Systems"][0];
+    sys.erase("MBXAcceleration");
+    sys.erase("MBXDevice");
+    if (flexible)
+    {
+      sys["MBXFlexibleWater"] = true;
+      sim["Components"][0]["BeadDisplacementProbability"] = 1.0;
+    }
+    sys.update(options);
+    dir.write("simulation.json", sim.dump(2));
+    return std::move(InputReader("simulation.json").systems.front());
+  };
+  const nlohmann::json automatic = {{"MBXAcceleration", "Auto"}};
+  const auto with = [&](const char* key, const nlohmann::json& value)
+  {
+    nlohmann::json options = automatic;
+    options[key] = value;
+    return options;
+  };
+
+  {
+    const System rigid = read(automatic, false);
+    if (rigid.mbx.acceleration.accelerationPlan != "Water CUDA PME")
+      GTEST_SKIP() << "needs a device with the full water electrostatics";
+    EXPECT_TRUE(rigid.mbx.acceleration.gpuInductionWarmStart);
+    EXPECT_TRUE(rigid.mbx.gpuRigidWaterPressureVirial);
+  }
+  const System option = read(with("MBXCBMCBlockLength", 20), false);
+  EXPECT_FALSE(option.mbx.acceleration.gpuInductionWarmStart);
+  EXPECT_FALSE(option.mbx.gpuRigidWaterPressureVirial);
+  {
+    ScopedEnvVar blocks("RASPA_MBX_CBMC_BLOCK", "20");
+    const System environment = read(automatic, false);
+    EXPECT_FALSE(environment.mbx.acceleration.gpuInductionWarmStart);
+    EXPECT_FALSE(environment.mbx.gpuRigidWaterPressureVirial);
+    EXPECT_EQ(environment.mbx.acceleration.gpuInductionPollInterval, option.mbx.acceleration.gpuInductionPollInterval);
+  }
+
+  dir.write("h2o.json", R"json({
+      "Type":"flexible",
+      "PseudoAtoms":[["Ow",[0.0,0.0,0.0]], ["Hw",[0.958,0.0,0.0]], ["Hw",[-0.2401945,0.9274001,0.0]]],
+      "Connectivity":[[0,1],[0,2]],
+      "Bonds":[[["Ow","Hw"],"HARMONIC",[0.0,0.958]]],
+      "Bends":[[[1,0,2],"HARMONIC",[0.0,104.52]]]
+    })json");
+  EXPECT_TRUE(read(automatic, true).mbx.acceleration.gpuInductionWarmStart);
+  EXPECT_FALSE(read(with("MBXAcceleration", "Strict"), true).mbx.acceleration.gpuInductionWarmStart);
+  EXPECT_FALSE(read(with("MBXGPUFP32DefectCorrection", true), true).mbx.acceleration.gpuInductionWarmStart);
+  EXPECT_FALSE(read(with("MBXGPUHylleraasEnergy", true), true).mbx.acceleration.gpuInductionWarmStart);
+
+  const nlohmann::json device = {{"MBXUseGPUPME", true}, {"MBXGPUFlexibleWaterElectrostatics", true}};
+  EXPECT_NO_THROW((void)read(device, true));
+  nlohmann::json both = device;
+  both["MBXMolecularPCG"] = true;
+  EXPECT_THROW((void)read(both, true), std::invalid_argument);
+}
+
 TEST(mbx_autotune_options, archived_pcg_schedule_precedes_automatic_convergence_defaults)
 {
   TemporaryDirectory dir;

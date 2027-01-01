@@ -386,8 +386,7 @@ DEVICE_FUNCTION float torsionTerm(uint type, PRIVATE const float* P, float3 posA
   // the gradients are zero, as on the host (TorsionPotential::potentialEnergyGradientStrain); the divisions by r, s
   // and the bond length gave NaN forces. (The limit is that of single precision.)
   const float collinearLimit = 1.0e-6f;
-  const bool degenerate = !(rbc > collinearLimit);
-  const float3 Dcb_unit = degenerate ? Dcb * 0.0f : Dcb / rbc;
+  const float3 Dcb_unit = rbc > collinearLimit ? Dcb / rbc : Dcb * 0.0f;
   const float3 Ddc = posD - posC;
   const float dot_ab = dot(Dab, Dcb_unit);
   const float dot_cd = dot(Ddc, Dcb_unit);
@@ -397,13 +396,15 @@ DEVICE_FUNCTION float torsionTerm(uint type, PRIVATE const float* P, float3 posA
   float3 ds = Ddc - dot_cd * Dcb_unit;
   const float s = length(ds);
   ds = s > collinearLimit ? ds / s : ds * 0.0f;
-  const float cos_phi = clamp(dot(dr, ds), -1.0f, 1.0f);
+  const bool degenerate = !(rbc > collinearLimit) || !(r > collinearLimit) || !(s > collinearLimit);
+  const float cos_phi = degenerate ? 0.0f : clamp(dot(dr, ds), -1.0f, 1.0f);
   const float cos_phi2 = cos_phi * cos_phi;
   // IUPAC sign: positive when, looking from B to C, A turns clockwise onto D (sign of b1 . (b2 x b3), with
   // b1 = B - A, b2 = C - B, b3 = D - C); as AMBER, CHARMM and LAMMPS.
   // That is the sign of Dcb_unit . (dr x ds), and phi is taken from atan2 rather than from acos of cos_phi: in
   // single precision cos_phi rounds to +-1 within 3.5e-4 rad of a cis or trans geometry, where acos lost phi.
-  float phi = atan2(dot(Dcb_unit, cross(dr, ds)), dot(dr, ds));
+  // (without an angle it is that of cos(phi) = 0, 90 degrees, as 'Potentials::dihedralAngle' has it)
+  float phi = degenerate ? 0.25f * TWO_PI : atan2(dot(Dcb_unit, cross(dr, ds)), dot(dr, ds));
   float U = 0.0f;
   // DF is dU/dcos(phi) for the forms written in cos(phi); the forms written in phi give dUdphi instead, and their
   // gradient is taken from dphi/dx, which is finite at every geometry (dividing dU/dphi by sin(phi) to make a
@@ -517,7 +518,7 @@ R"CLC(      U = P[0] + P[1] + 2.0f * P[2] + P[3] + (P[1] - 3.0f * P[3]) * shifte
     default:  // Fixed, CVFFBlocked
       break;
   }
-  if (degenerate || !(r > collinearLimit) || !(s > collinearLimit))
+  if (degenerate)
   {
     *gA = Dab * 0.0f;
     *gB = Dab * 0.0f;

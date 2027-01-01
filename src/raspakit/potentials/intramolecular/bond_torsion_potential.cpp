@@ -79,7 +79,9 @@ double BondTorsionPotential::calculateEnergy(const double3 &posA, const double3 
 
   double3 Dcb = posC - posB;
   // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
-  double r_bc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
+  constexpr double collinearLimit = 1.0e-10;
+  double bondLength = std::sqrt(double3::dot(Dcb, Dcb));
+  double r_bc = std::max(bondLength, collinearLimit);
   Dcb /= r_bc;
 
   double3 Ddc = posD - posC;
@@ -87,12 +89,17 @@ double BondTorsionPotential::calculateEnergy(const double3 &posA, const double3 
   double dot_ab = double3::dot(Dab, Dcb);
   double dot_dc = double3::dot(Ddc, Dcb);
 
-  double3 dr = (Dab - dot_ab * Dcb).normalized();
-  double3 ds = (Ddc - dot_dc * Dcb).normalized();
+  double3 dr = Dab - dot_ab * Dcb;
+  double3 ds = Ddc - dot_dc * Dcb;
+
+  // Three atoms on a line or a central bond of no length: no dihedral, and cos(phi) = 0 (see 'DihedralDerivatives').
+  // ('normalized()' leaves only an exact zero as it is, and made a unit vector of the rounding of a collinear arm.)
+  const bool degenerate =
+      !(bondLength > collinearLimit) || !(dr.length() > collinearLimit) || !(ds.length() > collinearLimit);
 
   // compute Cos(Phi)
   // Phi is defined in protein convention Phi(trans)=Pi
-  double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
+  double cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr.normalized(), ds.normalized()), -1.0, 1.0);
   double cos_phi2 = cos_phi * cos_phi;
 
   switch (type)
@@ -127,7 +134,9 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
 
   double3 Dcb = posC - posB;
   // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
-  double rbc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
+  constexpr double collinearLimit = 1.0e-10;
+  double bondLength = std::sqrt(double3::dot(Dcb, Dcb));
+  double rbc = std::max(bondLength, collinearLimit);
   double3 Dcb_unit = Dcb / rbc;
 
   double3 Ddc = posD - posC;
@@ -138,16 +147,17 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
 
   double3 dr = Dab - dot_ab * Dcb_unit;
   double r = std::sqrt(double3::dot(dr, dr));
-  // (collinear arms: no dihedral, the arm normalized to zero as in 'calculateEnergy', and no angular derivative;
-  // the divisions by r and s were NaN)
-  constexpr double collinearLimit = 1.0e-10;
   dr = r > collinearLimit ? dr / r : double3(0.0, 0.0, 0.0);
 
   double3 ds = Ddc - dot_cd * Dcb_unit;
   double s = std::sqrt(double3::dot(ds, ds));
   ds = s > collinearLimit ? ds / s : double3(0.0, 0.0, 0.0);
 
-  double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
+  // (collinear arms: no dihedral, cos(phi) = 0 as in 'calculateEnergy', and no angular derivative; the divisions by
+  // r and s were NaN. Nor is there one without a central bond, of which only the arms were asked: the derivatives on
+  // B and C, which divide by its length, came out 1e10 times too large.)
+  const bool degenerate = !(bondLength > collinearLimit) || !(r > collinearLimit) || !(s > collinearLimit);
+  double cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   double cos_phi2 = cos_phi * cos_phi;
 
   switch (type)
@@ -173,9 +183,8 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   const double d = dot_ab / rbc;
   const double e = dot_cd / rbc;
 
-  const bool collinear = !(r > collinearLimit) || !(s > collinearLimit);
-  double3 dtA = collinear ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
-  double3 dtD = collinear ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
+  double3 dtA = degenerate ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
+  double3 dtD = degenerate ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
   double3 dtB = dtA * (d - 1.0) + e * dtD;
   double3 dtC = -dtD * (e + 1.0) - d * dtA;
 

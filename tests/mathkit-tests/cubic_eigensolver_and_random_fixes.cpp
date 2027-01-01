@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+
 import std;
 
 import archive;
@@ -19,6 +23,40 @@ std::vector<double> rootsOf(std::array<double, 4> coefficients)
   cubic(coefficients.data(), roots.data(), &numberOfRoots);
   return std::vector<double>(roots.begin(), roots.begin() + std::max(numberOfRoots, 0));
 }
+
+// While an object of this exists a result below the smallest normal number is zero, as it is throughout a program that
+// GCC links with -ffast-math on x86. `supported` is false where the processor is not told to here.
+class FlushToZero
+{
+ public:
+  FlushToZero()
+  {
+#if defined(__x86_64__) || defined(_M_X64)
+    before = _mm_getcsr();
+    _mm_setcsr(static_cast<unsigned int>(before) | 0x8000u);
+    supported = true;
+#elif defined(__aarch64__) && defined(__GNUC__)
+    asm volatile("mrs %0, fpcr" : "=r"(before));
+    asm volatile("msr fpcr, %0" : : "r"(before | (std::uint64_t{1} << 24)));
+    supported = true;
+#endif
+  }
+  ~FlushToZero()
+  {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(static_cast<unsigned int>(before));
+#elif defined(__aarch64__) && defined(__GNUC__)
+    asm volatile("msr fpcr, %0" : : "r"(before));
+#endif
+  }
+  FlushToZero(const FlushToZero&) = delete;
+  FlushToZero& operator=(const FlushToZero&) = delete;
+
+  bool supported{false};
+
+ private:
+  std::uint64_t before{};
+};
 
 // from the bit patterns: the fast-math flags of the build let the compiler assume that no infinity or NaN occurs
 const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
@@ -141,6 +179,64 @@ TEST(CUBIC_EIGENSOLVER_AND_RANDOM_FIXES, cubic_leaves_out_a_root_beyond_the_rang
   ASSERT_EQ(withinRange.size(), 2uz);
   EXPECT_NEAR(withinRange[0] / 1.0e-250, 1.0, 1.0e-14);
   EXPECT_NEAR(withinRange[1] / 1.0e300, 1.0, 1.0e-14);
+}
+
+// A cubic without a constant term is x times a quadratic. With the two roots of that more than a hundred and fifty
+// orders of magnitude apart its linear coefficient, on the scale of the larger root, is below the smallest normal
+// number: the smaller root came back as zero, or with a few of its digits.
+TEST(CUBIC_EIGENSOLVER_AND_RANDOM_FIXES, cubic_without_a_constant_term_keeps_both_of_its_widely_separated_roots)
+{
+  for (const double size : {1.0e140, 1.0e153, 1.0e155, 1.0e160, 1.0e165, 1.0e200, 1.0e300})
+  {
+    for (const double sign : {1.0, -1.0})
+    {
+      // x (x^2 + sign size x - 1): the roots -sign size, sign / size and 0
+      std::vector<double> roots = rootsOf({0.0, -1.0, sign * size, 1.0});
+      ASSERT_EQ(roots.size(), 3uz) << size << " " << sign;
+      EXPECT_TRUE(std::ranges::is_sorted(roots)) << size << " " << sign;
+      if (sign < 0.0) std::ranges::reverse(roots);
+      EXPECT_NEAR(roots[0] / (-sign * size), 1.0, 1.0e-14) << size << " " << sign;
+      EXPECT_EQ(roots[1], 0.0) << size << " " << sign;
+      EXPECT_NEAR(roots[2] * (sign * size), 1.0, 1.0e-14) << size << " " << sign;
+    }
+  }
+
+  // 1e-300 x^3 - 1e300 x^2 + 1e250 x: the roots 0 and 1e-50, and 1e600, which is beyond the range
+  const std::vector<double> beyond = rootsOf({0.0, 1.0e250, -1.0e300, 1.0e-300});
+  ASSERT_EQ(beyond.size(), 2uz);
+  EXPECT_EQ(beyond[0], 0.0);
+  EXPECT_NEAR(beyond[1] / 1.0e-50, 1.0, 1.0e-14);
+}
+
+// The constant of the scaled quadratic can be a normal number while the smaller root, which is less than four times
+// smaller, is not: the root lost its last digits, and was zero on a processor that flushes such numbers to zero.
+TEST(CUBIC_EIGENSOLVER_AND_RANDOM_FIXES, a_small_root_that_is_no_normal_number_on_the_scale_of_the_large_one_is_kept)
+{
+  // the smaller root of x^2 + b x - 1 is 1 / b
+  for (const double b : {1.5e154, 2.0e154, 2.5e154, -2.0e154})
+  {
+    for (const bool flushing : {false, true})
+    {
+      std::vector<double> quadratic, cubicWithZero;
+      if (flushing)
+      {
+        const FlushToZero guard;
+        if (!guard.supported) continue;
+        quadratic = rootsOf({-1.0, b, 1.0, 0.0});
+        cubicWithZero = rootsOf({0.0, -1.0, b, 1.0});
+      }
+      else
+      {
+        quadratic = rootsOf({-1.0, b, 1.0, 0.0});
+        cubicWithZero = rootsOf({0.0, -1.0, b, 1.0});
+      }
+      ASSERT_EQ(quadratic.size(), 2uz) << b;
+      EXPECT_NEAR(quadratic[b > 0.0 ? 1 : 0] * b, 1.0, 2.3e-16) << b << ", flushing " << flushing;
+      ASSERT_EQ(cubicWithZero.size(), 3uz) << b;
+      EXPECT_EQ(cubicWithZero[1], 0.0) << b;
+      EXPECT_NEAR(cubicWithZero[b > 0.0 ? 2 : 0] * b, 1.0, 2.3e-16) << b << ", flushing " << flushing;
+    }
+  }
 }
 
 // The mean of the two triangles was half their sum, and the sum of two entries above half the largest number is an

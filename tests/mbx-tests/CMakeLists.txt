@@ -25,6 +25,24 @@ add_dependencies(unit_tests_mbx mbx_local_co2_clusters)
 add_test(NAME MBX.LocalCO2Clusters COMMAND mbx_local_co2_clusters)
 set_tests_properties(MBX.LocalCO2Clusters PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
+# The updates of the real-space dispersion, compiled without MBX (the functions of this file are in the prepared MBX
+# too). The header that the file includes next to the electrostatics of MBX is put where its path leads; the flags are
+# those of MBX, whose tests for infinities and NaN -ffast-math removes.
+configure_file(${CMAKE_SOURCE_DIR}/src/raspakit/mbx/model_traits.hpp
+  ${CMAKE_CURRENT_BINARY_DIR}/local-dispersion/electrostatics/raspa_model_traits.hpp COPYONLY)
+add_executable(mbx_local_dispersion_history local_dispersion_history.cpp)
+raspa_target_link_libraries(mbx_local_dispersion_history)
+target_include_directories(mbx_local_dispersion_history PRIVATE
+  ${CMAKE_CURRENT_BINARY_DIR}/local-dispersion/electrostatics)
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  target_compile_options(mbx_local_dispersion_history PRIVATE /fp:precise)
+else()
+  target_compile_options(mbx_local_dispersion_history PRIVATE -fno-fast-math)
+endif()
+target_link_libraries(mbx_local_dispersion_history PRIVATE GTest::gtest_main)
+add_dependencies(unit_tests_mbx mbx_local_dispersion_history)
+gtest_add_tests(TARGET mbx_local_dispersion_history)
+
 add_executable(mbx_accepted_dimers accepted_dimers.cpp)
 raspa_target_link_libraries(mbx_accepted_dimers)
 target_include_directories(mbx_accepted_dimers PRIVATE ${RASPA_MBX_INCLUDE_DIRS} ${FFTW3_INCLUDE_DIR})

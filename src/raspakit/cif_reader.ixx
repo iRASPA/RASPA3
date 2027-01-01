@@ -184,7 +184,8 @@ export struct CIFReader
   /**
    * \brief Scans and retrieves a string value from the CIF content.
    *
-   * Extracts a string value up to the next newline character.
+   * Extracts a value as it is written: the words up to the end of the line, a comment or the next tag, or the text of
+   * a text field.
    *
    * \return An optional string containing the scanned value, or std::nullopt if none.
    */

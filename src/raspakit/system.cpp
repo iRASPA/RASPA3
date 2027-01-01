@@ -621,12 +621,24 @@ std::optional<std::string> System::staleMoveSetupReason() const
   for (std::size_t move = 0; move != static_cast<std::size_t>(Move::Types::Count); ++move)
   {
     const double probability = mc_moves_probabilities.probabilities[move];
-    // A move the system table does not have is not looked for in the tables of the components: a table of a
-    // component may hold a move that the component was given itself, and a move joined into it is not told from
-    // one. A probability of the system that was set to zero afterwards can therefore not be seen from here, while
-    // the tables of the components keep it. The Python interface hands the table of a system out read only for
-    // that reason.
-    if (!(probability > 0.0)) continue;
+    // A move the system table does not have is looked for in the tables of the components when it is one of the whole
+    // system. The moves are drawn from the tables of the components, and what the system does for such a move (whether
+    // the framework follows the volume, whether the averages are those of a constant pressure) is decided from its
+    // own table: a volume move that a component was given went on without any of it. A move of a component is its
+    // own, and is not told from one that was joined into its table.
+    if (!(probability > 0.0))
+    {
+      if (!isMoveOfTheSystem(static_cast<Move::Types>(move))) continue;
+      for (const Component& component : components)
+      {
+        if (!(component.mc_moves_probabilities.probabilities[move] > 0.0)) continue;
+        return std::format(
+            "component '{}' has a probability for the move '{}', which is one of the whole system, and the system has "
+            "none: give the probability to the system when it is constructed",
+            component.name, Move::moveNames[move]);
+      }
+      continue;
+    }
     for (const Component& component : components)
     {
       if (anyComponentMoves && !hasMoves(component)) continue;
@@ -638,6 +650,30 @@ std::optional<std::string> System::staleMoveSetupReason() const
             "constructed; give the probabilities to the constructor",
             move);
       }
+    }
+  }
+  // A component without a move of its own is left out of the draw where another one has some
+  // ('rescaleMoveProbabilities'): with a move of the system in its table it is drawn as often as the others, and makes
+  // that move every time.
+  const auto hasOwnMoves = [](const Component& component)
+  {
+    for (std::size_t move = 0; move != static_cast<std::size_t>(Move::Types::Count); ++move)
+    {
+      if (component.mc_moves_probabilities.probabilities[move] > 0.0 &&
+          !isMoveOfTheSystem(static_cast<Move::Types>(move)))
+        return true;
+    }
+    return false;
+  };
+  if (std::ranges::any_of(components, hasOwnMoves))
+  {
+    for (const Component& component : components)
+    {
+      if (!hasMoves(component) || hasOwnMoves(component)) continue;
+      return std::format(
+          "component '{}' has no move of its own, and was given a move of the whole system: the moves of the system "
+          "would be made more often than its probabilities say; give these to the system only",
+          component.name);
     }
   }
   const std::vector<bool> swappable = swappableFromMoves();
@@ -1581,33 +1617,38 @@ void System::requireSupportedMinimizationConstraints() const
   }
 }
 
+// Whether a flexible framework has a term that nothing holds while its atoms move.
+//
+// A flexible framework is integrated atom by atom without SHAKE/RATTLE: a FIXED bond or a FIXED/RIGID bend that
+// moves one of its flexible atoms has no energy and no force, and its atoms drifted apart (inside a rigid group or
+// between lab-fixed atoms such a term is held by the group or the frame, and is no concern).
+// Two things were missed. Only the bonds and the bends were looked at: a FIXED torsion, improper torsion or
+// Urey-Bradley distance has no energy and no force either. And a term was taken to be held unless it touches a
+// flexible atom: in a mixed framework a term between two rigid groups, or between a rigid and a fixed group, has
+// no flexible atom and is held by neither body, each of which moves on its own. A term is held exactly where all
+// of its atoms are in one rigid group or all of them are lab-fixed.
+static bool hasUnheldConstraint(const Framework& framework)
+{
+  const auto& potentials = framework.intraMolecularPotentials;
+  const auto unheldTerm = [&](const auto& terms, const auto& isConstraint)
+  {
+    return std::ranges::any_of(
+        terms, [&](const auto& term)
+        { return isConstraint(term.type) && !framework.isInsideFixedOrRigidGroup(term.identifiers); });
+  };
+  const auto fixedTorsion = [](TorsionType type) { return type == TorsionType::Fixed; };
+  return unheldTerm(potentials.bonds, [](BondType type) { return type == BondType::Fixed; }) ||
+         unheldTerm(potentials.ureyBradleys, [](UreyBradleyType type) { return type == UreyBradleyType::Fixed; }) ||
+         unheldTerm(potentials.bends,
+                    [](BendType type) { return type == BendType::Fixed || type == BendType::Rigid; }) ||
+         unheldTerm(potentials.torsions, fixedTorsion) || unheldTerm(potentials.improperTorsions, fixedTorsion);
+}
+
 void System::requireSupportedFrameworkDynamicsConstraints() const
 {
-  // A flexible framework is integrated atom by atom without SHAKE/RATTLE: a FIXED bond or a FIXED/RIGID bend that
-  // moves one of its flexible atoms has no energy and no force, and its atoms drifted apart (inside a rigid group or
-  // between lab-fixed atoms such a term is held by the group or the frame, and is no concern).
-  // Two things were missed. Only the bonds and the bends were looked at: a FIXED torsion, improper torsion or
-  // Urey-Bradley distance has no energy and no force either. And a term was taken to be held unless it touches a
-  // flexible atom: in a mixed framework a term between two rigid groups, or between a rigid and a fixed group, has
-  // no flexible atom and is held by neither body, each of which moves on its own. A term is held exactly where all
-  // of its atoms are in one rigid group or all of them are lab-fixed.
   if (framework.has_value() && framework->hasMobileAtoms())
   {
-    const auto& potentials = framework->intraMolecularPotentials;
-    const auto unheldTerm = [&](const auto& terms, const auto& isConstraint)
-    {
-      return std::ranges::any_of(
-          terms, [&](const auto& term)
-          { return isConstraint(term.type) && !framework->isInsideFixedOrRigidGroup(term.identifiers); });
-    };
-    const auto fixedTorsion = [](TorsionType type) { return type == TorsionType::Fixed; };
-    const bool unheld =
-        unheldTerm(potentials.bonds, [](BondType type) { return type == BondType::Fixed; }) ||
-        unheldTerm(potentials.ureyBradleys, [](UreyBradleyType type) { return type == UreyBradleyType::Fixed; }) ||
-        unheldTerm(potentials.bends,
-                   [](BendType type) { return type == BendType::Fixed || type == BendType::Rigid; }) ||
-        unheldTerm(potentials.torsions, fixedTorsion) || unheldTerm(potentials.improperTorsions, fixedTorsion);
-    if (unheld)
+    if (hasUnheldConstraint(*framework))
     {
       throw std::runtime_error(
           "[Molecular dynamics]: the flexible framework has FIXED bonds, Urey-Bradley distances, torsions or "
@@ -3131,18 +3172,8 @@ void System::setPropertyRDF(const std::optional<PropertyRadialDistributionFuncti
   propertyRadialDistributionFunction.reset();
   if (rdf.has_value())
   {
-    // as the input reader: an atom held by a fixed bond length or angle outside a rigid group has a constraint
-    // force of its own, which the gradients the estimator uses do not hold (its g(r) then has another limit
-    // than one)
-    for (const Component& component : components)
-    {
-      if (component.rigid || component.distanceConstraints.empty()) continue;
-      throw std::runtime_error(std::format(
-          "[System]: the force-based RDF is not available with the distance constraints of component '{}': the "
-          "constraint forces are not part of the forces it uses; use the conventional RDF, or make the constrained "
-          "atoms a rigid group\n",
-          component.name));
-    }
+    if (const std::optional<std::string> reason = forceBasedRDFUnsupportedReason())
+      throw std::runtime_error(std::format("[System]: {}\n", reason.value()));
     propertyRadialDistributionFunction =
         PropertyRadialDistributionFunction(averageEnergies.numberOfBlocks, forceField.pseudoAtoms.size(),
                                            rdf->numberOfBins, rdf->range, rdf->sampleEvery, rdf->writeEvery);
@@ -3155,42 +3186,191 @@ bool System::forceBasedRDFSampleDue(std::size_t currentCycle) const
          (currentCycle % propertyRadialDistributionFunction->sampleEvery == 0uz);
 }
 
-static void validateRDFForces(const System& system)
+// Whether hybrid Monte Carlo moves the atoms: all of them, the framework's included.
+static bool hybridMonteCarloMovesAtoms(const System& system)
 {
-  if (system.hasExternalField || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
-    throw std::runtime_error(
-        "The force-based RDF ('ComputeRDF') is not available with an external field or with polarization without "
-        "full Ewald. Use the conventional RDF ('ComputeConventionalRDF').\n");
+  const auto hasHybridMC = [](const MCMoveProbabilities& moves)
+  { return moves.getProbability(Move::Types::HybridMC) > 0.0; };
+  return system.numberOfHybridMCSteps > 0uz &&
+         (hasHybridMC(system.mc_moves_probabilities) ||
+          std::ranges::any_of(system.components, hasHybridMC, &Component::mc_moves_probabilities));
 }
 
-void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, std::size_t currentBlock)
+// What the Monte Carlo moves displace freely through space: the force on a body tells its distribution only where the
+// moves sample its position, all three coordinates of it.
+enum class Displacement
+{
+  None,
+  WholeMolecules,
+  Sites
+};
+
+// How the moves, other than hybrid Monte Carlo, displace the molecules of a component. Only hybrid Monte Carlo moves
+// the framework: without it a flexible framework stands still, and a component without moves, such as a fixed cation,
+// does as well. The force on such a site is not balanced by any sampling of its position: taken as a mobile one, it put
+// the forces that hold the framework together (or keep the cation from its minimum) into g(r).
+static Displacement displacementByMoves(const System& system, std::size_t componentId)
+{
+  // What leaves the position of a molecule as it is, or samples a part of its coordinates: the test insertions, the
+  // scaling of the box, the exchange of whole configurations and of the partners of a cross-link; the rotations (of a
+  // rigid molecule about its centre of mass, of a flexible one about its starting bead, and of a single atom not at
+  // all); a tethered proton, which has a number of sites; and the moves of a fractional molecule, which is not sampled.
+  // (The moves of the system are in the tables of all components that have moves: the reactions are looked at below,
+  // for the components that take part in one, and hybrid Monte Carlo was asked for before.)
+  static constexpr std::array displacesNothing{Move::Types::Widom,
+                                               Move::Types::WidomCFCMC,
+                                               Move::Types::WidomCBCFCMC,
+                                               Move::Types::VolumeChange,
+                                               Move::Types::GibbsVolume,
+                                               Move::Types::AnisotropicVolumeChange,
+                                               Move::Types::CrossLinkSwap,
+                                               Move::Types::CrossLinkFormationScission,
+                                               Move::Types::CrossLinkExchange,
+                                               Move::Types::ParallelTempering,
+                                               Move::Types::Rotation,
+                                               Move::Types::RandomRotation,
+                                               Move::Types::RotationSmartMC,
+                                               Move::Types::RotationSmartMCAll,
+                                               Move::Types::TetheredProtonHop,
+                                               Move::Types::FractionalReinsertionCBMC,
+                                               Move::Types::FractionalIdentityExchange,
+                                               Move::Types::ReactionCBMC,
+                                               Move::Types::ReactionConventionalCFCMC,
+                                               Move::Types::ReactionConventionalCBCFCMC,
+                                               Move::Types::ReactionCFCMC,
+                                               Move::Types::ReactionCBCFCMC,
+                                               Move::Types::HybridMC};
+  static constexpr std::array displacesMolecules{
+      Move::Types::Translation, Move::Types::RandomTranslation, Move::Types::TranslationSmartMC,
+      Move::Types::TranslationSmartMCAll, Move::Types::TranslationRotationSmartMC};
+
+  const Component& component = system.components[componentId];
+  const auto uses = [](const MCMoveProbabilities& moves, Move::Types move) { return moves.getProbability(move) > 0.0; };
+  const auto anyTableUses = [&](Move::Types move)
+  {
+    return uses(system.mc_moves_probabilities, move) ||
+           std::ranges::any_of(system.components, [&](const Component& other)
+                               { return uses(other.mc_moves_probabilities, move); });
+  };
+
+  // the moves of another component that exchange its molecules, and the reactions that it takes part in
+  if (component.swappable) return Displacement::Sites;
+  for (const Component& other : system.components)
+  {
+    if (uses(other.mc_moves_probabilities, Move::Types::IdentitySwitchCBMC) &&
+        std::ranges::contains(other.identitySwitches, componentId))
+      return Displacement::Sites;
+  }
+  const auto holds = [componentId](const std::vector<std::size_t>& stoichiometry)
+  { return componentId < stoichiometry.size() && stoichiometry[componentId] != 0uz; };
+  const auto takesPart = [&](const Reaction& reaction)
+  { return holds(reaction.reactantStoichiometry) || holds(reaction.productStoichiometry); };
+  if (std::ranges::any_of(system.reactions.list, takesPart) && std::ranges::any_of(groupMoves, anyTableUses))
+    return Displacement::Sites;
+  // (a fractional molecule that is inserted elsewhere and then changes places with a whole one)
+  if (uses(component.mc_moves_probabilities, Move::Types::FractionalReinsertionCBMC) &&
+      uses(component.mc_moves_probabilities, Move::Types::FractionalIdentityExchange))
+    return Displacement::Sites;
+
+  // (the smart translation of all molecules takes those of the components without moves of their own along)
+  Displacement result = anyTableUses(Move::Types::TranslationSmartMCAll) ? Displacement::WholeMolecules
+                                                                         : Displacement::None;
+  for (std::size_t i = 0; i != component.mc_moves_probabilities.probabilities.size(); ++i)
+  {
+    const Move::Types move = static_cast<Move::Types>(i);
+    if (!uses(component.mc_moves_probabilities, move) || std::ranges::contains(displacesNothing, move)) continue;
+    if (!std::ranges::contains(displacesMolecules, move)) return Displacement::Sites;
+    result = Displacement::WholeMolecules;
+  }
+  return result;
+}
+
+static constexpr std::string_view unheldFrameworkRDFReason =
+    "the force-based RDF ('ComputeRDF') is not available with FIXED bonds, Urey-Bradley distances or torsions or with "
+    "FIXED/RIGID bends of a framework that moves, outside a fixed or rigid group: nothing holds them, and the "
+    "constraint forces are not part of the forces it uses; use stiff potentials for these terms, or make the atoms a "
+    "rigid group";
+
+std::optional<std::string> System::forceBasedRDFUnsupportedReason() const
+{
+  if (hasExternalField || (forceField.computePolarization && !forceField.usesEwaldFourier()))
+  {
+    return "the force-based RDF ('ComputeRDF') is not available with an external field or with polarization without "
+           "full Ewald; use the conventional RDF ('ComputeConventionalRDF')";
+  }
+  // The estimator needs the force along the free displacement of each site. A rigid group carries the total force of
+  // its body, in which the constraint forces cancel; an atom held by a FIXED or RIGID term outside a rigid group has
+  // a constraint force of its own, which the gradients do not hold, and its g(r) converges to another limit than one.
+  // That goes for the terms the dynamics holds ('distanceConstraints') and as well for those it refuses and only the
+  // growth of Monte Carlo keeps ('unsupportedDynamicsConstraints': a FIXED torsion, a bend between flexible arms).
+  // (A framework with such a term is refused where it moves: by the integrator of molecular dynamics at its start, and
+  // here for hybrid Monte Carlo, whose move refuses it only when it is first drawn. Without it the framework stands
+  // still, and is no mobile site.)
+  if (framework.has_value() && framework->hasMobileAtoms() && hybridMonteCarloMovesAtoms(*this) &&
+      hasUnheldConstraint(*framework))
+  {
+    return std::string(unheldFrameworkRDFReason);
+  }
+  for (const Component& component : components)
+  {
+    if (component.rigid || (component.distanceConstraints.empty() && component.unsupportedDynamicsConstraints.empty()))
+      continue;
+    return std::format(
+        "the force-based RDF ('ComputeRDF') is not available with the FIXED bonds, distances or torsions or the "
+        "FIXED/RIGID bends of component '{}': the constraint forces are not part of the forces it uses; use the "
+        "conventional RDF ('ComputeConventionalRDF'), or make the constrained atoms a rigid group",
+        component.name);
+  }
+  return std::nullopt;
+}
+
+static void validateRDFForces(const System& system)
+{
+  if (const std::optional<std::string> reason = system.forceBasedRDFUnsupportedReason())
+    throw std::runtime_error(std::format("[System]: {}\n", reason.value()));
+}
+
+void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, std::size_t currentBlock,
+                                                     bool movedByMoves)
 {
   if (!propertyRadialDistributionFunction.has_value()) return;
 
   validateRDFForces(*this);
 
+  const bool allMove = !movedByMoves || hybridMonteCarloMovesAtoms(*this);
+  // (the integrator refuses such a framework as well, and the hybrid Monte Carlo move when it is first drawn: cycles
+  // after the first sample)
+  if (allMove && framework.has_value() && framework->hasMobileAtoms() && hasUnheldConstraint(*framework))
+    throw std::runtime_error(std::format("[System]: {}\n", unheldFrameworkRDFReason));
+  std::vector<Displacement> displacement(components.size(), Displacement::Sites);
+  for (std::size_t i = 0; !allMove && i != components.size(); ++i) displacement[i] = displacementByMoves(*this, i);
+
   // the force-based estimator needs the force along the free displacement of each site: a site of a rigid molecule,
   // fragment or framework group moves with its body and carries the total force of the body (the constraint forces
-  // cancel in the sum), and a fixed framework site does not move at all
+  // cancel in the sum), and a fixed framework site does not move at all. A flexible molecule that is only translated
+  // and rotated keeps its conformation, and is such a body as well.
   // (with the fractional molecules of a parallel reaction that are whole in the sampled state)
   std::vector<Atom> structureAtomStorage;
   std::span<const Atom> moleculeAtoms = sampledMoleculeAtoms(structureAtomStorage);
   std::span<const AtomDynamics> moleculeDynamics = spanOfMoleculeDynamics();
   std::vector<double3> moleculeGradients(moleculeAtoms.size());
+  std::vector<std::uint8_t> moleculeFixed(moleculeAtoms.size());
   for (const Molecule& molecule : moleculeData)
   {
     const Component& component = components[molecule.componentId];
-    std::vector<double3> bodyGradients(component.rigid ? 1uz : component.fragmentGraph.fragments.size());
+    const bool oneBody = component.rigid || displacement[molecule.componentId] == Displacement::WholeMolecules;
+    std::vector<double3> bodyGradients(oneBody ? 1uz : component.fragmentGraph.fragments.size());
     std::vector<std::optional<std::size_t>> bodyOfAtom(molecule.numberOfAtoms);
     for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
     {
-      bodyOfAtom[i] = component.rigid ? std::optional<std::size_t>(0uz) : component.rigidFragmentContaining(i);
+      bodyOfAtom[i] = oneBody ? std::optional<std::size_t>(0uz) : component.rigidFragmentContaining(i);
       if (bodyOfAtom[i].has_value()) bodyGradients[*bodyOfAtom[i]] += moleculeDynamics[molecule.atomIndex + i].gradient;
     }
     for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
     {
       moleculeGradients[molecule.atomIndex + i] =
           bodyOfAtom[i].has_value() ? bodyGradients[*bodyOfAtom[i]] : moleculeDynamics[molecule.atomIndex + i].gradient;
+      moleculeFixed[molecule.atomIndex + i] = displacement[molecule.componentId] == Displacement::None;
     }
   }
 
@@ -3198,7 +3378,7 @@ void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, s
   std::span<const AtomDynamics> frameworkDynamics = spanOfFrameworkDynamics();
   std::vector<double3> frameworkGradients(frameworkAtoms.size());
   std::vector<std::uint8_t> frameworkMobile(frameworkAtoms.size());
-  if (framework.has_value() && frameworkDynamics.size() == frameworkAtoms.size())
+  if (allMove && framework.has_value() && frameworkDynamics.size() == frameworkAtoms.size())
   {
     std::vector<double3> groupGradients(framework->groups.size());
     for (std::size_t i = 0; i != frameworkAtoms.size(); ++i)
@@ -3226,8 +3406,8 @@ void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, s
   }
 
   propertyRadialDistributionFunction->sample(simulationBox, beta, frameworkAtoms, frameworkGradients, frameworkMobile,
-                                             moleculeAtoms, moleculeGradients, currentCycle, currentBlock,
-                                             weight());
+                                             moleculeAtoms, moleculeGradients, currentCycle, currentBlock, weight(),
+                                             moleculeFixed);
 }
 
 void System::sampleForceBasedRDFWithFullGradients(std::size_t currentCycle, std::size_t currentBlock)
@@ -3241,7 +3421,7 @@ void System::sampleForceBasedRDFWithFullGradients(std::size_t currentCycle, std:
   precomputeTotalGradients();
   runningEnergies = savedRunningEnergies;
 
-  sampleForceBasedRDFFromCurrentGradients(currentCycle, currentBlock);
+  sampleForceBasedRDFFromCurrentGradients(currentCycle, currentBlock, true);
 }
 
 void System::setPropertyMSD(const std::optional<PropertyMeanSquaredDisplacement>& msd)

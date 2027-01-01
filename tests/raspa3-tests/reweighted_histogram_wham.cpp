@@ -138,6 +138,36 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, a_given_rosenbluth_weight_belongs_to_the_replica
   }
 }
 
+// The ideal-gas Rosenbluth weight of a molecule of one conformation is known. One that was given for it divided the
+// activity of each replica, and the analysis, which takes the replicas to sample their fugacity, reported the loading
+// of half of it for a weight of two. The replicas now run with the known one, whatever was given.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_weight_given_for_a_molecule_of_one_conformation_is_not_in_the_replicas)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const std::vector<double> temperatures{300.0, 400.0};
+  System system = makeIdealParticleSystem();
+  system.tmmc.maxMacrostate = 50;
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  system.components[0].swappable = true;
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfProductionCycles = 10;
+  parameters.writeBinaryRestartEvery = 0;
+  for (const std::vector<double>& ladder : {std::vector<double>{}, std::vector<double>{0.5, 2.0}})
+  {
+    system.components[0].idealGasRosenbluthWeight = 2.0;
+    system.components[0].idealGasRosenbluthWeightLadder = ladder;
+    const ReweightedHistogram simulation(system, temperatures, {1e4}, parameters);
+    ASSERT_EQ(simulation.systems.size(), 2uz);
+    for (const System& replica : simulation.systems)
+    {
+      EXPECT_EQ(replica.components[0].logIdealGasRosenbluthWeight(), 0.0);
+      EXPECT_EQ(replica.components[0].logInsertionNormalization.value_or(0.0), 0.0);
+    }
+  }
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, empty_samples_skip_analysis)
 {
   TemporaryDirectory workspace;

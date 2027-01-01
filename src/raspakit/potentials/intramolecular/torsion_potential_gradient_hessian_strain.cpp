@@ -22,8 +22,7 @@ Potentials::Internal::torsionPotentialEnergyGradientHessianStrain(
   // the derivatives are zero, as in 'TorsionPotential::potentialEnergyGradientStrain' (the divisions by r, s and the
   // bond length filled the Hessian with NaN)
   constexpr double collinearLimit = 1.0e-10;
-  const bool degenerate = !(rbc > collinearLimit);
-  const double3 Dcb = degenerate ? double3(0.0, 0.0, 0.0) : Dcb_raw / rbc;
+  const double3 Dcb = rbc > collinearLimit ? Dcb_raw / rbc : double3(0.0, 0.0, 0.0);
   const double3 Ddc = posD - posC;
 
   const double dot_ab = double3::dot(Dab, Dcb);
@@ -38,9 +37,9 @@ Potentials::Internal::torsionPotentialEnergyGradientHessianStrain(
   ds = s > collinearLimit ? ds / s : double3(0.0, 0.0, 0.0);
 
   // Phi is defined in protein convention Phi(trans) = Pi.
-  double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
+  const bool degenerate = !(rbc > collinearLimit) || !(r > collinearLimit) || !(s > collinearLimit);
+  const double cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   const double cos_phi2 = cos_phi * cos_phi;
-
 
   double U{};
   double DF{};
@@ -202,7 +201,7 @@ Potentials::Internal::torsionPotentialEnergyGradientHessianStrain(
       std::unreachable();
   }
 
-  if (degenerate || !(r > collinearLimit) || !(s > collinearLimit))
+  if (degenerate)
   {
     // (a Cartesian Hessian of zeros: when set, it replaces the assembly from DF and DDF, which divides by r and s)
     Minimization::TorsionHessianGeometry flat{};

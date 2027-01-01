@@ -247,6 +247,14 @@ struct ReciprocalPhonons
     // zeros, for sites the framework does not have. (The generalized route comes here with the framework made
     // flexible throughout.)
     refuseMixedFramework(system);
+    // (nor does it hold the electrostatics of an MBX system: 'computeRealSpaceForceConstants', to which the caller
+    // may have given another system or none)
+    if (system.usesMBX())
+    {
+      throw std::runtime_error(
+          "computeEwaldReciprocalDynamicalMatrix: an MBX system is not supported: the matrix has no MBX term; use "
+          "computeNormalModes, which has the MBX forces, for the vibrations at the Gamma point");
+    }
     const auto& ff = system.forceField;
     if (!ff.useCharge || !ff.usesEwaldFourier()) return;
     if (system.framework && !system.framework->rigid && ff.omitInterInteractions)

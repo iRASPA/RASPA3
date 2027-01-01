@@ -18,7 +18,8 @@ void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationB
                                                 std::span<const std::uint8_t> frameworkMobile,
                                                 std::span<const Atom> moleculeAtoms,
                                                 std::span<const double3> moleculeGradients, std::size_t currentCycle,
-                                                std::size_t block, double weight)
+                                                std::size_t block, double weight,
+                                                std::span<const std::uint8_t> moleculeFixed)
 {
   if (currentCycle % sampleEvery != 0uz) return;
 
@@ -32,7 +33,8 @@ void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationB
   //   g_AB(r) = beta V / (8 pi P_AB) < sum_{i in A, j in B} H(r - r_ij) (F_i - F_j) . r_ij / r_ij^3 >
   //
   // over the ordered pairs, with P_AB their number (the normalisation of the conventional RDF). A fixed site i does
-  // not move: its force is replaced by -F_j, the one-body relation of the site j around it.
+  // not move: its force is replaced by -F_j, the one-body relation of the site j around it. Of two fixed sites there
+  // is no such relation, and the pair is left out.
   const std::size_t numberOfChannels = numberOfPseudoAtoms * numberOfPseudoAtoms;
   std::vector<double> sums(numberOfChannels * numberOfBins);
   std::vector<std::size_t> pairs(numberOfChannels);
@@ -58,6 +60,8 @@ void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationB
     }
   };
 
+  const auto isFixed = [&](std::size_t i) { return i < moleculeFixed.size() && moleculeFixed[i] != 0; };
+
   for (std::size_t ia = 0; ia < frameworkAtoms.size(); ++ia)
   {
     const double3 posA = frameworkAtoms[ia].position;
@@ -67,7 +71,8 @@ void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationB
     {
       // the distribution of the integer molecules: a fractional molecule is no member of the ensemble
       if (moleculeAtoms[ib].isFractional) continue;
-      const double3 gradientB = moleculeGradients[ib];
+      if (!mobile && isFixed(ib)) continue;
+      const double3 gradientB = isFixed(ib) ? -frameworkGradients[ia] : moleculeGradients[ib];
       const double3 gradientA = mobile ? frameworkGradients[ia] : -gradientB;
       const std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
       accumulatePair(typeA, typeB, gradientA, gradientB, posA - moleculeAtoms[ib].position);
@@ -90,9 +95,12 @@ void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationB
 
       // skip interactions within the same molecule
       if ((compA == compB) && (molA == molB)) continue;
+      if (isFixed(ia) && isFixed(ib)) continue;
 
       const std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
-      accumulatePair(typeA, typeB, moleculeGradients[ia], moleculeGradients[ib], posA - moleculeAtoms[ib].position);
+      accumulatePair(typeA, typeB, isFixed(ia) ? -moleculeGradients[ib] : moleculeGradients[ia],
+                     isFixed(ib) ? -moleculeGradients[ia] : moleculeGradients[ib],
+                     posA - moleculeAtoms[ib].position);
     }
   }
 

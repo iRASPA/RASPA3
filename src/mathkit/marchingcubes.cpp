@@ -56,6 +56,20 @@ void MarchingCubes::run(real iso)
   std::fill(_y_verts.begin(), _y_verts.end(), -1);
   std::fill(_z_verts.begin(), _z_verts.end(), -1);
 
+  // The differences taken of the field below are up to twice its largest number, and up to twelve of them are summed
+  // for the normal of a vertex inside a cube: a field that comes that near to the end of the range is taken in units of
+  // 64, which changes no digit of the mesh, and is put back afterwards. (The difference of the two values of an edge
+  // was an infinity, which put its vertex at one of its ends, and normals were not numbers.)
+  double largest = std::abs(iso);
+  for (const real value : _data) largest = std::max(largest, std::abs(value));
+  std::vector<real> given;
+  if (largest > std::numeric_limits<double>::max() / 64.0)
+  {
+    given = _data;
+    for (real &value : _data) value = std::ldexp(value, -6);
+    iso = std::ldexp(iso, -6);
+  }
+
   compute_intersection_points(iso);
 
   for (_k = 0; _k < _size_z - 1; _k++)
@@ -67,23 +81,20 @@ void MarchingCubes::run(real iso)
         for (int p = 0; p < 8; ++p)
         {
           cube[p] = get_data(int3{_i + ((p ^ (p >> 1)) & 1), _j + ((p >> 1) & 1), _k + ((p >> 2) & 1)}) - iso;
-          // (a corner on the level is taken as above it, so that no edge ends on the surface. Only a corner that
-          // is on it: every value within epsilon of the level was made positive, the negative ones among them,
-          // which for a field of small numbers, a probability density for one, is a change of sign of the field.
-          // And above it by the smallest number there is, not by epsilon: that is a value of the field, and with
-          // neighbours nearer the level than 2e-16 it put the vertex of an edge at its other end and turned
-          // the saddle of a face, so that the surface depended on the unit the field was given in.)
-          if (cube[p] == 0.0)
-          {
-            cube[p] = std::numeric_limits<double>::min();
-          }
-          if (cube[p] > 0) _lut_entry += 1 << p;
+          // (A corner on the level counts as above it, here and wherever the sign of a corner is asked: '>= 0'. Its
+          // value stays zero. It was replaced by a small positive number, first epsilon and then the smallest normal
+          // one: that is a value of the field too, and next to corners as near to the level as that it moved the
+          // vertex of an edge and turned the saddle of a face, so that the surface depended on the unit the field
+          // was given in.)
+          if (cube[p] >= 0.0) _lut_entry += 1 << p;
         }
 
         // a voxel wholly inside or wholly outside the surface draws nothing (the case tables are empty for it)
         if (_lut_entry == 0 || _lut_entry == 255) continue;
         process_cube(cube);
       }
+
+  if (!given.empty()) _data = std::move(given);
 }
 //_____________________________________________________________________________
 
@@ -152,17 +163,12 @@ void MarchingCubes::compute_intersection_points(real iso)
         else
           cube[4] = cube[0];
 
-        // (as in 'run': a corner on the level is above it by the smallest number there is)
-        if (cube[0] == 0.0) cube[0] = std::numeric_limits<double>::min();
-        if (cube[1] == 0.0) cube[1] = std::numeric_limits<double>::min();
-        if (cube[3] == 0.0) cube[3] = std::numeric_limits<double>::min();
-        if (cube[4] == 0.0) cube[4] = std::numeric_limits<double>::min();
-
+        // (as in 'run': a corner on the level counts as above it)
         if (cube[0] < 0)
         {
-          if (cube[1] > 0) set_x_vert(add_vertex(grid_coord, int3{1, 0, 0}, 1, cube), _i, _j, _k);
-          if (cube[3] > 0) set_y_vert(add_vertex(grid_coord, int3{0, 1, 0}, 3, cube), _i, _j, _k);
-          if (cube[4] > 0) set_z_vert(add_vertex(grid_coord, int3{0, 0, 1}, 4, cube), _i, _j, _k);
+          if (cube[1] >= 0) set_x_vert(add_vertex(grid_coord, int3{1, 0, 0}, 1, cube), _i, _j, _k);
+          if (cube[3] >= 0) set_y_vert(add_vertex(grid_coord, int3{0, 1, 0}, 3, cube), _i, _j, _k);
+          if (cube[4] >= 0) set_z_vert(add_vertex(grid_coord, int3{0, 0, 1}, 4, cube), _i, _j, _k);
         }
         else
         {
@@ -198,22 +204,41 @@ bool MarchingCubes::test_face(schar face, double *cube)
   auto C = cube[corners[2]];
   auto D = cube[corners[3]];
 
+  // The two products as mantissas, in units of the larger of the two. Formed as they come they leave the range of a
+  // double for a field of numbers below 1e-162 or above 1e154 (both zero, or both infinite), and every ambiguous face
+  // was then one with its saddle on the level. (A corner on the level is zero, and so is its product: next to that
+  // the other one, of two corners below the level, is the larger whatever its unit.)
+  const auto product = [](double x, double y, int &exponent)
+  {
+    int exponentOfX = 0, exponentOfY = 0;
+    const double mantissa = std::frexp(x, &exponentOfX) * std::frexp(y, &exponentOfY);
+    exponent = exponentOfX + exponentOfY;
+    return mantissa;
+  };
+  int exponentAC = 0, exponentBD = 0;
+  double AC = product(A, C, exponentAC);
+  double BD = product(B, D, exponentBD);
+  if (AC != 0.0 && BD != 0.0)
+  {
+    const int larger = std::max(exponentAC, exponentBD);
+    AC = std::ldexp(AC, exponentAC - larger);
+    BD = std::ldexp(BD, exponentBD - larger);
+  }
+
   // "To the tolerance" is to the rounding of the two products, and not below a fixed number: the difference is of
   // the size of the field squared, and for a field of numbers below 1.5e-8 every face was below epsilon and on the
   // level whatever its sign, where the test in the interior takes the sign as it is. A cube of case 13 then came
   // out as a combination that has no tiling ("Impossible case 13?"), and left a hole.
-  if (std::abs(A * C - B * D) <=
-      4.0 * std::numeric_limits<double>::epsilon() * (std::abs(A * C) + std::abs(B * D)))
+  const double difference = AC - BD;
+  if (std::abs(difference) <= 4.0 * std::numeric_limits<double>::epsilon() * (std::abs(AC) + std::abs(BD)))
   {
     return face >= 0;
   }
 
   // face and A invert signs
-  // (By their signs, and not as a product with A: a corner on the level is the smallest number there is, see
-  // 'run', and times a difference below one that product is a zero, of which ">= 0" is true whatever the sign of
-  // the difference. The ambiguous face of such a corner was then joined the wrong way.)
-  const double difference = A * C - B * D;
-  return ((face > 0) == (A > 0.0)) ? difference >= 0.0 : difference <= 0.0;
+  // (By their signs, and not as a product with A: a corner on the level makes that product a zero, of which ">= 0" is
+  // true whatever the sign of the difference. The ambiguous face of such a corner was then joined the wrong way.)
+  return ((face > 0) == (A >= 0.0)) ? difference >= 0.0 : difference <= 0.0;
 }
 
 //_____________________________________________________________________________
@@ -231,23 +256,41 @@ bool MarchingCubes::test_face(schar face, double *cube)
 int MarchingCubes::interior_tunnel(double *cube)
 //-----------------------------------------------------------------------------
 {
-  const double a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
-  const double b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
-                   cube[3] * (cube[5] - cube[1]);
+  // The corners in units of the power of two next to the largest, which changes no digit of them: what follows is of
+  // the second degree in them, and for a field of very small or very large numbers it was zero, which is no tunnel, or
+  // an infinity. (The signs of the corners are asked of the corners as they are.)
+  double largest = 0.0;
+  for (std::size_t i = 0; i < 8; ++i) largest = std::max(largest, std::abs(cube[i]));
+  int exponent = 0;
+  std::frexp(largest, &exponent);
+  std::array<double, 8> scaled;
+  for (std::size_t i = 0; i < 8; ++i) scaled[i] = std::ldexp(cube[i], -exponent);
+
+  const double a =
+      (scaled[4] - scaled[0]) * (scaled[6] - scaled[2]) - (scaled[7] - scaled[3]) * (scaled[5] - scaled[1]);
+  const double b = scaled[2] * (scaled[4] - scaled[0]) + scaled[0] * (scaled[6] - scaled[2]) -
+                   scaled[1] * (scaled[7] - scaled[3]) - scaled[3] * (scaled[5] - scaled[1]);
   if (a == 0.0) return 0;
   const double t = -b / (2.0 * a);
   if (t <= 0.0 || t >= 1.0) return 0;
 
   std::array<double, 4> slice;
-  for (std::size_t i = 0; i < 4; ++i) slice[i] = cube[i] + (cube[i + 4] - cube[i]) * t;
+  for (std::size_t i = 0; i < 4; ++i) slice[i] = scaled[i] + (scaled[i + 4] - scaled[i]) * t;
   const double difference = slice[0] * slice[2] - slice[1] * slice[3];
 
   // a maximum can join the edges 0 and 2, a minimum the edges 1 and 3
   const std::size_t first = a < 0.0 ? 0 : 1;
   if (a < 0.0 ? difference <= 0.0 : difference >= 0.0) return 0;
-  const bool positive = slice[first] > 0.0;
-  if ((slice[first + 2] > 0.0) != positive || (slice[first + 1] > 0.0) == positive ||
-      (slice[(first + 3) % 4] > 0.0) == positive)
+  // (an edge has the sign of its two ends where they have one; on an edge in the level, which counts as above it as its
+  // ends do, the slice is zero)
+  const auto isPositive = [&](std::size_t edge)
+  {
+    const bool sign = cube[edge] >= 0.0;
+    return (cube[edge + 4] >= 0.0) == sign ? sign : slice[edge] > 0.0;
+  };
+  const bool positive = isPositive(first);
+  if (isPositive(first + 2) != positive || isPositive(first + 1) == positive ||
+      isPositive((first + 3) % 4) == positive)
   {
     return 0;
   }
@@ -264,14 +307,14 @@ int MarchingCubes::interior_tunnel(double *cube)
     const int next = (i + 1) % 4;
     for (const auto &[u, v] : {std::pair{i, next}, std::pair{i + 4, next + 4}, std::pair{i, i + 4}})
     {
-      if ((cube[u] > 0.0) == (cube[v] > 0.0)) join(u, v);
+      if ((cube[u] >= 0.0) == (cube[v] >= 0.0)) join(u, v);
     }
   }
   for (int face = 0; face < 6; ++face)
   {
     const auto &corners = face_corners[face];
-    const bool sign = cube[corners[0]] > 0.0;
-    if ((cube[corners[2]] > 0.0) != sign || (cube[corners[1]] > 0.0) == sign || (cube[corners[3]] > 0.0) == sign)
+    const bool sign = cube[corners[0]] >= 0.0;
+    if ((cube[corners[2]] >= 0.0) != sign || (cube[corners[1]] >= 0.0) == sign || (cube[corners[3]] >= 0.0) == sign)
     {
       continue;
     }
@@ -283,7 +326,7 @@ int MarchingCubes::interior_tunnel(double *cube)
   }
 
   // the end of each of the two edges that has the sign of the slice
-  const auto corner = [&](std::size_t edge) { return (cube[edge] > 0.0) == positive ? edge : edge + 4; };
+  const auto corner = [&](std::size_t edge) { return (cube[edge] >= 0.0) == positive ? edge : edge + 4; };
   if (group[corner(first)] == group[corner(first + 2)]) return 0;
   return positive ? 1 : -1;
 }
@@ -882,6 +925,17 @@ real MarchingCubes::get_z_grad(const int i, const int j, const int k) const
 //_____________________________________________________________________________
 // Adding vertices
 
+// A gradient as a unit vector: in units of the power of two next to its largest component, as the square of its length
+// leaves the range of a double long before the gradient does (a field of numbers below 1e-162 had normals of zero).
+static double3 unit_vector(const double3 &gradient)
+{
+  int exponent = 0;
+  std::frexp(std::max({std::abs(gradient.x), std::abs(gradient.y), std::abs(gradient.z)}), &exponent);
+  return double3(std::ldexp(gradient.x, -exponent), std::ldexp(gradient.y, -exponent),
+                 std::ldexp(gradient.z, -exponent))
+      .normalized();
+}
+
 int MarchingCubes::add_vertex(const int3 &grid_coord, const int3 &dir, int corner, double *cube)
 {
   double u = cube[0] / (cube[0] - cube[corner]);
@@ -913,7 +967,7 @@ int MarchingCubes::add_vertex(const int3 &grid_coord, const int3 &dir, int corne
               u * get_z_grad(grid_coord2_x, grid_coord2_y, grid_coord2_z);
 
   // double3 n = arma::normalise(double3{nx, ny, nz});
-  double3 n = double3{nx, ny, nz}.normalized();
+  double3 n = unit_vector(double3{nx, ny, nz});
 
   double pos_x = pos.x;
   double pos_y = pos.y;
@@ -1006,7 +1060,7 @@ int MarchingCubes::add_c_vertex()
   n.y *= 1.0 / u;
   n.z *= 1.0 / u;
   const std::array<real, 3> gradient{n.x, n.y, n.z};
-  n = n.normalized();
+  n = unit_vector(n);
 
   double pos_x = pos.x;
   double pos_y = pos.y;

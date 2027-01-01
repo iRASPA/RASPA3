@@ -136,6 +136,42 @@ std::optional<std::string> consumeQuotedString(Scanner& scanner, const std::stri
   return text.substr(open + 1, position - open - 1);
 }
 
+/// Whether a word is no value: a tag, or a keyword (the next loop_, a data block, a save frame, or the STAR stop_ and
+/// global_).
+bool isTagOrKeyword(const std::string& word)
+{
+  std::string lowered = word;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+  return lowered.starts_with("_") || lowered.starts_with("loop_") || lowered.starts_with("data_") ||
+         lowered.starts_with("save_") || lowered.starts_with("stop_") || lowered.starts_with("global_");
+}
+
+/// The first word of the next value, past the comments in front of it. Nothing at the end of the file, or where a tag
+/// or keyword stands in place of a value: the scanner then stays where it was.
+std::optional<std::string> firstWordOfValue(Scanner& scanner)
+{
+  const std::string::const_iterator previousScanLocation = scanner.scanLocation();
+  std::string word;
+  while (scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), word))
+  {
+    if (word.starts_with('#'))
+    {
+      // (a comment runs to the end of its line)
+      std::string comment;
+      scanner.scanLine(comment);
+      continue;
+    }
+    if (isTagOrKeyword(word))
+    {
+      scanner.setScanLocation(previousScanLocation);
+      return std::nullopt;
+    }
+    return word;
+  }
+  return std::nullopt;
+}
+
 /// The name in front of the digits of a label (Zn1, O12) and of the oxidation state of a type symbol in either
 /// notation (Zn2+, O2-, Na+, Cl-, Zn+2, O-2); empty when nothing is in front of them.
 std::string withoutDigitsAndOxidationState(std::string name)
@@ -919,66 +955,32 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
 
 std::optional<std::string> CIFReader::parseValue()
 {
-  if (scanner.isAtEnd())
-  {
-    return std::nullopt;
-  }
-
-  std::string::const_iterator previousScanLocation = scanner.scanLocation();
-
-  std::string tempString;
-  while (scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString) &&
-         tempString.starts_with(std::string("#")))
-  {
-    skipComment();
-  };
-
   // (the end of the file after trailing whitespace or a comment: no value, where an empty one was returned and
   // taken for a column of the row)
-  if (tempString.empty() || tempString.starts_with(std::string("#")))
-  {
-    return std::nullopt;
-  }
+  const std::optional<std::string> word = firstWordOfValue(scanner);
+  if (!word) return std::nullopt;
 
   // a text field (';' at the start of a line) is one value, whatever its words
-  if (std::optional<std::string> textField = consumeTextField(scanner, tempString))
-  {
-    return textField;
-  }
-
-  // std::string keyword = tempString.toLower();
-  std::string keyword = tempString;
-
-  // a tag, or a keyword that ends the loop: the next loop_, a data block, a save frame, or the STAR stop_ and global_
-  std::string lowered = keyword;
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
-  if (lowered.starts_with("_") || lowered.starts_with("loop_") || lowered.starts_with("data_") ||
-      lowered.starts_with("save_") || lowered.starts_with("stop_") || lowered.starts_with("global_"))
-  {
-    scanner.setScanLocation(previousScanLocation);
-
-    return std::nullopt;
-  }
+  if (std::optional<std::string> textField = consumeTextField(scanner, *word)) return textField;
 
   // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to its closing quote, a quote followed by
   // whitespace (CIF 1.1). The words were each taken for a value of their own, which shifted every later column of
   // the row.
-  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString))
-  {
-    return quoted;
-  }
-  return tempString;
+  if (std::optional<std::string> quoted = consumeQuotedString(scanner, *word)) return quoted;
+
+  return word;
 }
 
+// (The value of a tag outside a loop is found as one in a loop is. The next word was taken whatever it was: the '#' of
+// a comment between the tag and its value, which made the group number nought and left the structure in P 1, or the
+// next tag where a value is missing.)
 std::size_t CIFReader::scanInt()
 {
-  std::string tempString;
-  if (scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString))
+  if (std::optional<std::string> text = parseValue())
   {
-    std::replace_if(tempString.begin(), tempString.end(), [](unsigned char c) { return !std::isalnum(c); }, ' ');
+    std::replace_if(text->begin(), text->end(), [](unsigned char c) { return !std::isalnum(c); }, ' ');
 
-    std::istringstream ss(tempString);
+    std::istringstream ss(*text);
     std::size_t value;
     if (ss >> value)
     {
@@ -991,15 +993,12 @@ std::size_t CIFReader::scanInt()
 // A cell length or angle: the value is kept as it was (an angle at its default of 90 degrees) when the file gives
 // none, the placeholders '?' and '.' of a CIF, and a value in quotes ('90.0') is read as the number it holds. Both
 // were read as zero, and a cell with an angle of zero has no volume: every fractional position became a NaN.
+// (Found as in 'scanInt': an angle after a comment stayed at 90 degrees.)
 void CIFReader::scanCellValue(double& value)
 {
-  std::string tempString;
-  if (!scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString)) return;
-  // (a quoted value runs to its closing quote: ' 10.0 ' was cut at the blank after the opening quote, and the
-  // number inside was then read as the next keyword)
-  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString)) tempString = *quoted;
-  if (tempString == "?" || tempString == ".") return;
-  std::istringstream ss(tempString);
+  const std::optional<std::string> text = parseValue();
+  if (!text || *text == "?" || *text == ".") return;
+  std::istringstream ss(*text);
   double parsed;
   if (ss >> parsed) value = parsed;
 }
@@ -1034,36 +1033,40 @@ double CIFReader::scanDouble(std::string tempString)
   return 0.0;
 }
 
+// A space-group symbol as it is written, with its quotes: the look-up takes them off. Many files leave the quotes out
+// that its spaces ask for (P 21/c), or write a qualifier behind them ('F d -3 m' :1), so it is all the words up to the
+// end of the line, a comment outside the quotes, or the next tag.
+// (It was the whole line: of a symbol with a tag behind it on the same line neither was read, of one after a comment
+// the comment was read, and of one in a text field the ';' that closes it was taken for the start of another, which
+// swallowed the atoms.)
 std::optional<std::string> CIFReader::scanString()
 {
-  std::string tempString;
-  if (scanner.scanUpToCharacters(CharacterSet::newlineCharacterSet(), tempString))
-  {
-    // a '#' that starts a word outside quotes begins a comment, which is no part of the value ('P 1  # triclinic')
-    char quote = '\0';
-    for (std::size_t i = 0; i < tempString.size(); ++i)
-    {
-      const char character = tempString[i];
-      if (quote != '\0')
-      {
-        if (character == quote) quote = '\0';
-      }
-      else if (character == '\'' || character == '"')
-      {
-        quote = character;
-      }
-      else if (character == '#' && (i == 0 || std::isspace(static_cast<unsigned char>(tempString[i - 1]))))
-      {
-        tempString.erase(i);
-        break;
-      }
-    }
-    while (!tempString.empty() && std::isspace(static_cast<unsigned char>(tempString.back()))) tempString.pop_back();
-    if (tempString.empty()) return std::nullopt;
-    return tempString;
-  }
+  const std::optional<std::string> word = firstWordOfValue(scanner);
+  if (!word) return std::nullopt;
+  if (std::optional<std::string> textField = consumeTextField(scanner, *word)) return textField;
 
-  return std::nullopt;
+  const std::string::const_iterator begin = wordBegin(scanner, *word);
+  std::string::const_iterator end = scanner.scanLocation();
+  if (consumeQuotedString(scanner, *word))
+  {
+    // (to the closing quote, when there is one that white space follows)
+    const std::string::const_iterator close = scanner.scanLocation();
+    if (close - begin > 1 && *(close - 1) == *begin) end = close;
+    scanner.setScanLocation(end);
+  }
+  const std::string newlines = CharacterSet::newlineCharacterSet().string();
+  std::string next;
+  while (scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), next))
+  {
+    const std::string_view blanks(end, wordBegin(scanner, next));
+    if (blanks.find_first_of(newlines) != std::string_view::npos || next.starts_with('#') || isTagOrKeyword(next))
+    {
+      break;
+    }
+    end = scanner.scanLocation();
+  }
+  scanner.setScanLocation(end);
+  return std::string(begin, end);
 }
 
 std::vector<Atom> CIFReader::expandDefinedAtomsToUnitCell(const SimulationBox &simulation_box, std::size_t spaceGroupHallNumber, const std::vector<Atom> &definedAtoms, const std::vector<std::string> &symmetryOperationStrings)

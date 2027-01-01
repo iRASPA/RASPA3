@@ -190,12 +190,18 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
   // a smoothed term vanishes at a straight bend, where the dihedral is undefined (normalizing a zero arm gave NaN)
   if (smoothingVanishes(type, theta1, theta2)) return 0.0;
 
-  double3 dr = (Dab - dot_ab * Dbc).normalized();
-  double3 ds = (Dcd - dot_cd * Dbc).normalized();
+  double3 dr = Dab - dot_ab * Dbc;
+  double3 ds = Dcd - dot_cd * Dbc;
+
+  // Three atoms on a line or a central bond of no length: no dihedral, and cos(phi) = 0 (see 'DihedralDerivatives').
+  // ('normalized()' leaves only an exact zero as it is, and made a unit vector of the rounding of a collinear arm.)
+  constexpr double collinearLimit = 1.0e-10;
+  const bool degenerate =
+      !(r_bc > collinearLimit) || !(dr.length() > collinearLimit) || !(ds.length() > collinearLimit);
 
   // compute Cos(Phi)
   // Phi is defined in protein convention Phi(trans)=Pi
-  double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
+  double cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr.normalized(), ds.normalized()), -1.0, 1.0);
   double cos_phi2 = cos_phi * cos_phi;
 
   switch (type)
@@ -322,10 +328,19 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
   // arm gave NaN, and 0 times NaN poisoned the energy and the gradient)
   if (smoothingVanishes(type, theta1, theta2)) return {0.0, {}, double3x3{}};
 
-  double3 dr = (Dab_vec - dot_ab * Dbc).normalized();
-  double3 ds = (Dcd_vec - dot_cd * Dbc).normalized();
+  // No dihedral for three atoms on a line or a central bond of no length: cos(phi) = 0, as in 'calculateEnergy', and
+  // no derivative of it. (The arms were asked for their length only where the derivatives divide by it: with the
+  // rounding of a collinear arm made a unit vector, the energy and the forces on the two bends had any cos(phi).)
+  double3 dr = Dab_vec - dot_ab * Dbc;
+  double3 ds = Dcd_vec - dot_cd * Dbc;
+  const double r = dr.length();
+  const double s = ds.length();
+  constexpr double collinearLimit = 1.0e-10;
+  const bool degenerate = !(rbc > collinearLimit) || !(r > collinearLimit) || !(s > collinearLimit);
+  dr = dr.normalized();
+  ds = ds.normalized();
 
-  double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
+  double cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   double cos_phi2 = cos_phi * cos_phi;
 
   double U{}, DCos{}, DTheta1{}, DTheta2{};
@@ -417,17 +432,12 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
       std::unreachable();
   }
 
-  const double r = std::sqrt(double3::dot(Dab_vec - dot_ab * Dbc, Dab_vec - dot_ab * Dbc));
-  const double s = std::sqrt(double3::dot(Dcd_vec - dot_cd * Dbc, Dcd_vec - dot_cd * Dbc));
   const double d = dot_ab / rbc;
   const double e = dot_cd / rbc;
 
-  // (collinear arms: no dihedral and no angular derivative, the arms normalized to zero; the divisions by r and s
-  // were NaN, also times a zero factor)
-  constexpr double collinearLimit = 1.0e-10;
-  const bool collinear = !(r > collinearLimit) || !(s > collinearLimit);
-  double3 dtA = collinear ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
-  double3 dtD = collinear ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
+  // (no dihedral: no angular derivative; the divisions by r and s were NaN, also times a zero factor)
+  double3 dtA = degenerate ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
+  double3 dtD = degenerate ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
   double3 dtB = dtA * (d - 1.0) + e * dtD;
   double3 dtC = -dtD * (e + 1.0) - d * dtA;
 

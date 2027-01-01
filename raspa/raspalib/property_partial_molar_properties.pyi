@@ -21,5 +21,14 @@ class PropertyPartialMolarProperties:
         """
 
     def average_properties(self) -> tuple[PartialMolarPropertiesData, PartialMolarPropertiesData]:
-        """Return the (mean, 95% confidence interval) partial molar properties."""
+        """Return the (mean, 95% confidence interval) partial molar properties.
+
+        What is not defined is an empty list: both lists when ``defined`` of the data is
+        ``False``, and the partial molar volume when the volume is fixed
+        (:attr:`variable_volume` is ``False``)."""
+        ...
+
+    @property
+    def variable_volume(self) -> bool:
+        """Whether the volume of the system fluctuates."""
         ...

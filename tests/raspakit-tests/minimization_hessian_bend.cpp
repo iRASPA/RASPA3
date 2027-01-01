@@ -156,3 +156,83 @@ TEST(minimization_hessian_bend, harmonic_propane_flexible_analytic_matches_finit
     }
   }
 }
+
+// A harmonic bend with its minimum away from the line has no limit of dU/dcos at a straight bend: the gradient holds
+// the sine at 1e-8, and is linear in the displacement within that distance of the line. The Hessian took the
+// derivative of 1 / sin of the held sine, as if it still varied, and lost up to all of the curvature within the plane
+// of the bend. It is the derivative of the gradient of the same routine.
+TEST(minimization_hessian_bend, a_harmonic_bend_within_the_held_sine_of_a_line_has_the_derivative_of_its_gradient)
+{
+  ForceField forceField = ForceField({{"CH3", false, 15.03452, 0.0, 0.0, 8, false}}, {{108.0, 3.76}},
+                                     ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  ConnectivityTable connectivityTable(3);
+  for (const auto& [i, j] : {std::pair{0uz, 1uz}, std::pair{1uz, 2uz}})
+  {
+    connectivityTable[i, j] = true;
+    connectivityTable[j, i] = true;
+  }
+  Potentials::IntraMolecularPotentials intraMolecularPotentials{};
+  intraMolecularPotentials.bends = {BendPotential({0, 1, 2}, BendType::Harmonic, {62500.0, 114.0})};
+  Component component = Component(forceField, "chain", 369.825, 4247660.0, 0.1524,
+                                  {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                                   Atom({1.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                                   Atom({2.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)},
+                                  connectivityTable, intraMolecularPotentials, 5, 21);
+  component.rigid = false;
+
+  // the angle from the line in the plane of the bend; the steps of the differences stay below 1e-8
+  for (const double offset : {0.0, 3.0e-9, 5.0e-9, 8.0e-9})
+  {
+    const std::vector<std::vector<double3>> positions = {
+        {double3(-1.0, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.0, offset, 0.0)}};
+    System system = System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {component},
+                           positions, {0}, 5);
+    const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+    ASSERT_EQ(layout.numDofs(), 9u);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t atom = 0; atom != 3; ++atom) atoms[atom].position = positions[0][atom];
+
+    const auto derivatives = [&]()
+    {
+      GeneralizedHessian hessian(layout.numDofs(), 0);
+      std::vector<AtomDynamics> dynamics(3);
+      Interactions::computeIntraMolecularBendHessian(system.moleculeData, atoms, system.components, layout, hessian,
+                                                     dynamics);
+      return std::pair{std::move(hessian), std::array<double3, 3>{dynamics[0].gradient, dynamics[1].gradient,
+                                                                  dynamics[2].gradient}};
+    };
+    const GeneralizedHessian hessian = derivatives().first;
+
+    // the curvature against the gradient's difference for a step of each atom in the plane (y) and out of it (z)
+    const double step = 1.0e-9;
+    double largest = 0.0;
+    std::vector<std::pair<double, double>> entries;  // analytic, numerical
+    for (std::size_t atom = 0; atom != 3; ++atom)
+    {
+      for (const std::size_t axis : {1uz, 2uz})
+      {
+        perturbAtom(atoms, atom, axis, step);
+        const std::array<double3, 3> plus = derivatives().second;
+        perturbAtom(atoms, atom, axis, -2.0 * step);
+        const std::array<double3, 3> minus = derivatives().second;
+        perturbAtom(atoms, atom, axis, step);
+        const auto column = layout.flexibleAtomDof(0, atom, static_cast<MinimizationDofAxis>(axis));
+        for (std::size_t other = 0; other != 3; ++other)
+        {
+          for (const std::size_t direction : {1uz, 2uz})
+          {
+            const auto row = layout.flexibleAtomDof(0, other, static_cast<MinimizationDofAxis>(direction));
+            const double numerical = ((&plus[other].x)[direction] - (&minus[other].x)[direction]) / (2.0 * step);
+            largest = std::max(largest, std::abs(numerical));
+            entries.push_back({hessian(*row, *column), numerical});
+          }
+        }
+      }
+    }
+    EXPECT_GT(largest, 1.0e9) << "offset " << offset;  // U' / 1e-8 and more
+    for (const auto& [analytic, numerical] : entries)
+    {
+      EXPECT_NEAR(analytic, numerical, 1.0e-5 * largest) << "offset " << offset;
+    }
+  }
+}

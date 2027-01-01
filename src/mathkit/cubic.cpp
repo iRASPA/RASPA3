@@ -174,6 +174,19 @@ int cubic(double A[4], double X[3], int* L)
       return 0;
     }
 
+    // The same without a constant term: the cubic is x times a quadratic whose two roots are more than a hundred and
+    // fifty orders of magnitude apart, and it is the linear coefficient that is below the smallest normal number
+    // (x (x^2 + 1e165 x - 1) had a root of zero for 1e-165, and x (x^2 + 1e160 x - 1) four digits of 1e-160). The
+    // quadratic is solved as it was given; there its smaller root is taken from the coefficients themselves.
+    if (A[0] == 0.0 && A[1] != 0.0 && std::abs(c) < std::numeric_limits<double>::min())
+    {
+      double quadratic[4] = {A[1], A[2], A[3], 0.0};
+      cubic(quadratic, X, L);
+      X[(*L)++] = 0.0;
+      std::sort(X, X + *L);
+      return 0;
+    }
+
     // y = t - W turns it into the depressed cubic t^3 + 3 p t - 2 Q = 0
     W = b / a * THIRD;
     const double p = c / a * THIRD - W * W;
@@ -373,10 +386,12 @@ int cubic(double A[4], double X[3], int* L)
       const double smaller = discriminant == 0.0 ? larger : (sum != 0.0 ? c / sum : 0.0);
       const double first = std::ldexp(larger, k);
       double second = std::ldexp(smaller, k);
-      // (Roots more than a hundred and fifty orders of magnitude apart: on the scale of the larger one the
-      // constant term is below the smallest normal number, and the smaller root, x^2 + 1e165 x + 1 = 0 at -1e-165,
-      // came out as zero. It is their product A[0] / A[2] over the larger root, with the constant as it was given.)
-      if (A[0] != 0.0 && sum != 0.0 && std::abs(c) < std::numeric_limits<double>::min())
+      // (Roots more than a hundred and fifty orders of magnitude apart: on the scale of the larger one the smaller
+      // root is below the smallest normal number, and x^2 + 1e165 x + 1 = 0 had a root of zero for -1e-165. It is
+      // their product A[0] / A[2] over the larger root, with the constant as it was given. This is asked of the root
+      // and not of the constant term c, which is up to four times larger: between the two the root lost its last
+      // digits, and was zero on a processor that flushes such numbers to zero.)
+      if (A[0] != 0.0 && sum != 0.0 && std::abs(smaller) < std::numeric_limits<double>::min())
       {
         second = A[0] / std::ldexp(sum, exponent + k);
       }

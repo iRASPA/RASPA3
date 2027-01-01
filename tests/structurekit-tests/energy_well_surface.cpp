@@ -1724,6 +1724,48 @@ TEST(energy_well_surface, points_on_the_level_give_the_surface_of_points_just_ab
   }
 }
 
+// The device joins the corners of a field as the processor does whatever the size of its numbers, and with corners on
+// the level among them. It formed products of two values in single precision: below about 1e-18 and above 1e18 they
+// left the range of a float, and a tenth of the triangles was missing or joined another way.
+TEST(energy_well_surface, gpu_lewiner_agrees_with_cpu_for_fields_of_any_size)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  const uint3 gridSize{16, 16, 16};
+  std::mt19937_64 generator(20270102);
+  std::vector<float> field(16uz * 16uz * 16uz);
+  for (float &value : field) value = static_cast<float>(static_cast<int>(generator() % 19) - 9);
+  for (const int exponent : {0, -60, -64, -80, -120, 60, 64, 80, 120, 123})
+  {
+    std::vector<float> scaled(field);
+    for (float &value : scaled) value = std::ldexp(value, exponent);
+    const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(scaled, gridSize, 0.0, nullptr);
+    const std::vector<double3> gpu = trianglesOfLewinerIsosurface(scaled, gridSize, 0.0);
+    ASSERT_GT(cpu.size() / 3, 5000uz);
+    ASSERT_EQ(gpu.size(), cpu.size()) << "unit 2^" << exponent;
+    std::size_t different = 0;
+    for (std::size_t v = 0; v < cpu.size(); ++v) different += (cpu[v] - gpu[v]).length() < 1.0e-5 ? 0 : 1;
+    EXPECT_EQ(different, 0uz) << "unit 2^" << exponent;
+  }
+
+  // one face with its positive corners, of which one is on the level, across two that are far nearer to it than the
+  // rest of the field: they are not joined over it
+  std::vector<float> near(64uz, -1.0f);
+  const auto at = [&](std::size_t i, std::size_t j, std::size_t k) -> float & { return near[(k * 4 + j) * 4 + i]; };
+  at(1, 1, 1) = 0.0f;
+  at(2, 2, 1) = 1.0f;
+  at(2, 1, 1) = -1.0e-25f;
+  at(1, 2, 1) = -1.0e-25f;
+  const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(near, uint3{4, 4, 4}, 0.0, nullptr);
+  const std::vector<double3> gpu = trianglesOfLewinerIsosurface(near, uint3{4, 4, 4}, 0.0);
+  ASSERT_EQ(gpu.size(), cpu.size());
+  for (std::size_t v = 0; v < cpu.size(); ++v) EXPECT_LT((cpu[v] - gpu[v]).length(), 1.0e-5) << "vertex " << v;
+}
+
 // Case 13.5 with the tunnel of its negative corner is read from the table of the complementary field. Where the saddle
 // of a face lies on the level the face joins its positive corners in the field and in its complement alike, and the
 // faces of the complement tested anew gave an index past the end of that table: the device then drew whatever lay

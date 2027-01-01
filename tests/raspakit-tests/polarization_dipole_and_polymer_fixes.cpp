@@ -518,3 +518,76 @@ TEST(polarization_dipole_and_polymer_fixes,
     }
   }
 }
+
+// The same for the direct polarization energy: the induced moments of the guests in the field of the charges and the
+// bond dipoles of the framework. The pairs with the framework were left out of the virial altogether.
+TEST(polarization_dipole_and_polymer_fixes,
+     the_molecular_virial_of_the_direct_polarization_with_a_framework_is_the_strain_derivative_of_the_energy)
+{
+  // the energy, and with a virial its derivative: at the positions of 's', about the carbon atoms
+  const auto polarization = [](System& s, double3x3* strain)
+  {
+    ForceField ff = s.forceField;
+    ff.computePolarization = true;
+    ff.omitInterPolarization = false;
+    for (PseudoAtom& type : ff.pseudoAtoms) type.polarizability = 1.2;
+    const auto atoms = s.spanOfMoleculeAtoms();
+    std::vector<BD::Site> sites;
+    BD::append(sites, s.components, atoms);
+    const Framework* framework = s.frameworkWithBondDipoles();
+    std::vector<AtomDynamics> dynamics(atoms.size());
+    std::vector<double3> field(atoms.size());
+    std::vector<double3> center(atoms.size());
+    for (std::size_t i = 0; i < atoms.size(); ++i) center[i] = atoms[3 * (i / 3) + 1].position;
+    double3x3 unused{};
+    BD::MolecularVirial virial{strain ? *strain : unused, center};
+    return Pol::permanentGradient(ff, s.simulationBox, atoms, dynamics, s.spanOfFrameworkAtoms(), sites,
+                                  framework ? std::span<const BD::Site>(framework->bondDipoles)
+                                            : std::span<const BD::Site>{},
+                                  field, {}, strain ? &virial : nullptr);
+  };
+
+  // a triclinic cell
+  auto cell = double3x3::identity();
+  cell.mm[1][0] = 0.12;
+  cell.mm[2][0] = -0.07;
+  cell.mm[2][1] = 0.09;
+  for (const Sources& sources : {Sources{true, false, true, false, 1},  // framework charges
+                                 Sources{false, true, true, false, 1},  // framework dipoles
+                                 Sources{true, true, true, true, 2},    // all of them, and the guests with each other
+                                 Sources{false, false, true, true, 2}})
+  {
+    const std::string name = std::format("framework charges {} dipoles {}, {} guests", sources.hostCharges,
+                                         sources.hostDipoles, sources.guests);
+    System s = hostAndGuests(sources, cell);
+    double3x3 strain{};
+    EXPECT_LT(polarization(s, &strain), 0.0) << name;
+
+    std::array<std::array<double, 3>, 3> derivative{};
+    double largest = 0.0;
+    const double h = 1.0e-5;
+    for (std::size_t column = 0; column < 3; ++column)
+    {
+      for (std::size_t row = 0; row < 3; ++row)
+      {
+        const auto at = [&](double step)
+        {
+          auto deformation = double3x3::identity();
+          deformation.mm[column][row] += step;
+          System deformed = hostAndGuests(sources, deformation * cell);
+          return polarization(deformed, nullptr);
+        };
+        derivative[column][row] = (at(h) - at(-h)) / (2.0 * h);
+        largest = std::max(largest, std::abs(derivative[column][row]));
+      }
+    }
+    for (std::size_t column = 0; column < 3; ++column)
+    {
+      for (std::size_t row = 0; row < 3; ++row)
+      {
+        EXPECT_NEAR(strain.mm[column][row], derivative[column][row], 1.0e-6 * largest)
+            << name << ", element " << column << " " << row;
+      }
+    }
+  }
+}

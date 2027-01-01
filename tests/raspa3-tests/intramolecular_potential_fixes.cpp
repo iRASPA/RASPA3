@@ -8,6 +8,11 @@ import randomnumbers;
 import urey_bradley_potential;
 import bond_bond_potential;
 import bend_torsion_potential;
+import bond_torsion_potential;
+import torsion_potential;
+import torsion_potential_gradient_hessian_strain;
+import minimization_torsion_hessian_geometry;
+import dihedral_derivatives;
 import bond_bend_potential;
 import bend_potential;
 import bend_bend_potential;
@@ -458,5 +463,182 @@ TEST(INTRAMOLECULAR_POTENTIAL_FIXES, the_truncated_vessal_gradient_at_a_bend_of_
                 potential.calculateEnergy(double3(1.4, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0)),
                 1.0e-12 * std::abs(energy))
         << exponent;
+  }
+}
+
+namespace
+{
+// Four atoms with the central bond along x: the end atoms at 'arm' along the axis, and off it by 'offset', the first
+// along y and the last along z, which is a dihedral of +90 degrees.
+std::array<double3, 4> fourAtoms(double armA, double offsetA, double centralBond, double armD, double offsetD)
+{
+  return {double3(armA, offsetA, 0.0), double3(0.0, 0.0, 0.0), double3(centralBond, 0.0, 0.0),
+          double3(centralBond + armD, 0.0, offsetD)};
+}
+
+// The same atoms in other orientations and places. Of three atoms on a line only the rounding of the coordinates is
+// left off the axis, in any direction; the first one is the line along x, where it is an exact zero.
+std::vector<std::array<double3, 4>> orientations(const std::array<double3, 4>& positions)
+{
+  std::vector<std::array<double3, 4>> result{positions};
+  for (std::size_t i = 1; i != 12; ++i)
+  {
+    const double k = static_cast<double>(i);
+    const double3 x = double3(std::sin(1.3 * k), std::cos(2.1 * k), 0.3 + std::sin(0.7 * k)).normalized();
+    const double3 y = double3::cross(double3(0.2, -0.5, 0.8), x).normalized();
+    const double3 z = double3::cross(x, y);
+    const double3 shift(3.7 * k, 21.3 - 2.9 * k, 0.1 * k);
+    std::array<double3, 4> moved{};
+    for (std::size_t a = 0; a != 4; ++a)
+    {
+      moved[a] = shift + positions[a].x * x + positions[a].y * y + positions[a].z * z;
+    }
+    result.push_back(moved);
+  }
+  return result;
+}
+}  // namespace
+
+// Three atoms of a torsion on a line (a nitrile, an alkyne, a chain stretched straight), or its central atoms on one
+// point, have no dihedral angle, and the potentials take cos(phi) = 0. The gradient did, but the energy of Monte Carlo
+// was that of the angle between two rounding errors, another one after every rotation and translation, and so was
+// that of every routine for the forms in phi. It is the energy of an angle of 90 degrees in each of them.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, a_torsion_without_an_angle_has_one_energy_in_every_orientation_and_routine)
+{
+  const std::vector<std::pair<TorsionType, std::vector<double>>> forms{
+      {TorsionType::Fixed, {}},
+      {TorsionType::Harmonic, {500.0, 25.0}},
+      {TorsionType::HarmonicCosine, {500.0, 25.0}},
+      {TorsionType::ThreeCosine, {100.0, -250.0, 700.0}},
+      {TorsionType::RyckaertBellemans, {100.0, -250.0, 700.0, 30.0, -60.0, 90.0}},
+      {TorsionType::TraPPE, {40.0, 100.0, -250.0, 700.0}},
+      {TorsionType::TraPPE_Extended, {40.0, 100.0, -250.0, 700.0, 30.0}},
+      {TorsionType::ModifiedTraPPE, {40.0, 100.0, -250.0, 700.0, 30.0}},
+      {TorsionType::CVFF, {800.0, 2.0, 35.0}},
+      {TorsionType::CFF, {100.0, -250.0, 700.0}},
+      {TorsionType::CFF2, {100.0, -250.0, 700.0}},
+      {TorsionType::OPLS, {40.0, 100.0, -250.0, 700.0}},
+      {TorsionType::MM3, {1.0, -2.5, 0.7}},
+      {TorsionType::FourierSeries, {100.0, -250.0, 700.0, 30.0, -60.0, 90.0}},
+      {TorsionType::FourierSeries2, {100.0, -250.0, 700.0, 30.0, -60.0, 90.0}},
+      {TorsionType::CVFFBlocked, {800.0, 2.0, 35.0, -360.0, 360.0}},
+      {TorsionType::Polynomial, {100.0, -250.0, 700.0, 30.0, -60.0, 90.0}}};
+  const std::array<double3, 4> rightAngle = fourAtoms(-0.5, 1.4, 1.5, 0.6, 1.2);
+  ASSERT_NEAR(Potentials::dihedralAngle(rightAngle[0], rightAngle[1], rightAngle[2], rightAngle[3]),
+              0.5 * std::numbers::pi, 1.0e-12);
+
+  for (const auto& [type, parameters] : forms)
+  {
+    const TorsionPotential torsion({0, 1, 2, 3}, type, parameters);
+    const double expected = torsion.calculateEnergy(rightAngle[0], rightAngle[1], rightAngle[2], rightAngle[3]);
+    const double tolerance = 1.0e-10 * std::max(1.0, std::abs(expected));
+    for (const auto& degenerate :
+         {fourAtoms(-1.4, 0.0, 1.5, 0.6, 1.2), fourAtoms(-0.5, 1.4, 1.5, 1.3, 0.0), fourAtoms(-1.4, 0.0, 1.5, 1.3, 0.0),
+          fourAtoms(-0.5, 1.4, 0.0, 0.6, 1.2), fourAtoms(-0.5, 1.4, 1.0e-11, 0.6, 1.2)})
+    {
+      for (const auto& [a, b, c, d] : orientations(degenerate))
+      {
+        const std::string where = std::format("type {}, atoms at {} {} {}, {} {} {}", static_cast<std::size_t>(type),
+                                              a.x, a.y, a.z, d.x, d.y, d.z);
+        EXPECT_NEAR(torsion.calculateEnergy(a, b, c, d), expected, tolerance) << where;
+        const auto [energy, gradient, strain] = torsion.potentialEnergyGradientStrain(a, b, c, d);
+        EXPECT_NEAR(energy, expected, tolerance) << where;
+        const auto [hessianEnergy, hessianGradient, hessianStrain, geometry] =
+            Potentials::Internal::torsionPotentialEnergyGradientHessianStrain(type, torsion.parameters, a, b, c, d);
+        EXPECT_NEAR(hessianEnergy, expected, tolerance) << where;
+        for (std::size_t k = 0; k != 4; ++k)
+        {
+          EXPECT_EQ(gradient[k].length_squared(), 0.0) << where;
+          EXPECT_EQ(hessianGradient[k].length_squared(), 0.0) << where;
+        }
+      }
+    }
+  }
+}
+
+// The two internal coordinates of the minimizer, the cosine of the dihedral and the dihedral itself, are of one angle.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, the_internal_coordinates_of_a_dihedral_without_an_angle_agree)
+{
+  for (const auto& degenerate : {fourAtoms(-1.4, 0.0, 1.5, 0.6, 1.2), fourAtoms(-0.5, 1.4, 1.5, 1.3, 0.0),
+                                 fourAtoms(-0.5, 1.4, 0.0, 0.6, 1.2)})
+  {
+    for (const auto& [a, b, c, d] : orientations(degenerate))
+    {
+      const Minimization::InternalCoordinate angle = Minimization::dihedralAngleInternalCoordinate(a, b, c, d);
+      const Minimization::InternalCoordinate cosine = Minimization::dihedralInternalCoordinate(a, b, c, d);
+      EXPECT_NEAR(angle.value, 0.5 * std::numbers::pi, 1.0e-14);
+      EXPECT_NEAR(std::cos(angle.value), cosine.value, 1.0e-14);
+      EXPECT_NEAR(Potentials::dihedralAngle(a, b, c, d), angle.value, 1.0e-14);
+    }
+  }
+}
+
+// The same for the bend-torsion and the bond-torsion terms: with cos(phi) = 0 they have the energy of the geometry
+// with that end atom a little off the line, at a dihedral of 90 degrees. (An arm that is folded back onto the central
+// bond has no dihedral either, and the smoothed bend-torsion terms do not vanish there.) The gradient routine took the
+// cosine of the rounding as well, and only left out its derivative: the forces on the bends were those of any angle.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, a_bend_torsion_and_a_bond_torsion_without_an_angle_have_one_energy)
+{
+  const auto check = [](const auto& term, const std::array<double3, 4>& degenerate,
+                        const std::array<double3, 4>& slightlyOff, const std::string& name)
+  {
+    const auto& [e, f, g, h] = slightlyOff;
+    const double expected = term.calculateEnergy(e, f, g, h);
+    const double tolerance = 1.0e-4 * std::max(1.0, std::abs(expected));
+    const auto reference =
+        term.potentialEnergyGradientStrain(degenerate[0], degenerate[1], degenerate[2], degenerate[3]);
+    for (const auto& [a, b, c, d] : orientations(degenerate))
+    {
+      const double energy = term.calculateEnergy(a, b, c, d);
+      EXPECT_NEAR(energy, expected, tolerance) << name;
+      const auto [gradientEnergy, gradient, strain] = term.potentialEnergyGradientStrain(a, b, c, d);
+      EXPECT_NEAR(gradientEnergy, energy, 1.0e-7 * std::max(1.0, std::abs(expected))) << name;
+      double3 net{};
+      for (std::size_t k = 0; k != 4; ++k)
+      {
+        net += gradient[k];
+        const double length = std::get<1>(reference)[k].length();
+        EXPECT_NEAR(gradient[k].length(), length, 1.0e-5 * std::max(1.0, length)) << name << ", atom " << k;
+      }
+      EXPECT_LT(net.length(), 1.0e-9) << name;
+    }
+  };
+
+  const double off = 1.0e-6;
+  // the last arm straight; the first one at a bend of 174 degrees, within the smoothing of the Nicholas form
+  const std::array<double3, 4> straight = fourAtoms(-1.4, 0.15, 1.5, 1.3, 0.0);
+  const std::array<double3, 4> nearlyStraight = fourAtoms(-1.4, 0.15, 1.5, 1.3, off);
+  // the first arm on the central bond
+  const std::array<double3, 4> folded = fourAtoms(1.4, 0.0, 1.5, 0.6, 1.2);
+  const std::array<double3, 4> nearlyFolded = fourAtoms(1.4, off, 1.5, 0.6, 1.2);
+
+  const std::vector<std::pair<BendTorsionType, std::vector<double>>> forms{
+      {BendTorsionType::Smoothed, {1500.0, 2.0, 30.0}},
+      {BendTorsionType::SmoothedThreeCosine, {100.0, -250.0, 700.0}},
+      {BendTorsionType::Nicholas, {100.0, -250.0, 700.0}},
+      {BendTorsionType::CFF, {700.0, 110.0, 112.0}},
+      {BendTorsionType::SmoothedCFF, {100.0, -250.0, 700.0}},
+      {BendTorsionType::SmoothedCFF2, {100.0, -250.0, 700.0}},
+      {BendTorsionType::SmoothedCFF3, {700.0, 110.0, 112.0}},
+      {BendTorsionType::CVFF, {700.0, 110.0, 112.0}}};
+  for (const auto& [type, parameters] : forms)
+  {
+    const BendTorsionPotential term({0, 1, 2, 3}, type, parameters);
+    const std::string name = std::format("bend-torsion type {}", static_cast<std::size_t>(type));
+    check(term, straight, nearlyStraight, name + ", straight");
+    check(term, folded, nearlyFolded, name + ", folded");
+  }
+
+  const BondTorsionPotential bondTorsion({0, 1, 2, 3}, BondTorsionType::MM3, {5.0, -3.0, 7.0, 1.4});
+  check(bondTorsion, straight, nearlyStraight, "bond-torsion, straight");
+  check(bondTorsion, folded, nearlyFolded, "bond-torsion, folded");
+  // no central bond: held at 1e-10 Angstrom, with the force of the stretch and none of a dihedral
+  check(bondTorsion, fourAtoms(-0.5, 1.4, 0.0, 0.6, 1.2), fourAtoms(-0.5, 1.4, 1.0e-9, 0.6, 1.2),
+        "bond-torsion, no bond");
+  for (const double length : {1.0e-10, 1.0e-11, 1.0e-13})
+  {
+    const auto [a, b, c, d] = fourAtoms(-0.5, 0.7, length, 0.6, 1.2);
+    const auto gradient = std::get<1>(bondTorsion.potentialEnergyGradientStrain(a, b, c, d));
+    for (const double3& g : gradient) EXPECT_LT(g.length(), 1.0e6) << "central bond " << length;
   }
 }

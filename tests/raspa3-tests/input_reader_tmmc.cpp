@@ -2007,6 +2007,127 @@ TEST(INPUT_READER_MD, rejects_negative_counts_unknown_units_and_unknown_mixing_r
   expectRejected(readNVTExample(), forceField.dump(2), "unknown_mixing_rule");
 }
 
+// Every family of CFCMC moves has a lambda, a bias and a bias file of its own. 'LambdaBiasFileName' was read into the
+// one of the grand-canonical swap whatever the moves of the component, relative to the working directory, and a value
+// that is no name was passed over.
+TEST(INPUT_READER, a_lambda_bias_file_goes_to_the_lambda_that_the_moves_follow)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  workspace.write("bias.json", R"({"bias" : [0.0, 1.0, 2.0, 3.0, 4.0]})");
+  workspace.write("other.json", R"({"bias" : [4.0, 3.0, 2.0, 1.0, 0.0]})");
+  workspace.write("nothing.json", R"({"loading" : [4.0, 3.0]})");
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const auto boxInput = [](std::size_t numberOfSystems, std::size_t numberOfComponents)
+  {
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["NumberOfLambdaBins"] = 5;
+    for (const char* key : {"Ensemble", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"})
+      input["Systems"][0].erase(key);
+    input["Systems"][0]["ExternalPressure"] = 1.0e6;
+    std::vector<std::size_t> created(numberOfSystems, 4);
+    for (std::size_t i = 1; i < numberOfSystems; ++i) input["Systems"][i] = input["Systems"][0];
+    input["Components"][0]["CreateNumberOfMolecules"] = created;
+    if (numberOfComponents == 2)
+    {
+      input["Components"][0]["PairComponent"] = 1;
+      input["Components"][0]["MaximumPairDistance"] = 5.0;
+      input["Components"][1] = input["Components"][0];
+      input["Components"][1]["PairComponent"] = 0;
+      input["Components"][1]["Name"] = "partner";
+      input["Components"][1]["FileName"] = "methane.json";
+    }
+    return input;
+  };
+  const auto read = [&](const nlohmann::json& input)
+  {
+    TemporaryInput temporary(input, "lambda_bias", workspace.path());
+    return InputReader(temporary.path().filename().string()).systems;
+  };
+  const auto refusal = [&](const nlohmann::json& input) { return refusalOf(input, "lambda_bias", workspace.path()); };
+  const std::vector<double> zero(5, 0.0), bias{0.0, 1.0, 2.0, 3.0, 4.0}, other{4.0, 3.0, 2.0, 1.0, 0.0};
+
+  {
+    nlohmann::json input = boxInput(1, 1);
+    input["Components"][0]["CFCMC_SwapProbability"] = 1.0;
+    input["Components"][0]["LambdaBiasFileName"] = "bias.json";
+    EXPECT_EQ(read(input)[0].components[0].lambdaGC.biasFactor, bias);
+    // (no file, a file without a bias, and no name)
+    input["Components"][0]["LambdaBiasFileName"] = "missing.json";
+    EXPECT_NE(refusal(input).find("missing.json"), std::string::npos);
+    input["Components"][0]["LambdaBiasFileName"] = "nothing.json";
+    EXPECT_NE(refusal(input).find("nothing.json"), std::string::npos);
+    for (const nlohmann::json& value :
+         {nlohmann::json(5), nlohmann::json(true), nlohmann::json::array(), nlohmann::json::object()})
+    {
+      input["Components"][0]["LambdaBiasFileName"] = value;
+      EXPECT_NE(refusal(input).find("LambdaBiasFileName"), std::string::npos) << value.dump();
+    }
+  }
+  {
+    nlohmann::json input = boxInput(2, 1);
+    input["Components"][0]["GibbsConventionalCFCMCProbability"] = 1.0;
+    input["Components"][0]["LambdaBiasFileName"] = nlohmann::json::array({"bias.json", "other.json"});
+    const std::vector<System> systems = read(input);
+    EXPECT_EQ(systems[0].components[0].lambdaGibbs.biasFactor, bias);
+    EXPECT_EQ(systems[1].components[0].lambdaGibbs.biasFactor, other);
+    EXPECT_EQ(systems[0].components[0].lambdaGC.biasFactor, zero);
+
+    // two lambdas: the file is for one of them by name
+    input["Components"][0]["CFCMC_SwapProbability"] = 1.0;
+    EXPECT_NE(refusal(input).find("more than one lambda"), std::string::npos) << refusal(input);
+    input["Components"][0]["LambdaBiasFileName"] = {{"CFCMC_Gibbs", "bias.json"}, {"cfcmc", "other.json"}};
+    const std::vector<System> named = read(input);
+    EXPECT_EQ(named[1].components[0].lambdaGibbs.biasFactor, bias);
+    EXPECT_EQ(named[1].components[0].lambdaGC.biasFactor, other);
+    input["Components"][0]["LambdaBiasFileName"] = {{"CFCMC_PairSwap", "bias.json"}};
+    EXPECT_NE(refusal(input).find("CFCMC_PairSwap"), std::string::npos);
+  }
+  {
+    nlohmann::json input = boxInput(1, 2);
+    input["Components"][0]["CFCMC_PairSwapProbability"] = 1.0;
+    input["Components"][0]["LambdaBiasFileName"] = "bias.json";
+    const std::vector<System> systems = read(input);
+    EXPECT_EQ(systems[0].components[0].lambdaPairSwap.biasFactor, bias);
+    EXPECT_EQ(systems[0].components[0].lambdaGC.biasFactor, zero);
+    // the second ion follows the lambda of the first
+    input["Components"][0].erase("LambdaBiasFileName");
+    input["Components"][1]["LambdaBiasFileName"] = "bias.json";
+    EXPECT_NE(refusal(input).find("partner"), std::string::npos) << refusal(input);
+  }
+  for (const char* move : {"ReactionConventionalCFCMCProbability", "ReactionCFCMCProbability"})
+  {
+    // the fractional molecules of a reaction follow the lambda of the reaction
+    nlohmann::json input = boxInput(1, 2);
+    for (std::size_t i : {0, 1})
+    {
+      input["Components"][i].erase("PairComponent");
+      input["Components"][i].erase("MaximumPairDistance");
+      input["Components"][i]["LnPartitionFunction"] = 1.0;
+    }
+    input["Systems"][0][move] = 1.0;
+    nlohmann::json reaction;
+    reaction["Reactants"] = std::vector<std::size_t>{1, 0};
+    reaction["Products"] = std::vector<std::size_t>{0, 1};
+    input["Systems"][0]["Reactions"] = nlohmann::json::array({reaction});
+    EXPECT_NO_THROW(read(input)) << move;
+    input["Components"][1]["LambdaBiasFileName"] = "bias.json";
+    EXPECT_NE(refusal(input).find("lambda of a reaction"), std::string::npos) << move << ": " << refusal(input);
+  }
+
+  // a name is taken from the directory of the input file
+  std::filesystem::create_directory(workspace.path() / "elsewhere");
+  nlohmann::json input = boxInput(1, 1);
+  input["Components"][0]["CFCMC_SwapProbability"] = 1.0;
+  input["Components"][0]["LambdaBiasFileName"] = "bias.json";
+  input["Components"][0]["FileName"] = (workspace.path() / "methane.json").string();
+  TemporaryInput temporary(input, "lambda_bias", workspace.path());
+  std::filesystem::copy_file("force_field.json", workspace.path() / "elsewhere" / "force_field.json");
+  ScopedCurrentPath elsewhere(workspace.path() / "elsewhere");
+  EXPECT_EQ(InputReader(temporary.path().string()).systems[0].components[0].lambdaGC.biasFactor, bias);
+}
+
 // 'PairComponent' is a zero-based index into 'Components': an index past the last component is refused (the pair
 // deletion moves indexed the partner unchecked).
 TEST(INPUT_READER_MD, rejects_a_pair_component_out_of_range)

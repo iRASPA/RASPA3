@@ -154,6 +154,119 @@ TEST(powder_diffraction, extinct_reflections_are_no_part_of_a_peak)
   }
 }
 
+// What is extinct is told by the rounding of its own sum and not by the strongest reflection of all angles: where the
+// scattering falls off steeply, for electrons and with large displacement factors, the allowed reflections at high
+// angles are weaker than 1e-12 of that one, and were taken for extinct with the others. Silicon in the cell of
+// diamond: the indices are all odd, or all even with a sum that is a multiple of four.
+TEST(powder_diffraction, weak_reflections_at_high_angles_are_not_taken_for_extinct)
+{
+  const double a = 5.0;
+  const auto silicon = [](double isotropicB)
+  {
+    std::vector<Atom> atoms;
+    for (const double3& corner : {double3(0.0, 0.0, 0.0), double3(0.0, 0.5, 0.5), double3(0.5, 0.0, 0.5),
+                                  double3(0.5, 0.5, 0.0)})
+    {
+      atoms.push_back(Atom{corner, 14, 1.0, isotropicB});
+      atoms.push_back(Atom{corner + double3(0.25, 0.25, 0.25), 14, 1.0, isotropicB});
+    }
+    return atoms;
+  };
+
+  struct Measurement
+  {
+    Radiation radiation;
+    double wavelength, isotropicB, twoThetaMin, twoThetaMax;
+  };
+  for (const Measurement& measurement : {Measurement{Radiation::XRay, 0.7107, 15.0, 85.0, 120.0},
+                                         Measurement{Radiation::XRay, 0.5609, 5.0, 125.0, 170.0},
+                                         Measurement{Radiation::Electron, 0.02508, 3.0, 5.4, 7.0}})
+  {
+    Settings settings = Settings::forWavelength(measurement.radiation, measurement.wavelength);
+    settings.twoThetaMin = measurement.twoThetaMin;
+    settings.twoThetaMax = measurement.twoThetaMax;
+    const SKPowderDiffraction still = SKPowderDiffraction::compute(cubic(a), silicon(0.0), settings);
+    const SKPowderDiffraction moving =
+        SKPowderDiffraction::compute(cubic(a), silicon(measurement.isotropicB), settings);
+
+    // the peaks are those of atoms at rest, each weaker by its own displacement factor
+    ASSERT_GT(still.peaks.size(), 10uz);
+    ASSERT_EQ(moving.peaks.size(), still.peaks.size()) << measurement.wavelength;
+    for (std::size_t i = 0; i < moving.peaks.size(); ++i)
+    {
+      const SKPowderDiffraction::Peak& peak = moving.peaks[i];
+      const int3 index = peak.hkl;
+      const bool odd = index.x % 2 != 0 && index.y % 2 != 0 && index.z % 2 != 0;
+      const bool even = index.x % 2 == 0 && index.y % 2 == 0 && index.z % 2 == 0;
+      EXPECT_TRUE(odd || (even && (index.x + index.y + index.z) % 4 == 0))
+          << index.x << " " << index.y << " " << index.z;
+      EXPECT_EQ(peak.hkl, still.peaks[i].hkl);
+      EXPECT_EQ(peak.multiplicity, still.peaks[i].multiplicity);
+      const double damping = std::exp(-0.5 * measurement.isotropicB / (peak.dSpacing * peak.dSpacing));
+      EXPECT_NEAR(peak.structureFactorSquared / (damping * still.peaks[i].structureFactorSquared), 1.0, 1.0e-9);
+    }
+  }
+}
+
+// The table of peaks and the pattern are of the same peaks. The table left out what is weaker than 1e-12 of the
+// strongest peak of the range while the pattern was drawn with it: over a range that starts at low angles the peaks at
+// the high ones were missing from the table, where a range of the high angles alone had them.
+TEST(powder_diffraction, the_table_lists_every_peak_that_is_drawn)
+{
+  const double a = 5.0;
+  std::vector<Atom> atoms;
+  for (const double3& corner : {double3(0.0, 0.0, 0.0), double3(0.0, 0.5, 0.5), double3(0.5, 0.0, 0.5),
+                                double3(0.5, 0.5, 0.0)})
+  {
+    atoms.push_back(Atom{corner, 14});
+    atoms.push_back(Atom{corner + double3(0.25, 0.25, 0.25), 14});
+  }
+
+  struct Scan
+  {
+    Radiation radiation;
+    double wavelength, isotropicB, twoThetaMin, twoThetaMax;
+    std::size_t peaks;
+  };
+  for (const Scan& scan : {Scan{Radiation::XRay, 0.7107, 15.0, 5.0, 120.0, 36},
+                           Scan{Radiation::XRay, 0.5609, 5.0, 5.0, 170.0, 77},
+                           Scan{Radiation::Electron, 0.02508, 3.0, 0.1, 7.0, 143}})
+  {
+    Settings settings = Settings::forWavelength(scan.radiation, scan.wavelength);
+    settings.twoThetaMin = scan.twoThetaMin;
+    settings.twoThetaMax = scan.twoThetaMax;
+    settings.twoThetaStep = 0.001;
+    settings.u = settings.v = settings.w = 0.0;  // (lines without a width: a peak is the one point nearest to it)
+    for (Atom& atom : atoms) atom.isotropicB = scan.isotropicB;
+    const SKPowderDiffraction pattern = SKPowderDiffraction::compute(cubic(a), atoms, settings);
+
+    // the sums of squares of the indices of diamond: 8 n + 3 for odd ones, 4 times a sum of three squares with an
+    // even sum for the even ones
+    std::set<int> allowed;
+    for (int h = 0; h <= 60; ++h)
+      for (int k = 0; k <= h; ++k)
+        for (int l = 0; l <= k; ++l)
+        {
+          const int square = h * h + k * k + l * l;
+          const bool odd = h % 2 != 0 && k % 2 != 0 && l % 2 != 0;
+          const bool even = h % 2 == 0 && k % 2 == 0 && l % 2 == 0 && (h + k + l) % 4 == 0;
+          const double sine = 0.5 * scan.wavelength * std::sqrt(static_cast<double>(square)) / a;
+          if ((!odd && !even) || square == 0 || sine >= 1.0) continue;
+          const double twoTheta = 2.0 * std::asin(sine) / degrees;
+          if (twoTheta >= scan.twoThetaMin && twoTheta <= scan.twoThetaMax) allowed.insert(square);
+        }
+    ASSERT_EQ(allowed.size(), scan.peaks);
+    EXPECT_EQ(squaredIndices(pattern, a), std::vector<int>(allowed.begin(), allowed.end())) << scan.wavelength;
+
+    for (const SKPowderDiffraction::Peak& peak : pattern.peaks)
+    {
+      EXPECT_GT(peak.intensity, 0.0);
+      const double point = std::round((peak.twoTheta - scan.twoThetaMin) / settings.twoThetaStep);
+      EXPECT_GT(pattern.intensity[static_cast<std::size_t>(point)], 0.0) << peak.twoTheta;
+    }
+  }
+}
+
 TEST(powder_diffraction, simple_cubic_peaks_and_multiplicities)
 {
   const double a = 4.0;

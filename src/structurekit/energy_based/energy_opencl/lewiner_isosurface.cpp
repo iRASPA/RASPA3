@@ -123,6 +123,28 @@ __constant int faceCorners[24] = {
   4, 7, 6, 5
 };
 
+// The product of two numbers as a mantissa and the power of two it is in units of.
+float product_of(float x, float y, __private int *exponent)
+{
+  int exponentOfX = 0, exponentOfY = 0;
+  float mantissa = frexp(x, &exponentOfX) * frexp(y, &exponentOfY);
+  *exponent = exponentOfX + exponentOfY;
+  return mantissa;
+}
+
+// Numbers in units of the power of two next to the largest of them, which changes no digit.
+void in_units_of_the_largest(__private const float *values, __private float *scaled, int n)
+{
+  float largest = 0.0f;
+  for (int i = 0; i < n; ++i) largest = fmax(largest, fabs(values[i]));
+  int exponent = 0;
+  frexp(largest, &exponent);
+  for (int i = 0; i < n; ++i) scaled[i] = ldexp(values[i], -exponent);
+}
+
+// (As in 'MarchingCubes' the products of two corners are compared in units of the larger one. Those of an energy, which
+// is held below 1e10 K, and of a clearance stay within the range of a float as they are, but those of a field of
+// numbers below 1e-18 or above 1e18 do not, and the two extractors have to draw one surface of any field.)
 int test_face(char face, __private const float *cube)
 {
   int idx = (face < 0 ? -face : face) - 1;
@@ -135,13 +157,20 @@ int test_face(char face, __private const float *cube)
   // 3e-4 Angstrom of a clearance) every face was below 1e-7 and "on the level" whatever its sign, where the test
   // in the interior takes the sign as it is. The two then disagreed, and a cube of case 13 came out as a
   // combination that has no tiling: no triangles, a hole in the surface.
-  float det = A * C - B * D;
-  float scale = fabs(A * C) + fabs(B * D);
-  if (fabs(det) <= 4.0f * FLT_EPSILON * scale) return face >= 0;
-  // (by the signs of the face and of A, and not as a product with A: a corner on the level is FLT_MIN, see
-  // 'load_cube', and times a difference below one that product is a zero, of which ">= 0" is true whatever the
-  // sign of the difference; on a device that flushes small numbers to zero for any difference below one)
-  return ((face > 0) == (A > 0.0f)) ? det >= 0.0f : det <= 0.0f;
+  int exponentAC = 0, exponentBD = 0;
+  float AC = product_of(A, C, &exponentAC);
+  float BD = product_of(B, D, &exponentBD);
+  if (AC != 0.0f && BD != 0.0f)
+  {
+    int larger = max(exponentAC, exponentBD);
+    AC = ldexp(AC, exponentAC - larger);
+    BD = ldexp(BD, exponentBD - larger);
+  }
+  float det = AC - BD;
+  if (fabs(det) <= 4.0f * FLT_EPSILON * (fabs(AC) + fabs(BD))) return face >= 0;
+  // (by the signs of the face and of A, and not as a product with A: a corner on the level is zero, and so is that
+  // product, of which ">= 0" is true whatever the sign of the difference)
+  return ((face > 0) == (A >= 0.0f)) ? det >= 0.0f : det <= 0.0f;
 }
 
 void join_corners(__private int *group, int i, int j)
@@ -155,24 +184,34 @@ void join_corners(__private int *group, int i, int j)
 // for two negative ones, 0 when the interior joins nothing (see 'MarchingCubes::interior_tunnel').
 int interior_tunnel(__private const float *cube)
 {
-  float a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
-  float b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
-            cube[3] * (cube[5] - cube[1]);
+  // (what follows is of the second degree in the corners; their signs are asked of them as they are)
+  float scaled[8];
+  in_units_of_the_largest(cube, scaled, 8);
+
+  float a = (scaled[4] - scaled[0]) * (scaled[6] - scaled[2]) - (scaled[7] - scaled[3]) * (scaled[5] - scaled[1]);
+  float b = scaled[2] * (scaled[4] - scaled[0]) + scaled[0] * (scaled[6] - scaled[2]) -
+            scaled[1] * (scaled[7] - scaled[3]) - scaled[3] * (scaled[5] - scaled[1]);
   if (a == 0.0f) return 0;
   float t = -b / (2.0f * a);
   if (t <= 0.0f || t >= 1.0f) return 0;
 
   float slice[4];
-  for (int i = 0; i < 4; ++i) slice[i] = cube[i] + (cube[i + 4] - cube[i]) * t;
+  for (int i = 0; i < 4; ++i) slice[i] = scaled[i] + (scaled[i + 4] - scaled[i]) * t;
+  in_units_of_the_largest(slice, slice, 4);
   float difference = slice[0] * slice[2] - slice[1] * slice[3];
 
   // a maximum can join the edges 0 and 2, a minimum the edges 1 and 3
   int first = a < 0.0f ? 0 : 1;
   if (a < 0.0f ? difference <= 0.0f : difference >= 0.0f) return 0;
-  int positive = slice[first] > 0.0f;
-  if ((slice[first + 2] > 0.0f) != positive || (slice[first + 1] > 0.0f) == positive ||
-      (slice[(first + 3) % 4] > 0.0f) == positive)
-    return 0;
+  // (an edge has the sign of its two ends where they have one, also where it lies in the level and the slice is zero)
+  int signs[4];
+  for (int i = 0; i < 4; ++i)
+  {
+    int sign = cube[i] >= 0.0f;
+    signs[i] = (cube[i + 4] >= 0.0f) == sign ? sign : slice[i] > 0.0f;
+  }
+  int positive = signs[first];
+  if (signs[first + 2] != positive || signs[first + 1] == positive || signs[(first + 3) % 4] == positive) return 0;
 
   // the corners joined by the edges and the faces
   int group[8];
@@ -180,24 +219,24 @@ int interior_tunnel(__private const float *cube)
   for (int i = 0; i < 4; ++i)
   {
     int next = (i + 1) % 4;
-    if ((cube[i] > 0.0f) == (cube[next] > 0.0f)) join_corners(group, i, next);
-    if ((cube[i + 4] > 0.0f) == (cube[next + 4] > 0.0f)) join_corners(group, i + 4, next + 4);
-    if ((cube[i] > 0.0f) == (cube[i + 4] > 0.0f)) join_corners(group, i, i + 4);
+    if ((cube[i] >= 0.0f) == (cube[next] >= 0.0f)) join_corners(group, i, next);
+    if ((cube[i + 4] >= 0.0f) == (cube[next + 4] >= 0.0f)) join_corners(group, i + 4, next + 4);
+    if ((cube[i] >= 0.0f) == (cube[i + 4] >= 0.0f)) join_corners(group, i, i + 4);
   }
   for (int face = 0; face < 6; ++face)
   {
     int c0 = faceCorners[face * 4], c1 = faceCorners[face * 4 + 1];
     int c2 = faceCorners[face * 4 + 2], c3 = faceCorners[face * 4 + 3];
-    int sign = cube[c0] > 0.0f;
-    if ((cube[c2] > 0.0f) != sign || (cube[c1] > 0.0f) == sign || (cube[c3] > 0.0f) == sign) continue;
+    int sign = cube[c0] >= 0.0f;
+    if ((cube[c2] >= 0.0f) != sign || (cube[c1] >= 0.0f) == sign || (cube[c3] >= 0.0f) == sign) continue;
     if (test_face((char)(face + 1), cube) == sign)
       join_corners(group, c0, c2);
     else
       join_corners(group, c1, c3);
   }
 
-  int from = (cube[first] > 0.0f) == positive ? first : first + 4;
-  int to = (cube[first + 2] > 0.0f) == positive ? first + 2 : first + 6;
+  int from = (cube[first] >= 0.0f) == positive ? first : first + 4;
+  int to = (cube[first + 2] >= 0.0f) == positive ? first + 2 : first + 6;
   if (group[from] == group[to]) return 0;
   return positive ? 1 : -1;
 }
@@ -214,7 +253,7 @@ int tessellate(__private const float *cube, __private char *edges)
   int lut = 0;
   for (int p = 0; p < 8; ++p)
   {
-    if (cube[p] > 0.0f) lut += 1 << p;
+    if (cube[p] >= 0.0f) lut += 1 << p;
   }
 
   char caseId = lewinerCases[lut * 2];
@@ -348,15 +387,9 @@ void load_cube(__global const float *field, int i, int j, int k, int nx, int ny,
   const int ox[8] = {0, 1, 1, 0, 0, 1, 1, 0};
   const int oy[8] = {0, 0, 1, 1, 0, 0, 1, 1};
   const int oz[8] = {0, 0, 0, 0, 1, 1, 1, 1};
-  for (int p = 0; p < 8; ++p)
-  {
-    cube[p] = sample_field(field, i + ox[p], j + oy[p], k + oz[p], nx, ny, nz) - iso;
-    // (a corner on the level is taken as above it, so that no edge ends on the surface. Only a corner that is on
-    // it: every value within 1e-7 of the level was made positive, the negative ones among them. By the smallest
-    // float there is, as 'MarchingCubes::run' does by the smallest double: a rounding unit is a value of the
-    // field, and with neighbours nearer the level than that it moved the vertex of an edge to its other end.)
-    if (cube[p] == 0.0f) cube[p] = FLT_MIN;
-  }
+  // (A corner on the level counts as above it, as in 'MarchingCubes::run': its value stays zero, and wherever the sign
+  // of a corner is asked it is asked as '>= 0'. It was made the smallest normal float, a value of the field as well.)
+  for (int p = 0; p < 8; ++p) cube[p] = sample_field(field, i + ox[p], j + oy[p], k + oz[p], nx, ny, nz) - iso;
 }
 
 __constant int edgeA[12] = {0, 1, 3, 0, 4, 5, 7, 4, 0, 1, 2, 3};
@@ -385,7 +418,11 @@ void interpolate_edge(__global const float *field, int i, int j, int k, int nx, 
 {
   int a = edgeA[edge];
   int b = edgeB[edge];
-  float u = cube[a] / (cube[a] - cube[b]);
+  // (in units of the power of two next to the larger: near the end of the range the difference is an infinity)
+  int exponent = 0;
+  frexp(fmax(fabs(cube[a]), fabs(cube[b])), &exponent);
+  float atA = ldexp(cube[a], -exponent);
+  float u = atA / (atA - ldexp(cube[b], -exponent));
   float3 d0 = (float3)((float)edgeD0[edge * 3], (float)edgeD0[edge * 3 + 1], (float)edgeD0[edge * 3 + 2]);
   float3 d1 = (float3)((float)edgeD1[edge * 3], (float)edgeD1[edge * 3 + 1], (float)edgeD1[edge * 3 + 2]);
   *pos = (float3)((float)i, (float)j, (float)k) + d0 + (d1 - d0) * u;
@@ -409,9 +446,9 @@ void interior_vertex(__global const float *field, int i, int j, int k, int nx, i
   float weight = 0.0f;
   for (int e = 0; e < 12; ++e)
   {
-    // (an edge without a vertex has two corners of one sign. Not by their product: with a corner on the level,
-    // which is FLT_MIN, the product of two positive values is zero, and the edge counted as one with a vertex)
-    if ((cube[edgeA[e]] > 0.0f) == (cube[edgeB[e]] > 0.0f)) continue;
+    // (an edge without a vertex has two corners of one sign. Not by their product: with a corner on the level that is
+    // zero, and the edge counted as one with a vertex)
+    if ((cube[edgeA[e]] >= 0.0f) == (cube[edgeB[e]] >= 0.0f)) continue;
     float3 ep, en;
     interpolate_edge(field, i, j, k, nx, ny, nz, cube, e, &ep, &en);
     p += ep;

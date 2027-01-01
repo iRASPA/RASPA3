@@ -581,3 +581,62 @@ TEST(vdw_potentials, steep_mie_potentials_have_an_energy_at_an_overlap)
     }
   }
 }
+
+// The factors of the force and of the Hessian of a Mie pair at an overlap. The distance was held for r^-(n + 2) to be
+// in the range of a double, but the coefficient, sigma^n, is up to 1e50 and the factors divide by the distance twice
+// more: they were infinities from n = 34 on, and an infinity times a component of the separation that is zero is not
+// a number. Energy, force and Hessian are of one function, and that function is the Mie form wherever atoms can be.
+TEST(vdw_potentials, the_derivatives_of_a_steep_mie_potential_at_an_overlap_are_numbers)
+{
+  struct Mie
+  {
+    double epsilon, sigma, repulsive, attractive;
+  };
+  // (beads of the size of CF4 and SF6 with the exponents of the SAFT-gamma Mie force fields, a steeper one, a
+  // colloid, and a 12-6 pair)
+  for (const Mie& mie : {Mie{232.62, 4.3370, 34.834, 6.0}, Mie{208.9, 4.97, 36.0, 6.0}, Mie{300.0, 4.5, 48.0, 6.0},
+                         Mie{1000.0, 10.0, 50.0, 6.0}, Mie{120.0, 3.4, 12.0, 6.0}})
+  {
+    const double n = mie.repulsive;
+    const double m = mie.attractive;
+    const double prefactor = mie.epsilon * n / (n - m) * std::pow(n / m, m / (n - m));
+    const double repulsion = prefactor * std::pow(mie.sigma, n);
+    const double attraction = prefactor * std::pow(mie.sigma, m);
+    VDWParameters pair(VDWParameters::Type::Mie, {repulsion, n, attraction, m});
+    pair.computeDerivedParameters(12.0, 300.0);
+
+    for (const double rr : {1.0e-300, 1.0e-30, 1.0e-24, 1.0e-20, 1.0e-18, 1.0e-16, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-8})
+    {
+      const std::string where = std::format("n {}, sigma {}, rr {}", n, mie.sigma, rr);
+      const Potentials::PairDerivatives<0> energy = Potentials::potentialVDW<0>(pair, 1.0, 1.0, rr);
+      const Potentials::PairDerivatives<1> force = Potentials::potentialVDW<1>(pair, 1.0, 1.0, rr);
+      const Potentials::PairDerivatives<2> hessian = Potentials::potentialVDW<2>(pair, 1.0, 1.0, rr);
+      EXPECT_TRUE(isFiniteValue(energy.energy)) << where;
+      EXPECT_TRUE(isFiniteValue(energy.dUdlambda)) << where;
+      EXPECT_TRUE(isFiniteValue(force.firstDerivativeFactor)) << where;
+      EXPECT_TRUE(isFiniteValue(hessian.firstDerivativeFactor)) << where;
+      EXPECT_TRUE(isFiniteValue(hessian.secondDerivativeFactor)) << where;
+      EXPECT_LT(force.firstDerivativeFactor, -1.0) << where;
+      EXPECT_GT(hessian.secondDerivativeFactor, 1.0) << where;
+      EXPECT_EQ(force.energy, energy.energy) << where;
+      EXPECT_EQ(hessian.energy, energy.energy) << where;
+      // the factors of r^-n at one and the same distance: U' / r = -n U / r^2, (U'' - U' / r) / r^2 = n (n + 2) U / r^4
+      const double ratio = hessian.secondDerivativeFactor * (energy.energy / std::abs(hessian.firstDerivativeFactor)) /
+                           std::abs(hessian.firstDerivativeFactor);
+      EXPECT_NEAR(ratio, (n + 2.0) / n, 1.0e-6) << where;
+    }
+
+    // from 1e-3 Angstrom on, far inside any overlap, it is the plain form
+    for (const double r : {1.0e-3, 0.1, 1.0, 4.0, 7.0})
+    {
+      const Potentials::PairDerivatives<2> value = Potentials::potentialVDW<2>(pair, 1.0, 1.0, r * r);
+      const double u = Units::KelvinToEnergy * repulsion * std::pow(r, -n);
+      const double v = Units::KelvinToEnergy * attraction * std::pow(r, -m);
+      EXPECT_NEAR(value.energy + pair.shift, u - v, 1.0e-10 * (u + v)) << "n " << n << ", r " << r;
+      EXPECT_NEAR(value.firstDerivativeFactor * r * r, m * v - n * u, 1.0e-10 * (n * u + m * v)) << "r " << r;
+      EXPECT_NEAR(value.secondDerivativeFactor * r * r * r * r, n * (n + 2.0) * u - m * (m + 2.0) * v,
+                  1.0e-10 * (n * (n + 2.0) * u + m * (m + 2.0) * v))
+          << "n " << n << ", r " << r;
+    }
+  }
+}

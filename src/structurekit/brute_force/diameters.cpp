@@ -332,6 +332,11 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
       Hop hop = hops.back();
       hops.pop_back();
       if (way.closedBy.has_value() && hop.width < way.closedBy->width) break;
+      // No sphere passes where there is no room, and no hop that is left has any: atoms that touch leave nothing
+      // between them, and a crystal that runs through at such points only does not percolate, which is how the other
+      // backends have it. (The loop was closed at a width of zero there: a crystal that percolates with a Df of zero,
+      // and the diameter of its shut cage for Dif.)
+      if (hop.width <= 0.0f) break;
 
       if (!hop.measured)
       {

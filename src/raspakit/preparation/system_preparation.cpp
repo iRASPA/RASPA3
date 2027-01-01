@@ -43,8 +43,7 @@ std::vector<std::vector<double>> Preparation::prepareReplicas(std::span<System> 
   // The list of weights that was given for the ladder, one value per replica. Only the replicas that are compared
   // across temperatures took it ('prepareIdealGasReferences'): here, for the scaled Hamiltonians of solute
   // tempering, the list was not looked at, neither its length nor its values, and every replica ran with a weight
-  // that was computed instead (which for a rigid molecule that is exchanged or probed is none, a shift of its
-  // chemical potential by the logarithm of the weight that was given). The replicas are in the order of the
+  // that was computed instead. The replicas are in the order of the
   // ladder, and take the value of their own place: by the temperature, as across temperatures, would give the
   // replicas of one temperature and several scalings all the first.
   if (!settings.ladderTemperatures.empty())
@@ -59,7 +58,7 @@ std::vector<std::vector<double>> Preparation::prepareReplicas(std::span<System> 
         {
           throw std::runtime_error(std::format(
               "[Ideal-gas reference]: component '{}' has {} values of 'IdealGasRosenbluthWeight' for {} replicas; "
-              "give one per replica (or a single number for a rigid molecule)\n",
+              "give one per replica (or none for a rigid molecule, whose weight is known)\n",
               component.name, ladder.size(), systems.size()));
         }
         const double weight = ladder[replicaId];

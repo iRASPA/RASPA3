@@ -76,12 +76,14 @@ export struct PropertyRadialDistributionFunction
   std::vector<std::vector<double>> pairCountPerBlock;
 
   /// 'frameworkGradients' and 'moleculeGradients' are the gradients of the bodies the sites move with (the atom
-  /// itself, or its rigid molecule, fragment or group); a framework site whose 'frameworkMobile' entry is zero does
-  /// not move and contributes the force on its partner only.
+  /// itself, or its rigid molecule, fragment or group); a framework site whose 'frameworkMobile' entry is zero and a
+  /// molecule site whose 'moleculeFixed' entry is not (none when it is left out) do not move and contribute the force
+  /// on their partner only.
   void sample(const SimulationBox &simulationBox, double beta, std::span<const Atom> frameworkAtoms,
               std::span<const double3> frameworkGradients, std::span<const std::uint8_t> frameworkMobile,
               std::span<const Atom> moleculeAtoms, std::span<const double3> moleculeGradients,
-              std::size_t currentCycle, std::size_t block, double weight = 1.0);
+              std::size_t currentCycle, std::size_t block, double weight = 1.0,
+              std::span<const std::uint8_t> moleculeFixed = {});
   void writeOutput(const ForceField &forceField, std::size_t systemId, double volume,
                    std::vector<std::size_t> &numberOfPseudoAtomsType, std::size_t currentCycle);
 

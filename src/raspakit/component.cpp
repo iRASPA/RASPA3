@@ -2018,13 +2018,14 @@ const Component::BridgingTopology &Component::bridgingTopology() const
     return decision.value_or(true);
   };
 
-  // A re-projected side group keeps its bends to the neighbour the local frame is built on (slot k - 1) and, to
-  // the other neighbour, only when the backbone bend at the slot is what it was at the unit the side group comes
-  // from. The closures keep every backbone bend at its old value by slot, so at the boundary slot a + 4, whose
-  // side group comes from unit b, a FIXED or RIGID bend from a side atom to a + 5 holds only when the backbone
-  // bends at a + 4 and at b are holonomic with the same value. (At the slot b the bend in question reaches the
-  // moving a3 and is refused with the site.) Such a pair copies its side groups in place when no declared centre
-  // asks for the re-projection, and is dropped otherwise.
+  // A re-projected side group takes the angles of its source to the neighbour the local frame is built on (slot
+  // k - 1) and, where the backbone bend at the slot is that at the source, to the other neighbour (slot k + 1) too.
+  // The side group of the boundary slot a + 4 comes from unit b: its angle to a + 5 becomes, at best, what its
+  // source's was to b + 1. That is an atom of the trimer of 'b', to which no side atom of b has a holonomic bend (the
+  // site is refused then), and the angle fluctuates. So a FIXED or RIGID bend from a side atom of a + 4 to a + 5 is
+  // broken by the re-projection whatever the backbone bends are: with FIXED backbone bends of one value at a + 4 and
+  // at b it was taken to hold, where the two units differ in the bends of their side atoms. Such a pair copies its
+  // side groups in place when no declared centre asks for the re-projection, and is dropped otherwise.
   auto holonomicBendBetween = [&](std::size_t x, std::size_t center, std::size_t y) -> const BendPotential*
   {
     for (const BendPotential& bend : intraMolecularPotentials.bends)
@@ -2039,22 +2040,11 @@ const Component::BridgingTopology &Component::bridgingTopology() const
     }
     return nullptr;
   };
-  auto reprojectionBreaksBend = [&](std::size_t a, std::size_t b)
+  auto reprojectionBreaksBendAtNearSlot = [&](std::size_t a)
   {
     const std::size_t k = a + 4;
-    const BendPotential* slotBend = holonomicBendBetween(backboneAtom(k - 1), backboneAtom(k), backboneAtom(k + 1));
-    const BendPotential* sourceBend = holonomicBendBetween(backboneAtom(b - 1), backboneAtom(b), backboneAtom(b + 1));
-    // (a FIXED or RIGID bend has the one parameter, its angle; the rest of the array is not set)
-    if (slotBend != nullptr && sourceBend != nullptr && slotBend->type == sourceBend->type &&
-        slotBend->parameters[0] == sourceBend->parameters[0])
-    {
-      return false;
-    }
-    for (std::size_t side : result.units[k].sideAtoms)
-    {
-      if (holonomicBendBetween(side, backboneAtom(k), backboneAtom(k + 1)) != nullptr) return true;
-    }
-    return false;
+    return std::ranges::any_of(result.units[k].sideAtoms, [&](std::size_t side)
+                               { return holonomicBendBetween(side, backboneAtom(k), backboneAtom(k + 1)) != nullptr; });
   };
   // The other boundary slot, b, whose side group comes from unit a + 4. Its frame is built on b - 1, and the
   // frame of the source on a + 3: so the side group's angle to b - 1 becomes what its source's was to a + 3, an
@@ -2159,7 +2149,7 @@ const Component::BridgingTopology &Component::bridgingTopology() const
       const std::optional<bool> decision = sideGroupReprojection(a, b, decided);
       if (!decision.has_value()) continue;
       bool reproject = decision.value();
-      if (reproject && (reprojectionBreaksBend(a, b) || reprojectionBreaksBendAtFarSlot(b)))
+      if (reproject && (reprojectionBreaksBendAtNearSlot(a) || reprojectionBreaksBendAtFarSlot(b)))
       {
         if (decided) continue;
         reproject = false;
@@ -2527,10 +2517,20 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
     if (idealGasRosenbluthWeightEstimate.has_value())
     {
       const IdealGasRosenbluthWeightEstimate& estimate = idealGasRosenbluthWeightEstimate.value();
+      if (rigid || atoms.size() <= 1uz)
+      {
+        std::print(stream,
+                   "                                  known at {} K from its one conformation (a weight in the input\n"
+                   "                                  is not used)\n",
+                   estimate.temperature);
+      }
+      else
+      {
       std::print(stream, "                                  computed at {} K from {} grows of the isolated molecule\n",
                  estimate.temperature, estimate.numberOfGrows);
       std::print(stream, "                                  relative standard error {:.2e}{}\n", estimate.relativeError,
                  estimate.converged ? "" : " (WARNING: above the tolerance; give 'IdealGasRosenbluthWeight')");
+      }
     }
     if (logInsertionNormalization.has_value())
     {

@@ -30,6 +30,25 @@ TEST(MOVE_STATISTICS_OPTIMIZE, channels_without_trials_keep_their_step)
   EXPECT_EQ(s.maxChange.z, 1.5);
 }
 
+// The step is divided by the target and clamped between the limits. A target of zero made a step that is never
+// accepted grow at every optimization, and limits that are exchanged are none to clamp between.
+TEST(MOVE_STATISTICS_OPTIMIZE, settings_that_say_nothing_keep_the_step)
+{
+  MoveStatistics<double> s{.maxChange = 1.0, .targetAcceptance = 0.0, .lowerLimit = 0.01, .upperLimit = 1.5};
+  s.counts = 10.0;
+  s.optimizeAcceptance();
+  EXPECT_EQ(s.maxChange, 1.0);
+  EXPECT_EQ(s.counts, 0.0);
+
+  MoveStatistics<double3> t{.maxChange = double3(1.0),
+                            .targetAcceptance = double3(0.0, 0.5, 0.5),
+                            .lowerLimit = double3(0.01, 2.0, 0.01),
+                            .upperLimit = double3(1.5, 0.5, 1.5)};
+  t.counts = double3(10.0);
+  t.optimizeAcceptance();
+  EXPECT_EQ(t.maxChange, double3(1.0, 1.0, 0.5));
+}
+
 TEST(MOVE_STATISTICS_OPTIMIZE, cfcmc_lambda_step_follows_the_lambda_changes_only)
 {
   MCMoveStatistics statistics;

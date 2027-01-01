@@ -11,6 +11,8 @@ the undamped form of the charge methods with a cut-off.
 
 import math
 import os
+import subprocess
+import sys
 import unittest
 
 os.environ.setdefault("RASPALIB_QUIET", "1")
@@ -198,6 +200,80 @@ class APairWithoutASizeOrAStrength(unittest.TestCase):
     def test_without_14_pairs_of_their_own_there_is_no_14_table(self):
         force_field = self.force_field(raspalib.VDWParameters(100.0, 3.0))
         self.assertEqual(len(force_field.vdw_parameters_14), 0)
+
+    def test_a_pair_that_the_mixing_leaves_has_no_mixed_regular_interaction(self):
+        # A 1-4 form that does not mix with that of the partner: the 1-4 pair was left with the regular mixed pair,
+        # and a given pair did not replace it.
+        types = raspalib.VDWParameters.Type
+        atoms = [
+            raspalib.PseudoAtom(name=name, framework_type=False, mass=15.0, charge=0.0, atomic_number=6)
+            for name in ("A", "B")
+        ]
+        regular = [raspalib.VDWParameters(50.0, 3.0), raspalib.VDWParameters(80.0, 4.0)]
+        other_form = raspalib.VDWParameters(type=types.MM3, parameters=[30.0, 3.4])
+        given = raspalib.VDWParameters(type=types.LENNARD_JONES_SHIFTED_FORCE, parameters=[77.0, 3.3])
+        plain = raspalib.ForceField(pseudo_atoms=atoms, parameters=regular, parameters_14=[other_form, None])
+        self.assertEqual(plain.vdw_parameters[1].type, types.LENNARD_JONES)
+        self.assertEqual(
+            [pair.type for pair in plain.vdw_parameters_14],
+            [types.MM3, types.NONE, types.NONE, types.LENNARD_JONES],
+        )
+        with_pair = raspalib.ForceField(
+            pseudo_atoms=atoms,
+            parameters=regular,
+            parameters_14=[other_form, None],
+            binary_interactions=[("A", "B", given)],
+        )
+        for table in (with_pair.vdw_parameters, with_pair.vdw_parameters_14):
+            self.assertEqual([table[1].type, table[2].type], [types.LENNARD_JONES_SHIFTED_FORCE] * 2)
+
+
+class SequencesThatFail(unittest.TestCase):
+    def test_an_error_of_a_sequence_is_a_type_error(self):
+        # the conversion of a vector or a matrix ended the interpreter when the length or an item of the sequence
+        # raised: run in a process of its own
+        script = """
+import raspalib
+class NoLength(list):
+    def __len__(self): raise RuntimeError("no length")
+class NoItem:
+    def __len__(self): return self.n
+    def __getitem__(self, i): raise RuntimeError("no item")
+def no_item(n):
+    bad = NoItem(); bad.n = n
+    return bad
+bad = [NoLength(), no_item(1), no_item(3), no_item(4)]
+try:
+    import numpy
+    bad.append(numpy.array(1.0))
+except ImportError:
+    pass
+calls = [
+    lambda v: raspalib.Atom(position=v, charge=0.0, type=0),
+    lambda v: raspalib.SimulationBox(v, raspalib.SimulationBox.SimulationBoxType.TRICLINIC),
+    lambda v: raspalib.SimulationBox([v, v, v], raspalib.SimulationBox.SimulationBoxType.TRICLINIC),
+    lambda v: setattr(component, "blocking_pockets", [v]),
+    lambda v: raspalib.Framework.from_cif(force_field, "none.cif", number_of_unit_cells=v),
+]
+force_field = raspalib.ForceField(
+    pseudo_atoms=[raspalib.PseudoAtom(name="C", framework_type=False, mass=16.0, charge=0.0, atomic_number=6)],
+    parameters=[raspalib.VDWParameters(158.5, 3.72)])
+component = raspalib.Component(force_field=force_field, component_name="C", critical_temperature=190.0,
+    critical_pressure=4.6e6, acentric_factor=0.01,
+    defined_atoms=[raspalib.Atom(position=(0.0, 0.0, 0.0), charge=0.0, type=0)])
+for i, call in enumerate(calls):
+    for value in bad:
+        try:
+            call(value)
+        except TypeError:
+            continue
+        raise SystemExit(f"call {i} took {value!r}")
+print("done")
+"""
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "RASPALIB_QUIET": "1"}
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("done", result.stdout)
 
 
 class AnAlphaOfZero(unittest.TestCase):

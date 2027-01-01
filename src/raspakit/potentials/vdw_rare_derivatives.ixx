@@ -166,14 +166,30 @@ inline RadialJet dampedDispersion(std::size_t order, double b, const RadialJet& 
 }
 }  // namespace Internal
 
+// The energy and the derivatives in the distance at the squared distance 'rr', which is held off zero in place: the
+// caller divides the derivatives by the distance they were taken at.
 export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives evaluateRareVDWDerivatives(
-    const VDWParameters& p, double scalingA, double scalingB, double rr, VDWParameters::Type potentialType)
+    const VDWParameters& p, double scalingA, double scalingB, double& rr, VDWParameters::Type potentialType)
 {
   using namespace Internal;
 
   // Held off zero as in the Lennard-Jones form (potentialVDW): at r = 0 the powers of the radius and the
   // soft-core quotients were 0 / 0 at full coupling, a NaN in the energy that no overlap test sees.
   rr = std::max(rr, 1.0e-20);
+  if (potentialType == VDWParameters::Type::Mie)
+  {
+    // The powers of the other forms, r^-14 and less, are within the range of a double at 1e-10 Angstrom. Those of a
+    // Mie pair, n of up to 36 for the SAFT force fields and any number in an input, are not: the distance is held where
+    // C r^-(n + 4) is 1e260, with C the larger coefficient. That is the largest factor of a Hessian but for n (n + 2);
+    // the other 48 decades are for that, for the 1 / r^5 of a soft core and for sums over pairs. It is 2e-6 Angstrom
+    // for a bead of the size of SF6, n = 36 and C = 1e28. (The bound was on r^-(n + 2), without C and the two powers
+    // the caller divides by: the factor was an infinity, which times a component of the separation that is zero is not
+    // a number. 'VDWParameters::potentialEnergyAtFullCoupling' holds the same distance.)
+    const double steepest = std::max({p.parameters.y, p.parameters.w, 1.0});
+    const double largest = std::max({std::fabs(p.parameters.x), std::fabs(p.parameters.z), 1.0});
+    const double shortest = std::pow(10.0, (std::log10(largest) - 260.0) / (steepest + 4.0));
+    rr = std::max(rr, shortest * shortest);
+  }
   double scaling = scalingA * scalingB;
   double inverseScaling = 1.0 - scaling;
   RadialJet radius = RadialJet::variable(std::sqrt(rr));
@@ -362,16 +378,8 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
              p.parameters.w * power(r, -6.0) - p.parameters2.x * power(r, -12.0) - p.shift;
       break;
     case VDWParameters::Type::Mie:
-    {
-      // (No nearer than where r^-(n + 2), of the second derivative, is still within the range of a double: the
-      // radius is held at 1e-10 and no lower, where r^-n is beyond it from n = 31 on and the second derivative
-      // from n = 29, for the repulsive exponents of 16 to 36 of the SAFT Mie force fields. An energy that is an
-      // infinity is not seen by an overlap test of a build with finite mathematics only.)
-      const double steepest = std::max({p.parameters.y, p.parameters.w, 1.0});
-      const RadialJet rMie = RadialJet::variable(std::max(r.value, std::pow(10.0, -260.0 / (steepest + 2.0))));
-      term = p.parameters.x * power(rMie, -p.parameters.y) - p.parameters.z * power(rMie, -p.parameters.w) - p.shift;
+      term = p.parameters.x * power(r, -p.parameters.y) - p.parameters.z * power(r, -p.parameters.w) - p.shift;
       break;
-    }
     default:
       return RareVDWDerivatives{0.0, 0.0, 0.0, 0.0};
   }

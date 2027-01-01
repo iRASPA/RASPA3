@@ -112,6 +112,21 @@ DualVector cross(const DualVector& a, const DualVector& b)
 {
   return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
+
+// Whether the angle is undefined: A or D within 1e-10 Angstrom of the line through B and C (n1 = b1 x b2 and
+// n2 = b2 x b3 are that distance times the length of b2), or B and C that close to each other. Coordinates of tens
+// to hundreds of Angstrom are rounded to about 1e-14, so that three atoms on a line leave an arm of that length in
+// any direction; an arm of 1e-10 still has its direction to 1e-4 rad. The potentials in cos(phi) use the same limit
+// ('collinearLimit').
+bool isDegenerate(double n1Squared, double n2Squared, double b2Squared)
+{
+  constexpr double limitSquared = 1.0e-10 * 1.0e-10;
+  return !(b2Squared > limitSquared) || !(n1Squared > limitSquared * b2Squared) ||
+         !(n2Squared > limitSquared * b2Squared);
+}
+
+// The angle of a degenerate geometry, see the description of 'DihedralDerivatives'.
+constexpr double degenerateAngle = 0.5 * std::numbers::pi;
 }  // namespace
 
 double Potentials::dihedralAngle(const double3& posA, const double3& posB, const double3& posC, const double3& posD)
@@ -119,8 +134,12 @@ double Potentials::dihedralAngle(const double3& posA, const double3& posB, const
   const double3 b1 = posB - posA;
   const double3 b2 = posC - posB;
   const double3 b3 = posD - posC;
-  return std::atan2(std::sqrt(b2.length_squared()) * double3::dot(b1, double3::cross(b2, b3)),
-                    double3::dot(double3::cross(b1, b2), double3::cross(b2, b3)));
+  const double3 n1 = double3::cross(b1, b2);
+  const double3 n2 = double3::cross(b2, b3);
+  // (before the arctangent: of a degenerate geometry that is not along an axis both its arguments are the rounding of
+  // the coordinates, and the angle was any angle, another one after every translation or rotation)
+  if (isDegenerate(double3::dot(n1, n1), double3::dot(n2, n2), b2.length_squared())) return degenerateAngle;
+  return std::atan2(std::sqrt(b2.length_squared()) * double3::dot(b1, n2), double3::dot(n1, n2));
 }
 
 Potentials::DihedralDerivatives Potentials::dihedralAngleDerivatives(const double3& posA, const double3& posB,
@@ -139,11 +158,14 @@ Potentials::DihedralDerivatives Potentials::dihedralAngleDerivatives(const doubl
   const double n2Squared = double3::dot(n2, n2);
   const double b2Squared = double3::dot(b2, b2);
   const double b2Length = std::sqrt(b2Squared);
-  result.phi = std::atan2(b2Length * double3::dot(b1, n2), double3::dot(n1, n2));
 
-  // collinear arms: phi is undefined and so are its derivatives
-  constexpr double degenerate = 1.0e-20;
-  if (!(n1Squared > degenerate) || !(n2Squared > degenerate) || !(b2Squared > degenerate)) return result;
+  // collinear arms: the angle of 'dihedralAngle', and no derivatives
+  if (isDegenerate(n1Squared, n2Squared, b2Squared))
+  {
+    result.phi = degenerateAngle;
+    return result;
+  }
+  result.phi = std::atan2(b2Length * double3::dot(b1, n2), double3::dot(n1, n2));
 
   // Blondel-Karplus, with F = A - B = -b1, G = B - C = -b2, H = D - C = b3, so that their A = F x G = n1 and
   // B = H x G = n2, F.G = b1.b2 and H.G = -b3.b2

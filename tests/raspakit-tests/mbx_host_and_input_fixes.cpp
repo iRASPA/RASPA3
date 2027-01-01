@@ -15,8 +15,12 @@ import component;
 import system;
 import simulationbox;
 import running_energy;
+import randomnumbers;
+import averages;
 import mbx_engine;
 import mbx_input;
+import mbx_block_clock;
+import mbx_monte_carlo;
 
 #define ORIENTATION_KERNEL_IMPORT_STD
 #include "../../src/raspakit/mbx/orientation_kernel.hpp"
@@ -97,22 +101,24 @@ std::string refusal(System& system, const std::string& topology, double amplitud
 }
 const std::string_view incompatible = "Incompatible UFF topology, host coordinates or fixed cell";
 
-struct VerifyingTheOrientation
+// A variable of the environment that is set while this lives.
+struct EnvironmentVariable
 {
-  VerifyingTheOrientation()
+  const char* name;
+  EnvironmentVariable(const char* variable, const char* value) : name(variable)
   {
 #ifdef _WIN32
-    _putenv_s("RASPA_VERIFY_ORIENTATION", "1");
+    _putenv_s(name, value);
 #else
-    setenv("RASPA_VERIFY_ORIENTATION", "1", 1);
+    setenv(name, value, 1);
 #endif
   }
-  ~VerifyingTheOrientation()
+  ~EnvironmentVariable()
   {
 #ifdef _WIN32
-    _putenv_s("RASPA_VERIFY_ORIENTATION", "");
+    _putenv_s(name, "");
 #else
-    unsetenv("RASPA_VERIFY_ORIENTATION");
+    unsetenv(name);
 #endif
   }
 };
@@ -157,7 +163,7 @@ struct OrientationTrial
       throw std::runtime_error("the molecule is expected as oxygen, carbon, oxygen");
     place(trial, system.spanOfFrameworkAtoms()[0].position);
 
-    const VerifyingTheOrientation verifying;
+    const EnvironmentVariable verifying("RASPA_VERIFY_ORIENTATION", "1");
     const CapturedOutput output;
     try
     {
@@ -431,4 +437,49 @@ TEST(mbx_host_and_input_fixes, a_failed_evaluation_of_the_bare_host_leaves_its_e
   EXPECT_NO_THROW(system.refreshMBXFrameworkEnergy());
   EXPECT_FALSE(system.mbx.frameworkPermanentEnergyDeferred);
   EXPECT_TRUE(system.mbx.frameworkPermanentEnergyValid);
+}
+
+// The moves in blocks are refused for a host with orientational terms. The option 'MBXCBMCBlockLength' was, and the
+// same length given by RASPA_MBX_CBMC_BLOCK was not: the run started its blocks.
+TEST(mbx_host_and_input_fixes, blocks_of_the_environment_are_refused_with_orientational_host_terms)
+{
+  const auto startOfABlock = [](bool orientational) -> std::string
+  {
+    ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+    forceField.useCharge = false;
+    forceField.omitEwaldFourier = true;
+    const std::size_t site = forceField.findPseudoAtom("Si").value();
+    if (orientational)
+      forceField.orientationRows.push_back({site, forceField.findPseudoAtom("C_co2").value(),
+                                            forceField.findPseudoAtom("O_co2").value(), false, {}, 0.0});
+    const SimulationBox box(30.0, 30.0, 30.0);
+    std::vector<Atom> atoms{Atom({0.5, 0.5, 0.5}, 0.0, 1.0, 0, static_cast<std::uint16_t>(site), 0, 0, false)};
+    Framework framework(forceField, "one-site", box, 1, atoms, atoms, int3(1, 1, 1));
+    const Component co2 = Component::makeCO2(forceField, 0, false);
+    std::vector<System> systems;
+    systems.emplace_back(forceField, box, false, 300.0, 1.0e4, 1.0, framework, std::vector<Component>{co2},
+                         std::vector<std::vector<double3>>{}, std::vector<std::size_t>{0}, 5);
+    systems.front().mbx.settings = "{}";  // (a system with MBX; the block ends where the library is asked)
+
+    MBXGrandBlockClock clock;
+    RandomNumber random(std::optional<std::size_t>{12uz});
+    const BlockErrorEstimation estimation(5, 10);
+    std::size_t stepsPerCycle = 4, steps = 0, fractionalSystem = 0;
+    try
+    {
+      MBXCycle cycle(systems, clock, random, 0, true, false);
+      (void)cycle.performBlocks(stepsPerCycle, steps, fractionalSystem, estimation, false, [](std::size_t) {});
+    }
+    catch (const std::exception& error)
+    {
+      return error.what();
+    }
+    return "";
+  };
+  const std::string_view refused = "MBX blocks are unsupported with orientational host terms";
+
+  EXPECT_EQ(startOfABlock(true), "");  // no blocks asked for
+  const EnvironmentVariable blocks("RASPA_MBX_CBMC_BLOCK", "4");
+  EXPECT_EQ(startOfABlock(true), refused);
+  EXPECT_NE(startOfABlock(false), refused);
 }

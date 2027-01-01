@@ -516,14 +516,16 @@ double VDWParameters::potentialEnergyAtFullCoupling(double rr) const
     case Type::Mie:
     {
       // p_0/r^p_1-p_2/r^p_3
-      // No nearer than the pair loops hold the distance ('evaluateRareVDWDerivatives': where r^-(n + 2) is still
-      // within the range of a double). The distance was taken as it came, which for the callers with a separation
-      // of their own (the 1-4 pairs of 'VanDerWaalsPotential::calculateEnergy', as in the guide table of the CBMC
-      // look-ahead) is held at 1e-10 Angstrom only: r^-n is an infinity there from n = 31 on, the repulsive
-      // exponents of the SAFT Mie force fields, and the energy of two beads on one point was an infinity or, with
-      // the attraction, not a number, which no overlap test of a build with finite mathematics sees.
+      // No nearer than the pair loops hold the distance, by the same formula: see 'evaluateRareVDWDerivatives', which
+      // needs it for the factors of the Hessian. The distance was taken as it came, which for the callers with a
+      // separation of their own (the 1-4 pairs of 'VanDerWaalsPotential::calculateEnergy', as in the guide table of the
+      // CBMC look-ahead) is held at 1e-10 Angstrom only: r^-n is an infinity there from n = 31 on, the repulsive
+      // exponents of the SAFT Mie force fields, and the energy of two beads on one point was an infinity or, with the
+      // attraction, not a number, which no overlap test of a build with finite mathematics sees.
       const double steepest = std::max({parameters.y, parameters.w, 1.0});
-      const double r = std::max(std::sqrt(rr), std::pow(10.0, -260.0 / (steepest + 2.0)));
+      const double largest = std::max({std::fabs(parameters.x), std::fabs(parameters.z), 1.0});
+      const double shortest = std::pow(10.0, (std::log10(largest) - 260.0) / (steepest + 4.0));
+      const double r = std::max(std::sqrt(rr), shortest);
       return parameters.x / std::pow(r, parameters.y) - parameters.z / std::pow(r, parameters.w);
     }
     case Type::WeeksChandlerAndersen:

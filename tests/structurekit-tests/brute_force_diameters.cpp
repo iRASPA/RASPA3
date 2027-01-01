@@ -390,3 +390,30 @@ TEST(brute_force_diameters, a_hole_in_a_thin_wall_between_face_neighbours_is_fou
   EXPECT_EQ(voxels.numberOfChannels, 1uz);
   EXPECT_EQ(voxels.numberOfPockets, 0uz);
 }
+
+// Spheres of radius 5 on a lattice of 6 x 6 x 8 Å: the cage about the centre of the cell, 0.83 Å in radius, meets its
+// image along x and along y in one point, at a distance of sqrt(3^2 + 4^2) from the spheres on either side. No sphere
+// passes there, and the cage is shut. The pass joined it to its image at a width of zero, and gave a crystal that
+// percolates with a Df of zero and the diameter of the cage for Dif. Slightly smaller spheres leave a way through.
+TEST(brute_force_diameters, a_cage_that_touches_its_image_in_a_point_does_not_percolate)
+{
+  const double cage = std::sqrt(34.0);
+  for (const double radius : {5.0, 4.99})
+  {
+    const BruteForceStructure structure =
+        BruteForceStructure::create("touching", UnitCell(6.0, 6.0, 8.0), {double3(0.0, 0.0, 0.0)}, {radius});
+    // (an odd number of voxels along x and z, for a line between voxel centres through the point of contact)
+    const BruteForceVoxels voxels = BruteForceVoxels::build(structure, 8.0 / 9.0);
+    ASSERT_EQ(voxels.counts.x, 7);
+    ASSERT_EQ(voxels.counts.z, 9);
+    ASSERT_EQ(structure.segmentClearance(double3(3.0, -0.5, 4.0), double3(0.0, 1.0, 0.0)), 5.0 - radius);
+
+    const BruteForceDiameters diameters = BruteForceDiameters::compute(structure, voxels);
+    EXPECT_NEAR(diameters.includedSphereDiameter, 2.0 * (cage - radius), 1.0e-6);
+    const bool open = radius < 5.0;
+    EXPECT_EQ(diameters.percolates, open) << radius;
+    EXPECT_EQ(diameters.dimensionality, open ? 2uz : 0uz) << radius;
+    EXPECT_NEAR(diameters.freeSphereDiameter, 2.0 * (5.0 - radius), 1.0e-6) << radius;
+    EXPECT_NEAR(diameters.includedAlongFreePathDiameter, open ? 2.0 * (cage - radius) : 0.0, 1.0e-6) << radius;
+  }
+}

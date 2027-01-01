@@ -30,3 +30,10 @@ class PartialMolarPropertiesData:
     def partial_molar_volume(self) -> collections.abc.Sequence[float]:
         """Return the partial molar volume per component (Angstrom^3)."""
         ...
+
+    @property
+    def defined(self) -> bool:
+        """Whether there are partial molar properties: ``False`` when no block has a
+        particle-number covariance that can be inverted (a number of molecules that does
+        not fluctuate, or is zero)."""
+        ...

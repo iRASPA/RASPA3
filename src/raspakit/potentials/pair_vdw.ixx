@@ -23,7 +23,7 @@ namespace Detail
  */
 template <std::size_t Order>
 [[clang::always_inline]] inline PairDerivatives<Order> vdwFromRareDerivatives(const RareVDWDerivatives& derivatives,
-                                                                              double rr)
+                                                                              double rr, double rrHeld)
 {
   if constexpr (Order == 0)
   {
@@ -31,13 +31,12 @@ template <std::size_t Order>
   }
   else
   {
-    // The radial derivatives are those at a separation held off zero (rr >= 1e-20, 'evaluateRareVDWDerivatives'),
+    // The radial derivatives are those at a separation held off zero ('rrHeld', of 'evaluateRareVDWDerivatives'),
     // and are divided by that same separation. They were divided by the separation as it was given: two atoms
     // that are on one point but for the rounding of their coordinates (rr of 1e-30) had the derivatives of 1e-10
     // Angstrom over a distance of 1e-15 and its square, factors beyond the range of a double for a steep
     // repulsion, and an infinity times a component of the separation that is zero is not a number. (At exactly
     // zero the gradient has no direction and the factors stay zero.)
-    const double rrHeld = std::max(rr, 1.0e-20);
     double firstDerivativeFactor = rr > 0.0 ? derivatives.radialFirstDerivative / std::sqrt(rrHeld) : 0.0;
     if constexpr (Order == 1)
     {
@@ -340,9 +339,10 @@ export template <std::size_t Order>
     return Detail::switchedLennardJones<Order>(p, rr, potentialType == VDWParameters::Type::LennardJonesForceSwitched);
   }
 
+  double rrHeld = rr;
   Detail::RareVDWDerivatives derivatives =
-      Detail::evaluateRareVDWDerivatives(p, scalingA, scalingB, rr, potentialType);
-  return Detail::vdwFromRareDerivatives<Order>(derivatives, rr);
+      Detail::evaluateRareVDWDerivatives(p, scalingA, scalingB, rrHeld, potentialType);
+  return Detail::vdwFromRareDerivatives<Order>(derivatives, rr, rrHeld);
 }
 
 /**

@@ -76,6 +76,15 @@ struct MoveStatistics
   /// Accepted moves since the previous status report.
   T windowAccepted() const { return totalAccepted - reportedAccepted; }
 
+  /// The step 'change' scaled by the ratio of the acceptance to its target, within its limits. Settings that say
+  /// nothing leave it as it is: the ratio to a target of zero is no number for a move that is never accepted, and a
+  /// range with its limits exchanged holds no step (std::clamp is undefined for it).
+  static double optimizedChange(double change, double ratio, double target, double lower, double upper)
+  {
+    if (!(target > 0.0) || !(lower <= upper)) return change;
+    return std::clamp(change * std::clamp(ratio / target, 0.5, 1.5), lower, upper);
+  }
+
   /**
    * \brief Optimizes the acceptance rate of moves.
    *
@@ -91,8 +100,7 @@ struct MoveStatistics
       T ratio = accepted / (counts + T(1.0));
       if constexpr (std::is_same_v<double, T>)
       {
-        T scaling = std::clamp(ratio / targetAcceptance, T(0.5), T(1.5));
-        maxChange = std::clamp(maxChange * scaling, lowerLimit, upperLimit);
+        maxChange = optimizedChange(maxChange, ratio, targetAcceptance, lowerLimit, upperLimit);
       }
       else
       {
@@ -101,8 +109,7 @@ struct MoveStatistics
         for (std::size_t d = 0; d != 3; ++d)
         {
           if (counts[d] == 0.0) continue;
-          double scaling = std::clamp(ratio[d] / targetAcceptance[d], 0.5, 1.5);
-          maxChange[d] = std::clamp(maxChange[d] * scaling, lowerLimit[d], upperLimit[d]);
+          maxChange[d] = optimizedChange(maxChange[d], ratio[d], targetAcceptance[d], lowerLimit[d], upperLimit[d]);
         }
       }
       counts = T{};

@@ -479,39 +479,39 @@ void PropertyLambdaProbabilityHistogram::writeBiasingFile(std::filesystem::path 
 
 void PropertyLambdaProbabilityHistogram::readBiasingFile(std::filesystem::path path)
 {
-  std::ifstream stream(path, std::ios::in);
-
-  if (!std::filesystem::exists(path))
-  {
-    throw std::runtime_error(std::format("[Input reader]: File '{}' not found\n", path.string()));
-  }
-
   std::ifstream input(path);
+  if (!std::filesystem::is_regular_file(path) || !input)
+  {
+    throw std::runtime_error(
+        std::format("[Lambda bias file]: '{}' not found, or not a readable file\n", path.string()));
+  }
 
   nlohmann::basic_json<nlohmann::raspa_map> parsed_lambda_bias_data{};
 
   parsed_lambda_bias_data = nlohmann::json::parse(input);
 
-  if (parsed_lambda_bias_data.contains("bias") && parsed_lambda_bias_data["bias"].is_array())
+  // (any other JSON file was read without a word, and the run started without a bias)
+  if (!parsed_lambda_bias_data.contains("bias") || !parsed_lambda_bias_data["bias"].is_array())
   {
-    std::vector<double> lambda_bias_data = parsed_lambda_bias_data["bias"].get<std::vector<double>>();
-    if (lambda_bias_data.empty())
-    {
-      throw std::runtime_error(std::format("[Lambda bias file]: '{}' holds no bias values\n", path.string()));
-    }
+    throw std::runtime_error(std::format("[Lambda bias file]: '{}' has no list 'bias'\n", path.string()));
+  }
+  std::vector<double> lambda_bias_data = parsed_lambda_bias_data["bias"].get<std::vector<double>>();
+  if (lambda_bias_data.empty())
+  {
+    throw std::runtime_error(std::format("[Lambda bias file]: '{}' holds no bias values\n", path.string()));
+  }
 
-    // resample bias-factor to take different vector size into account
-    for (std::size_t i = 0; i < biasFactor.size(); ++i)
-    {
-      double lambda = static_cast<double>(i) * delta;
+  // resample bias-factor to take different vector size into account
+  for (std::size_t i = 0; i < biasFactor.size(); ++i)
+  {
+    double lambda = static_cast<double>(i) * delta;
 
-      // the nearest sample: i delta (M - 1) lands just below an integer for most i (0.3 * 20 = 5.9999...), and
-      // truncating it read the preceding sample, so even a file of the same size came back shifted by one bin
-      std::size_t index =
-          std::min(static_cast<std::size_t>(std::llround(lambda * static_cast<double>(lambda_bias_data.size() - 1))),
-                   lambda_bias_data.size() - 1);
-      biasFactor[i] = lambda_bias_data[index];
-    }
+    // the nearest sample: i delta (M - 1) lands just below an integer for most i (0.3 * 20 = 5.9999...), and
+    // truncating it read the preceding sample, so even a file of the same size came back shifted by one bin
+    std::size_t index =
+        std::min(static_cast<std::size_t>(std::llround(lambda * static_cast<double>(lambda_bias_data.size() - 1))),
+                 lambda_bias_data.size() - 1);
+    biasFactor[i] = lambda_bias_data[index];
   }
 }
 

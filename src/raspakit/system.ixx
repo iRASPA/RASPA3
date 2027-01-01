@@ -2799,8 +2799,17 @@ export struct System
   /**
    * Accumulate the Borgis force-based RDF from site gradients already stored in atomDynamics
    * (e.g. after an MD integrator force evaluation). Does not recompute forces.
+   *
+   * The estimator integrates over the positions of the sites that move. Molecular dynamics moves every site but the
+   * lab-fixed ones of the framework. Monte Carlo ('movedByMoves') moves the sites that its moves displace: the
+   * framework only with hybrid Monte Carlo, and a component only when a move works on it.
    */
-  void sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, std::size_t currentBlock);
+  void sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, std::size_t currentBlock,
+                                               bool movedByMoves = false);
+
+  /// Why the force-based RDF can not be computed for this system (its forces are not those of the sampled
+  /// distribution), or nothing when it can.
+  [[nodiscard]] std::optional<std::string> forceBasedRDFUnsupportedReason() const;
 
   /**
    * Evaluate full site gradients (framework + inter + Ewald + intramolecular) and sample the

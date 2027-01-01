@@ -479,15 +479,20 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
   double dot_ab = double3::dot(Dab, Dcb);
   double dot_dc = double3::dot(Ddc, Dcb);
 
-  double3 dr = (Dab - dot_ab * Dcb).normalized();
-  double3 ds = (Ddc - dot_dc * Dcb).normalized();
+  double3 dr = Dab - dot_ab * Dcb;
+  double3 ds = Ddc - dot_dc * Dcb;
+
+  // Three atoms on a line or a central bond of no length: no angle, and cos(phi) = 0 (see 'DihedralDerivatives'), as
+  // in 'potentialEnergyGradientStrain'. 'normalized()' leaves only an exact zero as it is: the rounding that is left
+  // of an arm along a line in any other direction was made a unit vector, and the energy was that of any angle.
+  constexpr double collinearLimit = 1.0e-10;
+  const bool degenerate = !((posC - posB).length() > collinearLimit) || !(dr.length() > collinearLimit) ||
+                          !(ds.length() > collinearLimit);
 
   // compute Cos(Phi)
   // Phi is defined in protein convention Phi(trans)=Pi
-  cos_phi = double3::dot(dr, ds);
-
   // Ensure CosPhi is between -1 and 1.
-  cos_phi = std::clamp(cos_phi, -1.0, 1.0);
+  cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr.normalized(), ds.normalized()), -1.0, 1.0);
   cos_phi2 = cos_phi * cos_phi;
 
   switch (type)
@@ -679,12 +684,11 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
   double3 Dcb = posC - posB;
   double rbc = std::sqrt(double3::dot(Dcb, Dcb));
   // Collinear arms (A, B, C or B, C, D on a line: an alkyne, a nitrile, a chain stretched straight) or a central
-  // bond of no length: the torsion angle is undefined. As the energy routine ('calculateEnergy', whose normalized
-  // zero vector stays zero) the energy is that of cos(phi) = 0, and as 'dihedralAngleDerivatives' the derivatives
-  // are zero; the divisions by r, s and the bond length gave NaN gradients.
+  // bond of no length: the torsion angle is undefined. The energy is that of cos(phi) = 0, as in 'calculateEnergy',
+  // and the derivatives are zero, as in 'dihedralAngleDerivatives'; the divisions by r, s and the bond length gave
+  // NaN gradients.
   constexpr double collinearLimit = 1.0e-10;
-  const bool degenerate = !(rbc > collinearLimit);
-  double3 Dcb_unit = degenerate ? double3(0.0, 0.0, 0.0) : Dcb / rbc;
+  double3 Dcb_unit = rbc > collinearLimit ? Dcb / rbc : double3(0.0, 0.0, 0.0);
 
   double3 Ddc = posD - posC;
   double dot_ab = double3::dot(Dab, Dcb_unit);
@@ -698,10 +702,10 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
   double s = std::sqrt(double3::dot(ds, ds));
   ds = s > collinearLimit ? ds / s : double3(0.0, 0.0, 0.0);
 
-  cos_phi = double3::dot(dr, ds);
-  cos_phi = std::clamp(cos_phi, -1.0, 1.0);
+  // (without a central bond the two arms were the outer bonds themselves, and cos(phi) the cosine between those)
+  const bool degenerate = !(rbc > collinearLimit) || !(r > collinearLimit) || !(s > collinearLimit);
+  cos_phi = degenerate ? 0.0 : std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   cos_phi2 = cos_phi * cos_phi;
-
 
   switch (type)
   {
@@ -832,7 +836,7 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
       std::unreachable();
   }
 
-  if (degenerate || !(r > collinearLimit) || !(s > collinearLimit))
+  if (degenerate)
   {
     return {U, {double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 0.0)},
             double3x3{}};

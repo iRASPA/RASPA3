@@ -35,7 +35,10 @@ class MoveStatisticsDouble:
 
     @lower_limit.setter
     def lower_limit(self, arg0: float) -> None:
-        """Set the lower adaptive bound for the move parameter."""
+        """Set the lower adaptive bound for the move parameter.
+
+        ``ValueError`` when it is not finite, negative, or the lower bound is above the upper one
+        (:meth:`set_limits` sets the two together)."""
         ...
 
     @property
@@ -45,7 +48,9 @@ class MoveStatisticsDouble:
 
     @max_change.setter
     def max_change(self, arg0: float) -> None:
-        """Set the maximum allowed parameter change per adaptation step."""
+        """Set the maximum allowed parameter change per adaptation step.
+
+        ``ValueError`` when it is not finite or negative."""
         ...
 
     @property
@@ -55,7 +60,9 @@ class MoveStatisticsDouble:
 
     @target_acceptance.setter
     def target_acceptance(self, arg0: float) -> None:
-        """Set the target acceptance ratio for adaptive tuning."""
+        """Set the target acceptance ratio for adaptive tuning.
+
+        ``ValueError`` when it is not above 0 and at most 1."""
         ...
 
     @property
@@ -80,5 +87,12 @@ class MoveStatisticsDouble:
 
     @upper_limit.setter
     def upper_limit(self, arg0: float) -> None:
-        """Set the upper adaptive bound for the move parameter."""
+        """Set the upper adaptive bound for the move parameter.
+
+        ``ValueError`` when it is not finite, negative, or the lower bound is above the upper one
+        (:meth:`set_limits` sets the two together)."""
+        ...
+
+    def set_limits(self, lower_limit: float, upper_limit: float) -> None:
+        """Set the two limits of the maximum change together, where the order of setting them one by one matters."""
         ...

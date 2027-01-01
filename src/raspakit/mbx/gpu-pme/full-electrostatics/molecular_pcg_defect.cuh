@@ -193,7 +193,13 @@ bool refine(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec
         precondition<Sites,true><<<(nmol+threads/32-1)/(threads/32),threads>>>(
             nmol,ws.inverse.p,w.residual.p,v,s,nullptr);
         products<<<blocks,threads>>>(dims,v,ws.partial.p,nullptr);
-        finish<true><<<1,threads>>>(blocks,ws.partial.p,s,tolerance);
+        // The FP32 copy of the residual can have a norm below the tolerance where that of the FP64 residual is not.
+        // After a correction the FP64 norm is known to have failed: take a step whatever the copy gives. Of the first
+        // residual it is not known: a component rounds off by 2^-24 and the squared norm by 2^-23, so that only a copy
+        // below the tolerance by 2^-22 is converged. With the tolerance itself a solve that had to go on could stop
+        // here without a step: it was given up, with the corrections made so far, and done anew in FP64.
+        const double stop=lastDefect.corrections ? 0.0 : tolerance*(1.0-std::ldexp(1.0,-22));
+        finish<true><<<1,threads>>>(blocks,ws.partial.p,s,stop);
         Progress state{};
         int count=int(std::min<long long>(interval,limit-lastDefect.innerSteps));
         for(int j=0;j<count;) {

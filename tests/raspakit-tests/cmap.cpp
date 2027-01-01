@@ -677,3 +677,38 @@ TEST(cmap, the_gradient_of_a_dihedral_has_no_net_torque_at_a_straight_bend)
     }
   }
 }
+
+// Three atoms on a line have no dihedral angle. The angle was that of the rounding of their coordinates: the energy of
+// the term jumped from one cell of the map to another whenever the molecule was moved. It is 90 degrees, as the
+// torsion potentials have it, in the energy and in the gradient routine, and it has no gradient.
+TEST(cmap, a_straight_bend_has_one_angle_and_one_energy_in_every_orientation)
+{
+  const CMAPMap map = makeSurfaceMap(16);
+  const CMAPPotential term({0, 1, 2, 3, 4}, 0);
+
+  // the first three atoms on a line: no phi, but a psi
+  const std::array<double3, 5> chain{double3(-1.4, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0),
+                                     double3(2.1, 1.2, 0.4), double3(3.3, 1.0, 1.5)};
+  const double psi = CMAPPotential::dihedralAngle(chain[1], chain[2], chain[3], chain[4]);
+  const double expected = map.evaluate(0.5 * pi, psi).energy;
+  for (std::size_t i = 0; i != 12; ++i)
+  {
+    const double k = static_cast<double>(i);
+    const double3 x = i == 0 ? double3(1.0, 0.0, 0.0)
+                             : double3(std::sin(1.3 * k), std::cos(2.1 * k), 0.3 + std::sin(0.7 * k)).normalized();
+    const double3 y = double3::cross(double3(0.2, -0.5, 0.8), x).normalized();
+    const double3 z = double3::cross(x, y);
+    std::array<double3, 5> p{};
+    for (std::size_t a = 0; a != 5; ++a)
+    {
+      p[a] = double3(3.7 * k, 21.3 - 2.9 * k, 0.1 * k) + chain[a].x * x + chain[a].y * y + chain[a].z * z;
+    }
+    EXPECT_NEAR(CMAPPotential::dihedralAngle(p[0], p[1], p[2], p[3]), 0.5 * pi, 1.0e-14) << "orientation " << i;
+    const auto [angle, angleGradient] = CMAPPotential::dihedralAngleAndGradient(p[0], p[1], p[2], p[3]);
+    EXPECT_NEAR(angle, 0.5 * pi, 1.0e-14) << "orientation " << i;
+    for (const double3& g : angleGradient) EXPECT_EQ(g.length_squared(), 0.0) << "orientation " << i;
+    EXPECT_NEAR(term.calculateEnergy(map, p[0], p[1], p[2], p[3], p[4]), expected, 1.0e-9) << "orientation " << i;
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(map, p[0], p[1], p[2], p[3], p[4]);
+    EXPECT_NEAR(energy, expected, 1.0e-9) << "orientation " << i;
+  }
+}

@@ -10,6 +10,7 @@ import units;
 import atom;
 import atom_dynamics;
 import forcefield;
+import framework;
 import component;
 import connectivity_table;
 import intra_molecular_potentials;
@@ -25,6 +26,8 @@ import property_energy_histogram;
 import property_density_grid;
 import property_rdf;
 import mc_moves_move_types;
+import mc_moves_probabilities;
+import reaction;
 import mc_moves_parallel_tempering_swap;
 import thermostat;
 import property_loading;
@@ -194,7 +197,7 @@ TEST(driver_property_fixes, force_based_rdf_is_the_ratio_of_the_averaged_force_s
 }
 
 // The force-based RDF needs the forces of the sampled potential: with an external field the gradients lack its
-// forces, and the Monte Carlo sample is refused.
+// forces. It is refused where it is asked for, and where a system that has it all the same is sampled.
 TEST(driver_property_fixes, force_based_rdf_of_a_monte_carlo_system_with_an_external_field_is_refused)
 {
   const ForceField forceField = makeZeroForceField();
@@ -202,7 +205,10 @@ TEST(driver_property_fixes, force_based_rdf_of_a_monte_carlo_system_with_an_exte
       {double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0), double3(5.0, 8.0, 5.0), double3(6.5, 8.0, 5.0)}};
   System system(forceField, SimulationBox(20.0, 20.0, 20.0), true, 300.0, 1e4, 1.0, {}, {makeDimer(forceField, false)},
                 positions, {0}, 5);
-  system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+  const PropertyRadialDistributionFunction rdf(1, 1, 40, 10.0, 1, 1);
+  EXPECT_THROW(system.setPropertyRDF(rdf), std::runtime_error);
+  EXPECT_FALSE(system.propertyRadialDistributionFunction.has_value());
+  system.propertyRadialDistributionFunction = rdf;
   EXPECT_THROW(system.sampleForceBasedRDFWithFullGradients(0, 0), std::runtime_error);
 }
 
@@ -221,6 +227,7 @@ TEST(driver_property_fixes, polarized_force_based_rdf_matches_energy_differences
     if (moments) dimer.bondDipoles = {{0, 1, 0.12}};
     const std::vector<std::vector<double3>> positions = {
         {double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0), double3(10.0, 5.0, 5.0), double3(11.5, 5.0, 5.0)}};
+    dimer.mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
     System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1e4, 1.0, {}, {dimer}, positions, {0}, 5);
     auto atoms = system.spanOfMoleculeAtoms();
     ASSERT_EQ(atoms.size(), 4uz);
@@ -286,6 +293,197 @@ TEST(driver_property_fixes, force_based_rdf_takes_the_body_force_of_a_rigid_mole
 
   const auto [average, error] = system.propertyRadialDistributionFunction->result(0, 0);
   for (std::size_t bin = 0; bin != average.size(); ++bin) EXPECT_NEAR(average[bin], 0.0, 1e-12) << bin;
+}
+
+// Monte Carlo displaces the atoms of a flexible framework by hybrid Monte Carlo only. Without it they stand still, and
+// the force that holds them together is balanced by no sampling of their positions: it went into g(r) as if they moved.
+TEST(driver_property_fixes, force_based_rdf_of_monte_carlo_takes_a_framework_that_no_move_displaces_as_fixed)
+{
+  const ForceField forceField = makeZeroForceField();
+  const SimulationBox box(20.0, 20.0, 20.0);
+  const std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true),
+                                Atom({6.4, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true)};
+  Framework framework(forceField, "two-atom", box, 1, atoms, atoms, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.intraMolecularPotentials.bonds = {BondPotential({0, 1}, BondType::Harmonic, {20000.0, 1.2})};
+  framework.intraMolecularImageShifts.bonds = {{{int3{}, int3{}}}};
+  Component dimer = makeDimer(forceField, false);
+  dimer.mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
+  const std::vector<std::vector<double3>> positions = {{double3(9.0, 5.0, 5.0), double3(10.5, 5.0, 5.0)}};
+
+  const auto sample = [&](double hybridMC, std::size_t steps, bool dynamics)
+  {
+    MCMoveProbabilities systemMoves{};
+    systemMoves.setProbability(Move::Types::HybridMC, hybridMC);
+    System system(forceField, box, false, 300.0, 1e4, 1.0, framework, {dimer}, positions, {0}, 5, systemMoves);
+    system.numberOfHybridMCSteps = steps;
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    system.sampleForceBasedRDFWithFullGradients(0, 0);
+    EXPECT_GT(system.spanOfFrameworkDynamics()[0].gradient.length(), 1.0);
+    if (dynamics)
+    {
+      system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+      system.sampleForceBasedRDFFromCurrentGradients(0, 0);
+    }
+    return system.propertyRadialDistributionFunction->result(0, 0).first;
+  };
+  const std::vector<double> fixed = sample(0.0, 10, false), moving = sample(1.0, 10, false);
+  for (std::size_t bin = 0; bin != fixed.size(); ++bin) EXPECT_EQ(fixed[bin], 0.0) << bin;
+  EXPECT_GT(std::ranges::max(moving, {}, [](double value) { return std::abs(value); }), 1e-3);
+  EXPECT_EQ(sample(1.0, 0, false), fixed);
+  EXPECT_EQ(sample(0.0, 10, true), moving);
+
+  // A FIXED bond between atoms that move is held by nothing. Where they stand still it is no concern; with hybrid
+  // Monte Carlo it was refused when that move was first drawn only, after the first samples.
+  framework.intraMolecularPotentials.bonds = {BondPotential({0, 1}, BondType::Fixed, {1.4})};
+  MCMoveProbabilities systemMoves{};
+  const PropertyRadialDistributionFunction rdf(1, 1, 40, 10.0, 1, 1);
+  System still(forceField, box, false, 300.0, 1e4, 1.0, framework, {dimer}, positions, {0}, 5, systemMoves);
+  still.setPropertyRDF(rdf);
+  EXPECT_NO_THROW(still.sampleForceBasedRDFWithFullGradients(0, 0));
+  EXPECT_THROW(still.sampleForceBasedRDFFromCurrentGradients(0, 0), std::runtime_error);
+  systemMoves.setProbability(Move::Types::HybridMC, 1.0);
+  System moved(forceField, box, false, 300.0, 1e4, 1.0, framework, {dimer}, positions, {0}, 5, systemMoves);
+  moved.numberOfHybridMCSteps = 10;
+  EXPECT_THROW(moved.setPropertyRDF(rdf), std::runtime_error);
+  moved.propertyRadialDistributionFunction = rdf;
+  EXPECT_THROW(moved.sampleForceBasedRDFWithFullGradients(0, 0), std::runtime_error);
+}
+
+// The same for a component without a move of its own, such as a cation that stays where it was put: the distribution
+// around it follows from the force on the partner alone. Of two such molecules nothing is known.
+TEST(driver_property_fixes, force_based_rdf_of_monte_carlo_takes_a_component_without_moves_as_fixed)
+{
+  const ForceField forceField = makeZeroForceField();
+  Component cation = makeDimer(forceField, false), guest = makeDimer(forceField, false);
+  cation.name = "cation";
+  cation.mc_moves_probabilities.setProbability(Move::Types::Widom, 1.0);
+  guest.mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
+  const std::vector<std::vector<double3>> positions = {
+      {double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0), double3(5.0, 14.0, 5.0), double3(6.5, 14.0, 5.0)},
+      {double3(5.0, 8.0, 5.0), double3(6.5, 8.0, 5.0)}};
+  const auto sample = [&](double3 forceOnCation, bool movedByMoves)
+  {
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {cation, guest}, positions,
+                  {0, 0}, 5);
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    std::span<AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+    for (std::size_t i = 0; i != 4; ++i) dynamics[i].gradient = forceOnCation;
+    for (std::size_t i = 4; i != 6; ++i) dynamics[i].gradient = double3(0.0, -1.5, 0.0);
+    system.sampleForceBasedRDFFromCurrentGradients(0, 0, movedByMoves);
+    return system.propertyRadialDistributionFunction->result(0, 0).first;
+  };
+  const std::vector<double> without = sample(double3(0.0, 0.0, 0.0), true);
+  EXPECT_GT(std::ranges::max(without, {}, [](double value) { return std::abs(value); }), 1e-3);
+  EXPECT_EQ(sample(double3(0.0, 40.0, 0.0), true), without);
+  EXPECT_NE(sample(double3(0.0, 40.0, 0.0), false), without);
+}
+
+// A component is mobile where a move samples the position of its molecules freely. The rotations do not, nor do the
+// moves of a fractional molecule, the hops of a tethered proton or a reaction of other components: with one of these
+// the force that keeps such a molecule in its place went into g(r).
+TEST(driver_property_fixes, force_based_rdf_of_monte_carlo_knows_which_moves_displace_a_molecule)
+{
+  using enum Move::Types;
+  const ForceField forceField = makeZeroForceField();
+  Component cation = makeDimer(forceField, false), guest = makeDimer(forceField, false);
+  guest.mc_moves_probabilities.setProbability(Translation, 1.0);
+  const std::vector<std::vector<double3>> positions = {
+      {double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0), double3(5.0, 14.0, 5.0), double3(6.5, 14.0, 5.0)},
+      {double3(5.0, 8.0, 5.0), double3(6.5, 8.0, 5.0)}};
+  struct Case
+  {
+    std::vector<Move::Types> ofTheCation{};
+    std::vector<Move::Types> ofTheSystem{};
+    std::vector<std::size_t> reactants{};
+    bool mobile{false};
+  };
+  const std::vector<Case> cases{{{}, {}, {}, false},
+                                {{Translation}, {}, {}, true},
+                                {{TranslationRotationSmartMC}, {}, {}, true},
+                                {{ReinsertionCBMC}, {}, {}, true},
+                                {{Rotation, RandomRotation, RotationSmartMC}, {}, {}, false},
+                                {{}, {RotationSmartMCAll}, {}, false},
+                                {{}, {TranslationSmartMCAll}, {}, true},
+                                {{}, {VolumeChange}, {}, false},
+                                {{TetheredProtonHop}, {}, {}, false},
+                                {{FractionalReinsertionCBMC}, {}, {}, false},
+                                {{FractionalIdentityExchange}, {}, {}, false},
+                                {{FractionalReinsertionCBMC, FractionalIdentityExchange}, {}, {}, true},
+                                {{}, {ReactionCBMC}, {0, 1}, false},
+                                {{Rotation}, {ReactionCBMC}, {0, 1}, false},
+                                {{}, {ReactionCBMC}, {1, 0}, true},
+                                {{}, {}, {1, 0}, false}};
+  const auto sample = [&](const Case& entry, double3 forceOnCation)
+  {
+    Component first = cation;
+    MCMoveProbabilities systemMoves{};
+    for (const Move::Types move : entry.ofTheCation) first.mc_moves_probabilities.setProbability(move, 1.0);
+    for (const Move::Types move : entry.ofTheSystem) systemMoves.setProbability(move, 1.0);
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {first, guest}, positions,
+                  {0, 0}, 5, systemMoves);
+    if (!entry.reactants.empty()) system.reactions.list.emplace_back(0uz, entry.reactants, entry.reactants);
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    std::span<AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+    for (std::size_t i = 0; i != 4; ++i) dynamics[i].gradient = forceOnCation;
+    for (std::size_t i = 4; i != 6; ++i) dynamics[i].gradient = double3(0.0, -1.5, 0.0);
+    system.sampleForceBasedRDFFromCurrentGradients(0, 0, true);
+    return system.propertyRadialDistributionFunction->result(0, 0).first;
+  };
+  for (std::size_t i = 0; i != cases.size(); ++i)
+  {
+    const bool takesTheForce = sample(cases[i], double3(0.0, 40.0, 0.0)) != sample(cases[i], double3(0.0, 0.0, 0.0));
+    EXPECT_EQ(takesTheForce, cases[i].mobile) << "case " << i;
+  }
+}
+
+// A flexible molecule that is only translated and rotated keeps its conformation: the forces between its own atoms are
+// balanced by no sampling of their distances, and it is moved as one body. A move that samples the conformation makes
+// its atoms sites of their own.
+TEST(driver_property_fixes, force_based_rdf_of_a_flexible_molecule_that_keeps_its_conformation)
+{
+  const ForceField forceField = makeZeroForceField();
+  const std::vector<std::vector<double3>> positions = {
+      {double3(5.0, 5.0, 5.0), double3(6.4, 5.0, 5.0), double3(5.0, 8.0, 5.0), double3(6.4, 8.0, 5.0)}};
+  const auto sample = [&](std::initializer_list<Move::Types> moves)
+  {
+    Component dimer = makeDimer(forceField, true);
+    for (const Move::Types move : moves) dimer.mc_moves_probabilities.setProbability(move, 1.0);
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {dimer}, positions, {0}, 5);
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    system.sampleForceBasedRDFWithFullGradients(0, 0);
+    EXPECT_GT(system.spanOfMoleculeDynamics()[0].gradient.length(), 1.0);
+    const std::vector<double> average = system.propertyRadialDistributionFunction->result(0, 0).first;
+    return std::abs(*std::ranges::max_element(average, {}, [](double value) { return std::abs(value); }));
+  };
+  EXPECT_LT(sample({Move::Types::Translation, Move::Types::Rotation}), 1e-9);
+  EXPECT_GT(sample({Move::Types::Translation, Move::Types::ReinsertionCBMC}), 1e-3);
+}
+
+// An atom that is held by a FIXED or RIGID term outside a rigid group feels a constraint force that the gradients do
+// not hold. Only the terms that the dynamics holds were refused: one that it refuses itself is kept by the growth of
+// Monte Carlo, and the estimator took it. A system that got such a component after the property was set is refused when
+// it is sampled.
+TEST(driver_property_fixes, force_based_rdf_is_refused_for_every_term_that_holds_an_atom)
+{
+  const ForceField forceField = makeZeroForceField();
+  const std::vector<std::vector<double3>> positions = {{double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0)}};
+  const PropertyRadialDistributionFunction rdf(1, 1, 40, 10.0, 1, 1);
+  for (const bool heldByDynamics : {false, true})
+  {
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {},
+                  {makeDimer(forceField, true)}, positions, {0}, 5);
+    EXPECT_FALSE(system.forceBasedRDFUnsupportedReason().has_value());
+    system.setPropertyRDF(rdf);
+    if (heldByDynamics)
+      system.components[0].distanceConstraints.emplace_back();
+    else
+      system.components[0].unsupportedDynamicsConstraints.push_back("a FIXED torsion");
+    EXPECT_TRUE(system.forceBasedRDFUnsupportedReason().has_value());
+    EXPECT_THROW(system.sampleForceBasedRDFWithFullGradients(0, 0), std::runtime_error);
+    EXPECT_THROW(system.sampleForceBasedRDFFromCurrentGradients(0, 0), std::runtime_error);
+    EXPECT_THROW(system.setPropertyRDF(rdf), std::runtime_error);
+  }
 }
 
 // The number density of the density grid is normalised by the average volume of the samples, not by the volume of

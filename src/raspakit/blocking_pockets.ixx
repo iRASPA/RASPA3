@@ -46,6 +46,16 @@ struct Specification
 };
 
 /**
+ * \brief Refuses a sphere that is none.
+ *
+ * \param sphere The fractional positions s_x, s_y, s_z and the radius in Ångström.
+ * \param where What names the sphere in the message.
+ *
+ * \throws std::runtime_error If a position is not finite, or the radius is negative or not finite.
+ */
+void requireSphere(const double4 &sphere, const std::string &where);
+
+/**
  * \brief Reads a 'BlockingPockets' value in any of the forms the input accepts.
  *
  * The value is either a list of spheres, each of them the fractional positions s_x, s_y, s_z and a radius in

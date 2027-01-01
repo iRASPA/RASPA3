@@ -51,16 +51,16 @@ struct IdealGasReference
 bool isFlexibleOpenComponent(const Component& component);
 
 /// Whether the insertions and deletions of component 'componentId' of 'system' divide beta f by its ideal-gas
-/// Rosenbluth weight: those that grow the molecule do, with the weight that was given also for a rigid molecule,
-/// those that place a drawn conformation do not. (A move that takes other components along counts for the
-/// components it takes: the one it is enabled for, the components it changes into, its pair partner, its group
-/// satellites, and the components of the reactions it drives.) Where they do not, a weight that was given is in no
-/// sampled distribution, and is not in the activity that two replicas are compared with.
+/// Rosenbluth weight: those that grow the molecule do, those that place a drawn conformation do not. (A move that
+/// takes other components along counts for the components it takes: the one it is enabled for, the components it
+/// changes into, its pair partner, its group satellites, and the components of the reactions it drives.) Where they do
+/// not, a weight that was given is in no sampled distribution, and is not in the activity that two replicas are
+/// compared with.
 bool insertionsDivideByIdealGasRosenbluthWeight(const System& system, std::size_t componentId);
 
 /// Whether a move of 'system' divides by the ideal-gas Rosenbluth weight of component 'componentId': a molecule
-/// with conformations that is inserted, deleted, probed or converted with configurational bias. (A rigid molecule
-/// and a single bead have the weight one.)
+/// with conformations that is inserted, deleted, probed or converted with configurational bias. (The weight of a
+/// rigid molecule and of a single bead is known: one, but for the charges under a finite cut-off.)
 bool needsIdealGasRosenbluthWeight(const System& system, std::size_t componentId);
 
 /// The ideal-gas Rosenbluth weight of component 'componentId' at the temperature of 'system': the mean weight of
@@ -98,7 +98,8 @@ double isolatedChargeFreeEnergy(const System& system, std::size_t componentId, c
 
 /// Gives every component of 'systems' that needs one ('needsIdealGasRosenbluthWeight') and has none its ideal-gas
 /// Rosenbluth weight at the temperature of its system, with 'Component::idealGasRosenbluthWeightEstimate' telling
-/// that it was computed. A weight that was given is left as it is; one that was computed at another temperature
+/// that it was computed. A weight that was given is left as it is, but for a rigid molecule or a single bead, whose
+/// weight is known: that is used, with a warning when another was given. One that was computed at another temperature
 /// is computed again. Each system is taken on its own: the systems need not be replicas of each other. Also gives
 /// the flexible components with fractional molecules their 'Component::isolatedChargeFreeEnergy'.
 void prepareIdealGasRosenbluthWeights(std::span<System> systems, const IdealGasSettings& settings = {});

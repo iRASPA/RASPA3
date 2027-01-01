@@ -121,6 +121,9 @@ struct Snapshot
 // The distance from a periodic neighbor projected on each reciprocal lattice vector bounds
 // its wrapped fractional displacement. This selects a superset of native centers in a
 // triclinic cell; the two bonds defining an open trimer need not meet at the moved molecule.
+// The margin of 128 eps is for carbons in the central cell, where every caller has put them with
+// systools::FixMonomerCoordinates, however far a molecule has drifted in RASPA. The fractions then round off by a
+// few eps; those of coordinates many cells away would need a margin that grows with that distance.
 inline std::vector<std::size_t> candidateCenters(const Coordinates& xyz, std::size_t added, double cutoff,
                                                  const Coordinates& inv)
 {
