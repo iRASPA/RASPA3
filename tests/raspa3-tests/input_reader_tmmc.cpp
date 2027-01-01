@@ -2774,6 +2774,55 @@ TEST(PARALLEL_TMMC_BET, invalid_window_stops_only_after_three_connected_checks_a
   }
 }
 
+// Three checks in a row say that there is no window, and the last walker still has to cross its own. Every walker went
+// on until it had, and none of their threads was free for a helper of it.
+TEST(PARALLEL_TMMC_BET, only_windows_that_fail_a_check_continue_after_three_checks_without_a_bet_window)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 4;
+  TemporaryInput file(input, "inconsistent_windows", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 4uz);
+  // (the neighbours of a window continue for its replica exchanges)
+  driver.swapEvery = 0uz;
+  driver.hybridTM = true;
+  driver.productionTravel.resize(4);
+  for (std::size_t id = 0; id < 3uz; ++id) driver.productionTravel[id].crossings = driver.requiredWindowCrossings;
+  for (const auto& system : driver.systems) driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+  // A positive exact line on four points cannot qualify for a five-point fit.
+  driver.reweightingNumberOfPressures = 4;
+  for (std::size_t k = 1; k <= 5; ++k)
+  {
+    for (std::size_t id = 0; id < 4uz; ++id)
+    {
+      auto& matrix = driver.systems[id].tmmc;
+      for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+      {
+        for (std::size_t i = 0; i < matrix.cmatrix.size(); ++i)
+          matrix.cmatrix[i] += matrix.minMacrostate + i ? double3(1, 198, 1) : double3(0, 100, 100);
+        driver.blockCollectionMatrices[id].push_back(matrix.cmatrix);
+      }
+    }
+    if (k == 5) driver.productionTravel[3].crossings = driver.requiredWindowCrossings;
+    std::vector<double> priority(4);
+    EXPECT_FALSE(driver.checkProduction(10000 * k, priority));
+    const auto& output = driver.outputJson.at("output").at("tmmc");
+    const auto& check = output.at("productionChecks")[0];
+    ASSERT_EQ(check.at("betStatus"), "Inconsistent") << check.dump();
+    EXPECT_EQ(check.at("invalidBETChecks"), k);
+    EXPECT_EQ(output.contains("terminationReason"), k == 5);
+    const auto expected = k < 3   ? std::vector<std::size_t>{1, 1, 1, 1}
+                          : k < 5 ? std::vector<std::size_t>{0, 0, 0, 1}
+                                  : std::vector<std::size_t>{0, 0, 0, 0};
+    EXPECT_EQ(driver.activeWalkers, expected) << k;
+    if (k < 5) EXPECT_EQ(priority, (std::vector<double>{0.0, 0.0, 0.0, 1.0})) << k;
+  }
+}
+
 TEST(PARALLEL_TMMC_BET, precise_first_fit_keeps_sampling_until_confirmed_across_restart)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

@@ -1895,7 +1895,9 @@ Automatic equilibration must have succeeded if enabled. An explicit loading
 target still applies at every requested pressure and temperature.
 TMMC also requires the same estimator throughout the three checks, agreement
 between sampling pathways and an adequate upper boundary. Crossing, overlap
-and increment precision checks must still pass before this stop.
+and increment precision checks must still pass before this stop. Until the
+third check all windows continue. After it only the windows that fail one of
+these checks do, and idle threads run helpers for them.
 
 To schedule extra samples, the driver differentiates the fixed-window
 area with respect to each log probability increment. It combines the signed

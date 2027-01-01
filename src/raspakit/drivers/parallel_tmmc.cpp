@@ -8614,7 +8614,23 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     // the finished ones would occupy the threads that helpers need to find the increment.
     const bool lastingGap = !gaps.empty() && !history.empty() && history.back().contains("unsupportedIncrements") &&
                             !history.back().at("unsupportedIncrements").empty();
-    if (betTarget && bet.passes < 2uz && betIncrements.empty() && !lastingGap) extendAll = true;
+    // The verdict that the isotherm has no BET window is a result as well. Once it stands, the samples of all windows
+    // are not needed any more, and the run waits only for those that fail a check of their own. With all windows
+    // going, no thread is left for a helper of these: argon in IRMOF-10 at 87 K had its verdict, and its 24 walkers
+    // went on for three poorly known increments above 760 of 783 atoms.
+    nlohmann::json verdict = {{"estimator", estimator}, {"cycles", completedCycles}};
+    if (betTarget)
+    {
+      if (supported)
+      {
+        recordBETWindow(verdict, bet.fit);
+        verdict["noBETWindowWithinError"] = bet.noWindowWithinError;
+      }
+      const bool eligible = supported && pathDisagreements.empty() && !missed &&
+                            (!automaticEquilibration || equilibrationHasConverged());
+      persistentInvalid = persistentInvalidBET(verdict, history.empty() ? nullptr : &history.back(), eligible);
+      if (bet.passes < 2uz && betIncrements.empty() && !lastingGap && !persistentInvalid) extendAll = true;
+    }
     if (extendAll || missed) std::ranges::fill(flags, 1uz);
     if (swapEvery && hybridTM)
     {
@@ -8660,14 +8676,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     }
     if (betTarget)
     {
-      if (supported)
-      {
-        recordBETWindow(status, bet.fit);
-        status["noBETWindowWithinError"] = bet.noWindowWithinError;
-      }
-      const bool eligible = supported && pathDisagreements.empty() && !missed &&
-                            (!automaticEquilibration || equilibrationHasConverged());
-      persistentInvalid = persistentInvalidBET(status, history.empty() ? nullptr : &history.back(), eligible);
+      status.update(verdict);
       status["targetRelativeBETAreaError"] = *betTarget;
       status["betValid"] = betValid;
       status["betConsecutivePasses"] = bet.passes;
