@@ -739,10 +739,16 @@ failed, because the estimates fluctuate with every new count.
 It never moves a boundary back to where it was before an earlier timeout.
 The `reason` of a rejected move is `expectedCycles` or `earlierBounds`.
 
-Ceiling growth can redistribute new states across up to six final windows
-regardless of previous cut moves. The driver prices new increments at
-the mean cost of the last three and checks both predicted traversal
-cost and width against assigning the extension to the last window.
+Ceiling growth can redistribute new states across as many windows as it
+takes, regardless of previous cut moves. Beyond the last six windows, each
+larger group has to halve the predicted crossing time once more, because it
+resets windows that have passed. The driver prices new increments at
+the mean cost of the last three. It checks the predicted traversal cost, and
+for windows with new increments also the width, against assigning the
+extension to the last window. A neighbour in the middle of its crossing test
+keeps its bounds, unless no other division halves the predicted crossing time.
+A walker that has to move up starts from the configuration of the group whose
+loading is nearest to its new window.
 If redistribution fails, a distinct fractional wall with a neighbour
 can grow to 60 chain links or the balanced two-window width, whichever
 is larger. The driver prepares configurations on copies before changing
@@ -772,9 +778,14 @@ precision: `0.01` times `TMMCTargetRelativeLoadingError`, and at most
 `1e-4`. The isotherm and the BET area use nothing but the mean loading,
 so this change, and not the probability of the last loading by itself,
 tells what a longer range is worth. The driver estimates it as the effect
-of the four loadings that one extension adds. Each of them is taken to be
-less probable than the one before by the factor of the flatter of the
-last two measured steps. For argon in FAU a last loading with a
+of the next four loadings. Each of them is taken to be
+less probable than the one before by the factor of the last step. This
+factor is the middle one of as many steps as the loading has standard
+deviations in molecules, and the flatter of the last two in a full pore,
+where the standard deviation is small. On a multilayer the slope of the tail
+is as small as the error of a single step, and two steps do not tell it. The
+driver takes the standard deviation at the highest pressure for which the
+range still holds the mean loading and five of them. For argon in FAU a last loading with a
 probability of 0.4 % misses 0.004 % of the loading, because every further
 atom is five to forty times less probable there. Every loading added at
 that end restarts the tests of the last windows, and its insertions are
@@ -1098,14 +1109,16 @@ link in this segment in either pool suspends the decision.
 Both pools must support the same direction of change at two successive
 checks. If each misses more of the loading than the limit above,
 the window grows within the Gurvich cap. The measured tail tells by how
-many molecules: with the flatter of its last two steps, as few as leave
-less than the limit to a further extension. The first extension adds at most
+many molecules: as few as leave less than the limit beyond the new wall, in
+all of the tail. The first extension adds at most
 \f$\sqrt{N_{\max}}\f$ molecules, the spread of independent ones, and never
-less than four are allowed. A tail that does not decline adds the most allowed. After an extension that proved
-too short, the next one may be twice as long as that one. A range that starts
-far too low then takes a few extensions, each of which waits for a stable
-bias at the new wall. Beyond four molecules the tail is taken to steepen as
-it did from the mean loading to the wall, which is exact for a Gaussian. For
+less than four are allowed. A tail that does not decline adds the most
+allowed. After an extension that proved too short, the next one may be twice
+as long as that one. A range that starts far too low then takes a few
+extensions, each of which waits for a stable bias at the new wall. Beyond
+four molecules the tail is taken to steepen like that of a Gaussian. Its
+variance follows from the slope at the wall and from the mean loading of the
+part below the wall. For
 CFCMC of argon in MWF at 87 K the scout ended at 598 atoms, while WHAM has up
 to 616 at saturation. In steps of at most four the range had reached 628 atoms
 after 695,000 cycles. With a first step of at most four and twice as many each

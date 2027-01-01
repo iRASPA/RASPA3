@@ -407,6 +407,53 @@ TEST(TMMC_SWAP_MODEL, a_range_that_starts_far_too_low_reaches_its_end_in_a_few_e
   EXPECT_LE(updates.size(), 6uz) << updates.dump();
 }
 
+// A range that grows by a large part is divided over as many windows as it takes, and not over the last six. The last
+// window got the whole extension when a neighbour was in the middle of its test. For a model multilayer it was 61
+// loadings wide then, and it was not crossed in 1,500,000 cycles.
+TEST(TMMC_SWAP_MODEL, a_long_extension_is_divided_over_all_windows)
+{
+  const std::size_t start = 120, end = 200, windows = 20;
+  for (const bool testing : {false, true})
+  {
+    SCOPED_TRACE(testing);
+    ScopedDirectory scratch(std::format("tmmc_swap_model_extension_{}", testing));
+    ParallelTMMC driver(makeSystem(start), {87.302}, makeParameters(windows));
+    setScouts(driver, makeModel(end, [](double x) { return langmuir(x); }), start, start - 3uz);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.ceilingFinalized = true;
+    driver.windowTravelTests.resize(windows);
+    ASSERT_EQ(driver.systems.size(), windows);
+    for (std::size_t i = 0; i < windows; ++i)
+    {
+      auto& matrix = driver.systems[i].tmmc;
+      matrix.minMacrostate = 6uz * i;
+      matrix.maxMacrostate = i + 1uz < windows ? 6uz * i + 8uz : start;
+      matrix.initialize();
+      auto& test = driver.windowTravelTests[i];
+      test.passed = i + 1uz < windows;
+      test.biasHeld = test.passed;
+    }
+    driver.windowTravelTests[windows - 2uz].passed = !testing;
+    driver.resizeCeiling(end, 50000);
+    ASSERT_EQ(driver.maxMacrostate, end);
+    std::size_t widest = 0;
+    for (std::size_t i = 0; i < windows; ++i)
+    {
+      const auto& matrix = driver.systems[i].tmmc;
+      widest = std::max(widest, matrix.maxMacrostate - matrix.minMacrostate);
+      if (i) EXPECT_EQ(matrix.minMacrostate + 2uz, driver.systems[i - 1uz].tmmc.maxMacrostate);
+      // (the walkers of this test are empty, and get molecules with the new bounds of their window)
+      if (matrix.minMacrostate == 6uz * i && matrix.maxMacrostate == 6uz * i + 8uz) continue;
+      const auto loading = driver.systems[i].numberOfIntegerMoleculesPerComponent.front();
+      EXPECT_GE(loading, matrix.minMacrostate);
+      EXPECT_LE(loading, matrix.maxMacrostate);
+    }
+    EXPECT_EQ(driver.systems.back().tmmc.maxMacrostate, end);
+    // (the last six windows alone would hold 21 or 22 increments each, and the last one 86)
+    EXPECT_LE(widest, 15uz);
+  }
+}
+
 namespace
 {
 // Sites of one kind: their number, the logarithm of the fugacity that fills half of them, relative to that of

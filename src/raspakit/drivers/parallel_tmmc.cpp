@@ -3264,6 +3264,70 @@ std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, doubl
 // extension may add.
 constexpr std::size_t ceilingExtension = 4uz;
 
+// The standard deviations of the loading between its mean and the end of the range, as for the range of the scouts.
+constexpr double ceilingSpreads = 5.0;
+
+// The standard deviation of the loading at the highest fugacity, at most that of P0, for which the measured range
+// holds the mean loading and 'ceilingSpreads' standard deviations. The end of a range that is too short does not
+// change this spread, while at P0 it cuts the distribution off.
+static double heldSpread(std::span<const double> slopes)
+{
+  if (slopes.empty()) return 0.0;
+  std::vector<double> logWeights(slopes.size() + 1uz);
+  double steepest = 0.0;
+  for (std::size_t i = 0; i < slopes.size(); ++i)
+  {
+    if (!isFiniteValue(slopes[i]) || slopes[i] <= -1e299) return 0.0;
+    logWeights[i + 1uz] = logWeights[i] + slopes[i];
+    steepest = std::max(steepest, slopes[i]);
+  }
+  const auto moments = [&](double shift)
+  {
+    double peak = logWeights.front();
+    for (std::size_t i = 0; i < logWeights.size(); ++i)
+      peak = std::max(peak, logWeights[i] + static_cast<double>(i) * shift);
+    double sum = 0.0, first = 0.0, second = 0.0;
+    for (std::size_t i = 0; i < logWeights.size(); ++i)
+    {
+      const double n = static_cast<double>(i);
+      const double weight = std::exp(logWeights[i] + n * shift - peak);
+      sum += weight, first += n * weight, second += n * n * weight;
+    }
+    const double mean = first / sum;
+    return std::pair{mean, std::sqrt(std::max(0.0, second / sum - mean * mean))};
+  };
+  const auto held = [&](const std::pair<double, double>& m)
+  { return m.first + ceilingSpreads * m.second <= static_cast<double>(slopes.size()); };
+  auto best = moments(0.0);
+  if (held(best)) return best.second;
+  // (at the lower end every loading is far less probable than the one before)
+  double low = -(steepest + 50.0), high = 0.0;
+  best = moments(low);
+  if (!held(best)) return 0.0;
+  for (int i = 0; i < 60; ++i)
+  {
+    const double middle = 0.5 * (low + high);
+    if (const auto m = moments(middle); held(m))
+      low = middle, best = m;
+    else
+      high = middle;
+  }
+  return best.second;
+}
+
+// The slope of the logarithm of the distribution at the end of a range: the middle one of the last steps, and the
+// flatter of the last two when there are no more, so that a step that came out too steep cannot hide the tail. The
+// number of steps is the spread of the loading. In a full pore the slope changes with every loading, and the last two
+// tell it. On a multilayer it hardly changes over twenty, while the error of each step is as large as the slope
+// itself: from two of them a model that needs 227 molecules asked for 210 to 235 in successive checks.
+static double tailSlope(std::span<const double> slopes, std::size_t stretch)
+{
+  std::vector<double> last(slopes.end() - static_cast<std::ptrdiff_t>(stretch), slopes.end());
+  const auto middle = last.begin() + static_cast<std::ptrdiff_t>(stretch / 2uz);
+  std::ranges::nth_element(last, middle);
+  return *middle;
+}
+
 // The most loadings that the next extension may add. The first may add as many as the spread of independent molecules,
 // the square root of their number: what a few loadings are to a range depends on its size. An extension that proved too
 // short is followed by one of at most twice its length. A range that starts far too low then takes a few extensions
@@ -3286,10 +3350,9 @@ static std::size_t longestExtension(const nlohmann::json& stats, std::size_t upp
 }
 
 // The relative change of the mean loading when the range is extended once, by ceilingExtension loadings. On a stable
-// part of the isotherm every further loading is less probable by the factor of the last step. The flatter of the last
-// two measured steps is used for it, so that one step that came out too steep cannot hide the tail. Where each loading
-// is several times less probable than the one before, as in a full pore, these few loadings are all of the tail. A
-// tail that does not decline has no sum, and the same loadings then say what it holds within reach.
+// part of the isotherm every further loading is less probable by the factor of the last step, see tailSlope. Where
+// each loading is several times less probable than the one before, as in a full pore, these few loadings are all of the
+// tail. A tail that does not decline has no sum, and the same loadings then say what it holds within reach.
 static double missingLoading(double edge, double slope, double upper, double mean)
 {
   if (!(mean > 0.0)) return 1.0;
@@ -3324,8 +3387,35 @@ static double missingLoading(const std::vector<double>& logPi, double delta, std
 // for argon in FAU with 131 atoms.
 static bool missesLoading(double missing, double error, double limit) { return missing - error > limit; }
 
-// The number of loadings to add to a range that misses too much of the loading: the smallest number after which a
-// further extension would change the loading by less than the limit, with the same tail. Always adding the most is
+// How much steeper the tail gets with every loading, if it is that of a Gaussian: minus the inverse of the variance. The
+// range cuts the Gaussian off, and its mean is that of the part below the end. With z the distance of the end from the
+// whole mean in standard deviations, the slope at the end is -z / sigma, and the distance of the end from the mean of
+// the part is sigma * (z + phi(z) / Phi(z)). That grows with sigma, so that the two give one sigma. Taking the mean of
+// the part for that of the whole makes a tail too long: a model that needs 226 molecules went to 272 and did not
+// finish its equilibration.
+static double tailSteepening(double slope, double distance)
+{
+  if (!(slope < 0.0) || !(distance > 0.0)) return 0.0;
+  const auto reach = [&](double sigma)
+  {
+    const double z = -slope * sigma;
+    const double density = std::exp(-0.5 * z * z) / std::sqrt(2.0 * std::numbers::pi);
+    return sigma * (z + density / (0.5 * std::erfc(-z / std::numbers::sqrt2)));
+  };
+  // (at z = 0 the distance is sigma * sqrt(2 / pi), and it is larger for every other tail that declines)
+  double low = 0.0, high = distance * std::sqrt(0.5 * std::numbers::pi);
+  for (int i = 0; i < 60; ++i)
+  {
+    const double middle = 0.5 * (low + high);
+    (reach(middle) < distance ? low : high) = middle;
+  }
+  return high > 0.0 ? -1.0 / (high * high) : 0.0;
+}
+
+// The number of loadings to add to a range that misses too much of the loading: the smallest number that leaves less
+// than the limit beyond the new end, with the same tail. All of that tail counts. In a full pore that is the next few
+// loadings, but on a multilayer the next four are a small part of it. A model that needs 227 molecules then went to
+// 198, 206, 217, 218 and 233, each after another 45,000 to 280,000 cycles. Always adding the most is
 // too much for a full pore, where each loading costs a factor of ten and its insertions are accepted a few times in a
 // million trials: argon in FAU went from 132 to 136 atoms and had to come back to 134.
 // Beyond 'ceilingExtension' loadings the tail is taken to steepen as it did from the mean loading to the top, which
@@ -3334,17 +3424,26 @@ static bool missesLoading(double missing, double error, double limit) { return m
 static std::size_t ceilingGrowth(double edge, double slope, double upper, double mean, double limit,
                                  std::size_t longest)
 {
-  if (!(slope < 0.0)) return longest;
-  const double steepening = upper > mean ? slope / (upper - mean) : 0.0;
-  for (std::size_t steps = 1uz; steps < longest; ++steps)
+  if (!(slope < 0.0) || !(mean > 0.0)) return longest;
+  const double steepening = tailSteepening(slope, upper - mean);
+  // the weight of every loading beyond the present end, until it no longer matters
+  std::vector<double> weights;
+  for (double weight = edge; weight > 1e-6 * limit && weights.size() < 100uz * longest;)
   {
-    const double added = static_cast<double>(steps);
-    const bool further = steps > ceilingExtension;
-    const double step = slope + (further ? added * steepening : 0.0);
-    const double decline = added * slope + (further ? 0.5 * added * (added + 1.0) * steepening : 0.0);
-    if (!(missingLoading(edge * std::exp(decline), step, upper + added, mean) > limit)) return steps;
+    const double added = static_cast<double>(weights.size() + 1uz);
+    const double bent = std::max(0.0, added - static_cast<double>(ceilingExtension));
+    weight = edge * std::exp(added * slope + 0.5 * bent * (bent + 1.0) * steepening);
+    weights.push_back(weight);
   }
-  return longest;
+  const double total = 1.0 + std::accumulate(weights.begin(), weights.end(), 0.0);
+  double missed = 0.0;
+  auto steps = weights.size();
+  for (; steps > 0uz; --steps)
+  {
+    missed += weights[steps - 1uz] * (upper + static_cast<double>(steps) - mean);
+    if (missed > limit * total * mean) break;
+  }
+  return std::clamp(steps, 1uz, longest);
 }
 
 // The ceiling decision is made at the largest requested fugacity. Ratios
@@ -3383,8 +3482,9 @@ static std::optional<TMMCCeilingEstimate> estimateCeiling(std::size_t lower, std
 
   const double a = weights.front().back() / totals.front();
   const double b = weights.back().back() / totals.back();
-  const double flattest = std::max({slopes.front()[size - 1uz], slopes.front()[size - 2uz], slopes.back()[size - 1uz],
-                                    slopes.back()[size - 2uz]});
+  const auto stretch = std::clamp(
+      static_cast<std::size_t>(std::min(heldSpread(slopes.front()), heldSpread(slopes.back()))), 2uz, size);
+  const double flattest = std::max(tailSlope(slopes.front(), stretch), tailSlope(slopes.back(), stretch));
   const double end = static_cast<double>(upper);
   TMMCCeilingEstimate result{upper, std::max(a, b), 0.0, mean, missingLoading(std::max(a, b), flattest, end, mean)};
   // Both pools have to miss too much of the loading before the range grows.
@@ -6398,121 +6498,145 @@ std::optional<std::size_t> redistributeWindows(ParallelTMMC& driver, std::size_t
   double best = std::sqrt(late ? 0.6 : (!growth && test.failedTests == 1uz ? 0.7 : 0.8));
   std::size_t first = 0uz;
   std::vector<WindowRange> plan;
-  constexpr auto maxGroup = 6uz;
-  for (auto count = 2uz; count <= std::min(maxGroup, slots); ++count)
+  // A longer range takes as many windows as it needs, a slow window the nearest ones.
+  constexpr auto nearest = 6uz;
+  const auto largest = growth ? slots : std::min(nearest, slots);
+  const auto search = [&](bool interrupt)
   {
-    for (auto left = std::max(start + count - 1uz, slow) + 1uz - count;
-         left <= slow && left + count <= end; ++left)
+    for (auto count = 2uz; count <= largest; ++count)
     {
-      const auto last = left + count - 1uz;
-      const auto lo = systems[left].tmmc.minMacrostate;
-      const auto hi = growth ? upper : systems[last].tmmc.maxMacrostate;
-      if ((left > start && sameBounds(systems[left - 1uz].tmmc, systems[left].tmmc)) ||
-          (last + 1uz < end && sameBounds(systems[last].tmmc, systems[last + 1uz].tmmc))) continue;
-
-      bool eligible = true;
-      std::array<double, maxGroup> scale{};
-      for (auto id = left; id <= last; ++id)
+      // A group beyond the nearest neighbours resets windows that have passed. Give these up only for half of the
+      // expected time, as below.
+      const double wanted = best;
+      if (count > nearest) best *= std::sqrt(0.5);
+      bool found = false;
+      for (auto left = std::max(start + count - 1uz, slow) + 1uz - count;
+           left <= slow && left + count <= end; ++left)
       {
-        const auto& m = systems[id].tmmc;
-        if (id > left)
+        const auto last = left + count - 1uz;
+        const auto lo = systems[left].tmmc.minMacrostate;
+        const auto hi = growth ? upper : systems[last].tmmc.maxMacrostate;
+        if ((left > start && sameBounds(systems[left - 1uz].tmmc, systems[left].tmmc)) ||
+            (last + 1uz < end && sameBounds(systems[last].tmmc, systems[last + 1uz].tmmc))) continue;
+
+        bool eligible = true;
+        std::vector<double> scale(count);
+        for (auto id = left; id <= last; ++id)
         {
-          const auto& prev = systems[id - 1uz].tmmc;
-          if (prev.maxMacrostate != m.minMacrostate + 2uz || prev.minMacrostate >= m.minMacrostate ||
-              prev.maxMacrostate >= m.maxMacrostate ||
-              (!growth && std::count_if(history.begin(), history.end(), [&](const auto& event)
-               {
-                 return event.at("rightWalker") == id && event.value("reason", "") != "ceilingGrowth";
-               }) >= 2))
-            eligible = false;
+          const auto& m = systems[id].tmmc;
+          if (id > left)
+          {
+            const auto& prev = systems[id - 1uz].tmmc;
+            if (prev.maxMacrostate != m.minMacrostate + 2uz || prev.minMacrostate >= m.minMacrostate ||
+                prev.maxMacrostate >= m.maxMacrostate ||
+                (!growth && std::count_if(history.begin(), history.end(), [&](const auto& event)
+                 {
+                   return event.at("rightWalker") == id && event.value("reason", "") != "ceilingGrowth";
+                 }) >= 2))
+              eligible = false;
+          }
+          if (id == slow) continue;
+          const auto& fast = tests[id];
+          if (growth)
+          {
+            if (fast.biasHeld && !fast.passed && !interrupt && (!wideGrowth || fast.crossings)) eligible = false;
+            continue;
+          }
+          // A slow interior window may pass work along to a qualified
+          // outer donor, but may neither widen nor lose a live test.
+          if (id > left && id < last && !fast.passed && !fast.biasHeld) continue;
+          // The test that a donor passed measures its speed. Failures before
+          // it, under another bias, do not disqualify a donor that is faster.
+          if (!fast.passed || !fast.heldSamples) eligible = false;
+          const double time = static_cast<double>(fast.heldSamples) /
+                              static_cast<double>(std::max(driver.requiredWindowCrossings, fast.crossings));
+          if (time >= slowTime) eligible = false;
+          scale[id - left] = std::sqrt(time / slowTime);
         }
-        if (id == slow) continue;
-        const auto& fast = tests[id];
+        if (!eligible) continue;
+
+        auto costs = windowCosts(std::span(systems).subspan(left, count), lo, hi);
         if (growth)
         {
-          if (fast.biasHeld && !fast.passed && (!wideGrowth || fast.crossings)) eligible = false;
-          continue;
+          // Price unsampled steps like the last three measured steps.
+          const auto old = driver.maxMacrostate - lo;
+          const auto tail = std::min(old, 3uz);
+          const auto mean = (costs[old - 1uz] - (old > tail ? costs[old - tail - 1uz] : 0.0)) /
+                            static_cast<double>(tail);
+          for (auto j = old; j < costs.size(); ++j) costs[j] = costs[j - 1uz] + mean;
         }
-        // A slow interior window may pass work along to a qualified
-        // outer donor, but may neither widen nor lose a live test.
-        if (id > left && id < last && !fast.passed && !fast.biasHeld) continue;
-        // The test that a donor passed measures its speed. Failures before
-        // it, under another bias, do not disqualify a donor that is faster.
-        if (!fast.passed || !fast.heldSamples) eligible = false;
-        const double time = static_cast<double>(fast.heldSamples) /
-                            static_cast<double>(std::max(driver.requiredWindowCrossings, fast.crossings));
-        if (time >= slowTime) eligible = false;
-        scale[id - left] = std::sqrt(time / slowTime);
-      }
-      if (!eligible) continue;
-
-      auto costs = windowCosts(std::span(systems).subspan(left, count), lo, hi);
-      if (growth)
-      {
-        // Price unsampled steps like the last three measured steps.
-        const auto old = driver.maxMacrostate - lo;
-        const auto tail = std::min(old, 3uz);
-        const auto mean = (costs[old - 1uz] - (old > tail ? costs[old - tail - 1uz] : 0.0)) /
-                          static_cast<double>(tail);
-        for (auto j = old; j < costs.size(); ++j) costs[j] = costs[j - 1uz] + mean;
-      }
-      auto length = [&](std::size_t low, std::size_t high)
-      {
-        return costs[high - lo - 1uz] - (low == lo ? 0.0 : costs[low - lo - 1uz]);
-      };
-      // Dynamic programming over integer cuts. For each possible right
-      // endpoint retain only the cheapest prefix ending at that cut.
-      const auto width = hi - lo;
-      std::vector<std::vector<std::size_t>> previous(count, std::vector<std::size_t>(width + 1uz));
-      std::vector<double> prefix(width + 1uz, 2.0);
-      prefix[0] = 0.0;
-      for (auto id = left; id <= last; ++id)
-      {
-        const auto& m = systems[id].tmmc;
-        const auto index = id - left;
-        const auto original = length(m.minMacrostate, m.maxMacrostate);
-        const bool bridge = !growth && id != slow && !tests[id].passed;
-        const double factor = growth || bridge ? 1.0 / length(slowMatrix.minMacrostate, growth ? upper : slowMatrix.maxMacrostate)
-                                               : (id == slow ? 1.0 : scale[index]) / original;
-        std::vector<double> next(width + 1uz, 2.0);
-        for (auto k = 0uz; k < width; ++k)
+        auto length = [&](std::size_t low, std::size_t high)
         {
-          if (prefix[k] > best) continue;
-          const auto low = k ? lo + k - 2uz : lo;
-          for (auto cut = id == last ? hi : low + 3uz; cut <= hi - (last - id); ++cut)
+          return costs[high - lo - 1uz] - (low == lo ? 0.0 : costs[low - lo - 1uz]);
+        };
+        // Dynamic programming over integer cuts. For each possible right
+        // endpoint retain only the cheapest prefix ending at that cut.
+        const auto width = hi - lo;
+        std::vector<std::vector<std::size_t>> previous(count, std::vector<std::size_t>(width + 1uz));
+        std::vector<double> prefix(width + 1uz, 2.0);
+        prefix[0] = 0.0;
+        for (auto id = left; id <= last; ++id)
+        {
+          const auto& m = systems[id].tmmc;
+          const auto index = id - left;
+          const auto original = length(m.minMacrostate, m.maxMacrostate);
+          const bool bridge = !growth && id != slow && !tests[id].passed;
+          const double factor =
+              growth || bridge ? 1.0 / length(slowMatrix.minMacrostate, growth ? upper : slowMatrix.maxMacrostate)
+                               : (id == slow ? 1.0 : scale[index]) / original;
+          std::vector<double> next(width + 1uz, 2.0);
+          for (auto k = 0uz; k < width; ++k)
           {
-            if (id != last)
+            if (prefix[k] > best) continue;
+            const auto low = k ? lo + k - 2uz : lo;
+            for (auto cut = id == last ? hi : low + 3uz; cut <= hi - (last - id); ++cut)
             {
-              const auto shift = late ? 2uz : 1uz;
-              if (id < slow && cut < m.maxMacrostate + shift) continue;
-              if (id >= slow && cut + shift > m.maxMacrostate) break;
+              if (id != last)
+              {
+                const auto shift = late ? 2uz : 1uz;
+                if (id < slow && cut < m.maxMacrostate + shift) continue;
+                if (id >= slow && cut + shift > m.maxMacrostate) break;
+              }
+              const auto cost = length(low, cut);
+              if (bridge && (cut - low > m.maxMacrostate - m.minMacrostate || cost > original)) break;
+              double work = std::max(prefix[k], factor * cost);
+              // (the cost of a step above the old end is a guess: its window gets no more loadings than its share)
+              if (growth && cut > driver.maxMacrostate)
+                work = std::max(work, static_cast<double>(cut - low) /
+                                          static_cast<double>(upper - slowMatrix.minMacrostate));
+              if (work > best) break;
+              if (work >= next[cut - lo]) continue;
+              next[cut - lo] = work;
+              previous[index][cut - lo] = k;
             }
-            const auto cost = length(low, cut);
-            if (bridge && (cut - low > m.maxMacrostate - m.minMacrostate || cost > original)) break;
-            double work = std::max(prefix[k], factor * cost);
-            if (growth)
-              work = std::max(work, static_cast<double>(cut - low) / static_cast<double>(upper - slowMatrix.minMacrostate));
-            if (work > best) break;
-            if (work >= next[cut - lo]) continue;
-            next[cut - lo] = work;
-            previous[index][cut - lo] = k;
           }
+          prefix.swap(next);
         }
-        prefix.swap(next);
+        // Prefer fewer resets on ties.
+        if (prefix.back() > best || (prefix.back() == best && !plan.empty())) continue;
+        best = prefix.back();
+        found = true;
+        first = left;
+        plan.resize(count);
+        auto cut = width;
+        for (auto i = count; i > 0uz; --i)
+        {
+          const auto k = previous[i - 1uz][cut];
+          plan[i - 1uz] = {k ? lo + k - 2uz : lo, lo + cut};
+          cut = k;
+        }
       }
-      // Prefer fewer resets on ties.
-      if (prefix.back() > best || (prefix.back() == best && !plan.empty())) continue;
-      best = prefix.back();
-      first = left;
-      plan.resize(count);
-      auto cut = width;
-      for (auto i = count; i > 0uz; --i)
-      {
-        const auto k = previous[i - 1uz][cut];
-        plan[i - 1uz] = {k ? lo + k - 2uz : lo, lo + cut};
-        cut = k;
-      }
+      if (!found) best = wanted;
     }
+  };
+  search(false);
+  // A neighbour in the middle of its test keeps its bounds. Without any other plan the last window would get the whole
+  // extension: for a model multilayer that went from 161 to 201 loadings it was 61 loadings wide, and it was not
+  // crossed in 1,500,000 cycles. Then interrupt the test, for half of the expected time.
+  if (growth && plan.empty())
+  {
+    best = std::sqrt(0.5);
+    search(true);
   }
   if (plan.empty()) return std::nullopt;
 
@@ -6558,7 +6682,22 @@ std::optional<std::size_t> redistributeWindows(ParallelTMMC& driver, std::size_t
   {
     const auto id = first + i;
     const auto [lo, hi] = plan[i];
-    auto& candidate = prepared.emplace_back(systems[id], driver.randoms[id], std::vector<double>{});
+    // Start from the configuration of the group whose loading is nearest to the new window, its own if that is as near.
+    // With many windows in the group some move up by dozens of loadings, and a pore that is nearly full takes few
+    // insertions. The counts stay with the walker, which keeps them as reliable steps when its window is reset.
+    const auto distance = [&](std::size_t walker)
+    {
+      const auto& system = systems[walker];
+      const auto component = system.tmmcComponent();
+      const auto n = system.numberOfIntegerMoleculesPerComponent[component];
+      const auto top = n + (system.tmmc.lambdaChain() && system.components[component].lambdaGC.currentBin != 0uz);
+      return n < lo ? lo - n : top > hi ? top - hi : 0uz;
+    };
+    auto source = id;
+    for (auto walker = first; growth && walker < first + plan.size(); ++walker)
+      if (distance(walker) < distance(source)) source = walker;
+    auto& candidate = prepared.emplace_back(systems[source], driver.randoms[id], std::vector<double>{});
+    if (source != id) candidate.system.tmmc = systems[id].tmmc;
     if (!placeInWindow(candidate.system, candidate.random, plan[i])) return std::nullopt;
     const auto bins = systems[id].tmmc.lambdaBinCount();
     auto& bias = candidate.bias;

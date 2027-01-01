@@ -257,7 +257,7 @@ TEST(TMMC_CEILING, a_long_extension_ends_where_a_gaussian_tail_does)
   EXPECT_EQ(proposal(178, 4), 182uz);
   // Just past the mean the extension goes too far rather than not far enough: the mean of the measured part lies below
   // that of the whole distribution, and its tail seems to steepen more slowly.
-  for (const auto& [upper, highest] : {std::pair{174uz, 197uz}, std::pair{178uz, 192uz}, std::pair{182uz, 192uz}})
+  for (const auto& [upper, highest] : {std::pair{174uz, 197uz}, std::pair{178uz, 193uz}, std::pair{182uz, 192uz}})
     for (const auto longest : {32uz, 64uz})
     {
       EXPECT_GE(proposal(upper, longest), 186uz) << upper;
@@ -267,6 +267,26 @@ TEST(TMMC_CEILING, a_long_extension_ends_where_a_gaussian_tail_does)
   std::vector<double> full(12, 1.0);
   full[10] = full[11] = -std::log(10.0);
   EXPECT_EQ(tmmcEstimateCeiling(0, 0, 100, full, full, 1.e-4, 64)->proposal, 13uz);
+}
+
+// The loading on a multilayer spreads over dozens of molecules, here with a mean of 125 and a variance of 500, and a
+// range needs 206 of them. The slope of its tail is as small as the error of a single step. From the last two steps
+// alone the same range asked for 192 to 380 molecules, by the error of these steps.
+TEST(TMMC_CEILING, the_end_of_a_wide_tail_does_not_follow_the_errors_of_its_last_steps)
+{
+  for (const auto upper : {160uz, 180uz, 190uz})
+    for (const double error : {-0.2, -0.1, 0.0, 0.1, 0.2})
+    {
+      SCOPED_TRACE(std::format("{} molecules, error {}", upper, error));
+      std::vector<double> slopes;
+      for (std::size_t n = 0; n < upper; ++n) slopes.push_back((124.5 - static_cast<double>(n)) / 500.0);
+      slopes[upper - 1uz] += error;
+      slopes[upper - 2uz] += error;
+      const auto estimate = tmmcEstimateCeiling(0, 0, 500, slopes, slopes, 1.e-4, 200);
+      ASSERT_TRUE(estimate);
+      EXPECT_GE(estimate->proposal, 206uz);
+      EXPECT_LE(estimate->proposal, 230uz);
+    }
 }
 
 // In optimized builds an infinity used as the initial running maximum

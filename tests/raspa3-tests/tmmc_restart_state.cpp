@@ -1002,7 +1002,7 @@ TEST(TMMC_SHARED_BIAS, a_settled_ceiling_ignores_a_last_loading_that_adds_nothin
     EXPECT_GT(checks.back().at("missingLoading").get<double>(), 3.e-3);
     EXPECT_FALSE(driver.equilibrationHasConverged());
   }
-  EXPECT_EQ(driver.maxMacrostate, 25uz);
+  EXPECT_EQ(driver.maxMacrostate, 24uz);
   EXPECT_GE(cycle, 45000uz);
 }
 
