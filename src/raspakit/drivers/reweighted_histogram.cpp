@@ -2484,7 +2484,7 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
     check["targetRelativeBETAreaError"] = *betTarget;
     check["betRelativeChange"] = nullptr;
     const bool valid = complete && check.value("betStatus", "") == "Valid" && check.contains("betArea");
-    const bool persistent = persistentInvalidBET(check, prior, eligible && check.value("disconnectedBlocks", 1uz) == 0uz);
+    const bool persistent = persistentInvalidBET(check, prior, eligible);
     const bool loadingReady = !loadingTarget || (check.at("loadingConverged") == true && confirms &&
                                                  prior->contains("loadingConverged") &&
                                                  prior->at("loadingConverged") == true);
@@ -3466,7 +3466,6 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       const double beta = 1.0 / (Units::KB * temperature);
       std::vector<SimulatedIsothermPoint> points;
       std::vector<double> activities;
-      std::vector<double> loadingErrors;
       for (std::size_t i = 0; i < numberOfTargetPressures; ++i)
       {
         const auto [pressure, fugacity, logBetaFugacity] = targetState(temperature, i);
@@ -3477,8 +3476,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
           valid = false;
           break;
         }
-        loadingErrors.push_back(mean > 0.0 ? error / mean : 1.0);
-        maxError = std::max(maxError, loadingErrors.back());
+        maxError = std::max(maxError, mean > 0.0 ? error / mean : 1.0);
         points.push_back({pressure, mean * toMoleculesPerUnitCell});
         activities.push_back(logActivity);
       }
@@ -3490,16 +3488,22 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       const double volume = front.simulationBox.volume * toMoleculesPerUnitCell;
       const auto probe = requireBETProbeProperties(frontComponent);
       const auto bet = fitNitrogenBET(points, mass, volume, probe);
-      recordBETWindow(check, bet, loadingErrors);
+      std::vector<std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms;
+      for (const auto& density : jackknifeLogDensityOfStates)
+      {
+        auto& isotherm = leaveOneOutIsotherms.emplace_back(points);
+        for (std::size_t i = 0; i < isotherm.size(); ++i)
+          isotherm[i].moleculesPerCell = reweight(density, beta, activities[i]).first * toMoleculesPerUnitCell;
+      }
+      recordBETWindow(check, bet);
+      check["noBETWindowWithinError"] = noBETWindowWithinError(bet, points, leaveOneOutIsotherms, mass, volume, probe);
       if (!bet.monolayerPressureConsistent || !isFiniteValue(bet.gravimetricArea) ||
           !(bet.gravimetricArea > 0.0 && bet.windowHigh > bet.windowLow))
         continue;
       std::vector<double> areas;
-      for (const auto& density : jackknifeLogDensityOfStates)
+      for (const auto& isotherm : leaveOneOutIsotherms)
       {
-        for (std::size_t i = 0; i < points.size(); ++i)
-          points[i].moleculesPerCell = reweight(density, beta, activities[i]).first * toMoleculesPerUnitCell;
-        const auto fit = refitNitrogenBET(points, mass, volume, bet, probe);
+        const auto fit = refitNitrogenBET(isotherm, mass, volume, bet, probe);
         if (fit.plateauReading || !isFiniteValue(fit.gravimetricArea) || !(fit.gravimetricArea > 0.0)) break;
         areas.push_back(fit.gravimetricArea);
       }

@@ -9,6 +9,8 @@ import atom;
 import component;
 import double3;
 import forcefield;
+import framework;
+import int3;
 import isotherm_bet;
 import json;
 import mc_moves_move_types;
@@ -632,4 +634,39 @@ TEST(TMMC_SWAP_MODEL, a_scout_that_did_not_settle_leads_to_the_end_of_the_pores)
   for (const auto& test : driver.windowTravelTests) EXPECT_TRUE(test.passed);
   EXPECT_GE(driver.maxMacrostate, full);
   EXPECT_LE(driver.maxMacrostate, full + 2);
+}
+
+// Attraction between the molecules turns the isotherm into a step at a tenth of the saturation pressure, as in
+// IRMOF-10, and there is no valid BET window. The production ends when that holds within the error. It does not wait
+// for every block to have all the steps by itself, or for loadings that no window depends on. With a limit on the
+// errors of the loadings, and all blocks connected, this run took 210,000 cycles.
+TEST(TMMC_SWAP_MODEL, the_production_ends_when_the_isotherm_has_no_bet_window_within_its_error)
+{
+  ScopedDirectory scratch("tmmc_swap_model_no_window");
+  const auto model =
+      makeModel(200, [](double occupancy) { return logit(occupancy) - 3.6 * (occupancy - 0.5) + std::log(0.1); });
+  System system = makeSystem(200);
+  Component component = system.components[0];
+  component.fugacityCoefficient = 1.0;
+  component.fugacityCoefficientGiven = true;
+  component.saturationPressure = 101325.0;
+  component.crossSection = 14.2;
+  component.liquidVolume = 47.5;
+  const Framework framework(system.forceField, "box", SimulationBox(30.0, 30.0, 30.0), 1,
+                            {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, true)}, int3(1, 1, 1));
+  System pores(system.forceField, std::nullopt, false, 87.302, 101325.0, 1.0, {framework}, {component}, {}, {0}, 5);
+  pores.tmmc.minMacrostate = 0;
+  pores.tmmc.maxMacrostate = 200;
+  auto parameters = makeParameters(16);
+  parameters.computeBET = true;
+  parameters.targetRelativeBETAreaError = 0.01;
+  parameters.reweightingPressureRange = {1.0, 101325.0};
+  parameters.reweightingNumberOfPressures = 400;
+  ParallelTMMC driver(std::move(pores), {87.302}, parameters);
+  driver.swapModel = model;
+  driver.run();
+  const auto& output = driver.outputJson.at("output").at("tmmc");
+  EXPECT_EQ(output.value("terminationReason", ""), "NoValidBETWindow");
+  EXPECT_FALSE(driver.productionConverged);
+  EXPECT_LE(driver.numberOfProductionCycles, 60000uz);
 }

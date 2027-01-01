@@ -188,7 +188,40 @@ BETSurfaceArea refitNitrogenBET(std::span<const SimulatedIsothermPoint> points, 
                                                     saturationLoading(points, probe.saturationPressure));
 }
 
-void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors)
+// The errors of the loadings themselves do not tell whether the conclusion is safe. IRMOF-10 has no valid window at
+// 87 K, and 90 % of its loadings had to be known within 2 % before a run could say so. Between 1 and 10 Pa there is
+// less than one atom in a cell: the error there was still 2.7 % after 90,000 cycles of WHAM, when it was below 0.7 %
+// from 100 Pa up to the step at 8,500 Pa, and no check of that run counted.
+bool noBETWindowWithinError(const BETSurfaceArea& bet, std::span<const SimulatedIsothermPoint> points,
+                            std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms, double mass,
+                            double cellVolume, const BETProbeProperties& probe)
+{
+  if (bet.monolayerPressureConsistent || leaveOneOutIsotherms.size() < 3uz) return false;
+  // The squared standard error of the jackknife is B - 1 times the mean squared difference between a leave-one-out
+  // estimate and the pooled one, so that such a difference times sqrt(B - 1) is a deviation of one standard error.
+  const auto degreesOfFreedom = leaveOneOutIsotherms.size() - 1uz;
+  const double scale = studentTCriticalValue(degreesOfFreedom) * std::sqrt(static_cast<double>(degreesOfFreedom));
+  for (const auto& omitted : leaveOneOutIsotherms)
+  {
+    if (omitted.size() != points.size()) return false;
+    for (const double power : {scale, -scale})
+    {
+      std::vector<SimulatedIsothermPoint> edge(points.begin(), points.end());
+      for (std::size_t i = 0; i < edge.size(); ++i)
+      {
+        // (as a ratio, so that no loading becomes negative)
+        const double loading = points[i].moleculesPerCell, other = omitted[i].moleculesPerCell;
+        if (other == loading) continue;
+        edge[i].moleculesPerCell = loading * std::pow(other / loading, power);
+        if (!(loading > 0.0 && other > 0.0) || !isFiniteValue(edge[i].moleculesPerCell)) return false;
+      }
+      if (fitNitrogenBET(edge, mass, cellVolume, probe).monolayerPressureConsistent) return false;
+    }
+  }
+  return true;
+}
+
+void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet)
 {
   check["betStatus"] = bet.betStatus();
   check["betValidWindows"] = validWindowsJson(bet);
@@ -198,12 +231,6 @@ void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span
     check["diagnosticBETArea"] = bet.gravimetricArea;
     if (!bet.plateauReading) check["diagnosticBETWindow"] = {bet.windowLow, bet.windowHigh};
   }
-  if (loadingErrors.empty() || !std::ranges::all_of(loadingErrors, [](double e) { return isFiniteValue(e) && e >= 0.0; }))
-    return;
-  const auto rank = loadingErrors.size() - loadingErrors.size() / 10uz;
-  auto p90 = loadingErrors.begin() + static_cast<std::ptrdiff_t>(rank - 1uz);
-  std::ranges::nth_element(loadingErrors, p90);
-  check["p90RelativeLoadingError"] = *p90;
 }
 
 bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bool eligible)
@@ -212,7 +239,7 @@ bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bo
   // that the isotherm lacks a BET window.
   std::size_t count = 0uz;
   if (eligible && check.contains("betStatus") && check.at("betStatus") != "Valid" &&
-      check.value("p90RelativeLoadingError", 1.0) <= 0.02)
+      check.value("noBETWindowWithinError", false))
   {
     count = 1uz;
     if (prior && prior->value("cycles", 0uz) < check.at("cycles").get<std::size_t>() &&

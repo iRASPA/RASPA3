@@ -178,6 +178,7 @@ struct Outcome
 {
   double area{}, error{}, exact{}, monolayerPressure{};
   bool converged{};
+  std::string termination{};
   std::size_t equilibration{}, production{};
   std::vector<double> pressures;
   nlohmann::json refinements;
@@ -189,6 +190,7 @@ struct Settings
   bool adaptive{true};
   double target{0.01};
   std::size_t maximumProduction{300000};
+  double lowestPressure{1e-3};  ///< Of the reweighted isotherm, over the saturation pressure.
 };
 
 Outcome runModel(const PackingModel& model, const Settings& settings)
@@ -219,7 +221,7 @@ Outcome runModel(const PackingModel& model, const Settings& settings)
   parameters.computeBET = true;
   parameters.randomSeed = settings.seed;
   parameters.reweightingNumberOfPressures = 400;
-  parameters.reweightingPressureRange = {1e-3 * saturationPressure, saturationPressure};
+  parameters.reweightingPressureRange = {settings.lowestPressure * saturationPressure, saturationPressure};
   parameters.printEvery = 1000000;
   parameters.wham.threads = 4;
   parameters.wham.automaticProduction = true;
@@ -249,6 +251,7 @@ Outcome runModel(const PackingModel& model, const Settings& settings)
   outcome.pressures = driver.pressures;
   outcome.refinements = driver.outputJson.at("initialization").value("ladderRefinements", nlohmann::json::array());
   outcome.converged = output.value("productionConverged", false);
+  outcome.termination = output.value("terminationReason", "");
   outcome.equilibration = driver.numberOfEquilibrationCycles;
   outcome.production = driver.numberOfProductionCycles;
   const auto& check = output.at("productionChecks").back();
@@ -316,4 +319,20 @@ TEST(WHAM_SWAP_MODEL, keeps_the_placed_ladder_when_a_slow_packing_opens_a_gap_in
   EXPECT_TRUE(
       std::all_of(placed, outcome.refinements.end(), [](const auto& move) { return move.contains("betPlacement"); }));
   EXPECT_GE(rungsNear(outcome.pressures, outcome.monolayerPressure), 7);
+}
+
+// Attraction between the molecules turns the isotherm into a step at a tenth of the saturation pressure, as in
+// IRMOF-10, and there is no valid BET window. The ladder goes to that step, and few replicas are left where there is
+// less than one molecule in the box. The errors there do not keep a run going that has long shown that the window is
+// missing: with a limit on them this one went on to its last cycle, 300,000.
+TEST(WHAM_SWAP_MODEL, stops_when_the_isotherm_has_no_bet_window_within_its_error)
+{
+  const auto model = makeModel(
+      100, [](double occupancy) { return logit(occupancy) - 3.6 * (occupancy - 0.5) + std::log(0.1); });
+  const Outcome outcome = runModel(model, {.replicas = 24, .seed = 1, .lowestPressure = 1e-5});
+
+  ASSERT_EQ(outcome.monolayerPressure, 0.0) << "the model has a window";
+  EXPECT_FALSE(outcome.converged);
+  EXPECT_EQ(outcome.termination, "NoValidBETWindow");
+  EXPECT_LE(outcome.production, 50000uz);
 }

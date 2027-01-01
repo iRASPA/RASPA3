@@ -7920,6 +7920,7 @@ struct BETPrecision
   double relativeError{};
   std::optional<double> change;
   std::size_t passes{};
+  bool noWindowWithinError{};
 
   bool evaluate(const System& system, const BETProbeProperties& probe, double cells, double target,
                 const nlohmann::json& history, const std::string& estimator, std::size_t cycles)
@@ -7927,6 +7928,7 @@ struct BETPrecision
     const double mass = system.frameworkMass().value_or(system.framework->unitCellMass * cells) / cells;
     const double volume = system.simulationBox.volume / cells;
     fit = fitNitrogenBET(points, mass, volume, probe);
+    noWindowWithinError = noBETWindowWithinError(fit, points, jack, mass, volume, probe);
     if (!fit.monolayerPressureConsistent || !validBETArea(fit)) return false;
     std::vector<double> areas;
     for (const auto& omitted : jack)
@@ -8431,7 +8433,6 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     const std::string estimator = localFugacity ? "local" : "global";
     const auto betTarget = t == 0uz ? targetRelativeBETAreaError : std::nullopt;
     BETPrecision bet;
-    std::vector<double> loadingErrors;
     bool betValid = false;
     double dominantBETError = 0.0;
     std::size_t dominantBETIncrement = 0uz;
@@ -8496,7 +8497,6 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         }
         const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
         const double relativeError = mean > 0.0 ? error / mean : 1.0;
-        if (betTarget) loadingErrors.push_back(relativeError);
         const bool worst = i == 0uz || relativeError > worstError;
         if (worst)
         {
@@ -8660,8 +8660,12 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     }
     if (betTarget)
     {
-      if (supported) recordBETWindow(status, bet.fit, loadingErrors);
-      const bool eligible = supported && allBlocksConnected && pathDisagreements.empty() && !missed &&
+      if (supported)
+      {
+        recordBETWindow(status, bet.fit);
+        status["noBETWindowWithinError"] = bet.noWindowWithinError;
+      }
+      const bool eligible = supported && pathDisagreements.empty() && !missed &&
                             (!automaticEquilibration || equilibrationHasConverged());
       persistentInvalid = persistentInvalidBET(status, history.empty() ? nullptr : &history.back(), eligible);
       status["targetRelativeBETAreaError"] = *betTarget;

@@ -8,6 +8,7 @@
 
 import std;
 
+import averages;
 import input_reader;
 import energy_evaluation;
 import minimization;
@@ -3794,18 +3795,72 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, a_persistent_fallback_is_not_precision_convergen
   EXPECT_EQ(output.at("productionChecks").back().at("loadingConverged"), false);
 }
 
-TEST(REWEIGHTED_HISTOGRAM_WHAM, invalid_bet_streak_uses_p90_and_requires_stable_evidence)
+// An isotherm of 750 molecules in a cell with attraction between them, which turns into a step at a tenth of the
+// saturation pressure: ln(P / P0) = ln(occupancy / (1 - occupancy)) - attraction (occupancy - 1/2) + ln(0.1).
+static std::vector<SimulatedIsothermPoint> steppedIsotherm(double attraction)
 {
-  BETSurfaceArea fit;
-  fit.condensationLimited = true;
-  std::array<double, 10> errors{};
-  errors.fill(0.02);
-  errors.front() = 0.1;
+  std::vector<SimulatedIsothermPoint> points;
+  for (std::size_t i = 0; i < 400; ++i)
+  {
+    const double logPressure = std::log(1.0e-5) * (1.0 - static_cast<double>(i) / 399.0);
+    double low = 0.0, high = 1.0;
+    while (high - low > 1e-14)
+    {
+      const double middle = 0.5 * (low + high);
+      const double value = std::log(middle / (1.0 - middle)) - attraction * (middle - 0.5) + std::log(0.1);
+      (value < logPressure ? low : high) = middle;
+    }
+    points.push_back({101325.0 * std::exp(logPressure), 750.0 * low});
+  }
+  return points;
+}
+
+// A run may only say that there is no BET window if its errors leave no room for one. Here the isotherm loses its valid
+// windows at a certain attraction, and the blocks of the run differ in it.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_missing_bet_window_has_to_be_missing_within_the_error)
+{
+  const BETProbeProperties probe{.crossSection = 14.2, .liquidVolume = 47.5, .saturationPressure = 101325.0};
+  const auto fitOf = [&](const auto& points) { return fitNitrogenBET(points, 10000.0, 60000.0, probe); };
+  double valid = 0.0, missing = 3.8;
+  ASSERT_TRUE(fitOf(steppedIsotherm(valid)).monolayerPressureConsistent);
+  ASSERT_FALSE(fitOf(steppedIsotherm(missing)).monolayerPressureConsistent);
+  while (missing - valid > 1e-4)
+  {
+    const double middle = 0.5 * (valid + missing);
+    (fitOf(steppedIsotherm(middle)).monolayerPressureConsistent ? valid : missing) = middle;
+  }
+
+  const double distance = 0.2;
+  const auto points = steppedIsotherm(missing + distance);
+  const auto fit = fitOf(points);
+  ASSERT_FALSE(fit.monolayerPressureConsistent);
+  const auto excluded = [&](double error, double noise)
+  {
+    // five leave-one-out isotherms, for an attraction with this 95 % interval
+    const double step = error / (studentTCriticalValue(4) * std::sqrt(0.8 * 10.0));
+    std::vector<std::vector<SimulatedIsothermPoint>> isotherms;
+    for (const double k : {-2.0, -1.0, 0.0, 1.0, 2.0})
+    {
+      auto& isotherm = isotherms.emplace_back(steppedIsotherm(missing + distance + k * step));
+      for (auto& point : isotherm)
+        if (point.pressure < 10.0) point.moleculesPerCell *= 1.0 + k * noise;
+    }
+    return noBETWindowWithinError(fit, points, isotherms, 10000.0, 60000.0, probe);
+  };
+  EXPECT_TRUE(excluded(0.25 * distance, 0.0));
+  EXPECT_FALSE(excluded(2.0 * distance, 0.0));
+  // An error of 20 % where there is less than one molecule in a cell is no reason to go on.
+  EXPECT_TRUE(excluded(0.25 * distance, 0.2 / (studentTCriticalValue(4) * std::sqrt(0.8 * 10.0))));
+  // no error, no conclusion
+  EXPECT_FALSE(noBETWindowWithinError(fit, points, {}, 10000.0, 60000.0, probe));
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_missing_bet_window_counts_in_consecutive_checks_with_the_same_status)
+{
   nlohmann::json prior = {{"cycles", 10}, {"estimator", "local"}, {"betStatus", "CondensationLimited"},
                           {"invalidBETChecks", 2}};
-  nlohmann::json check = {{"cycles", 20}, {"estimator", "local"}};
-  recordBETWindow(check, fit, errors);
-  EXPECT_EQ(check.at("p90RelativeLoadingError"), 0.02);
+  nlohmann::json check = {{"cycles", 20}, {"estimator", "local"}, {"betStatus", "CondensationLimited"},
+                          {"noBETWindowWithinError", true}};
   EXPECT_TRUE(persistentInvalidBET(check, &prior, true));
   EXPECT_FALSE(persistentInvalidBET(check, &prior, false));
   EXPECT_EQ(check.at("invalidBETChecks"), 0);
@@ -3819,11 +3874,10 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, invalid_bet_streak_uses_p90_and_requires_stable_
   prior["betStatus"] = "PlateauFallback";
   EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
   prior["betStatus"] = "CondensationLimited";
-  errors.fill(0.021);
-  recordBETWindow(check, fit, errors);
+  check["noBETWindowWithinError"] = false;
   EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
   EXPECT_EQ(check.at("invalidBETChecks"), 0);
-  check["p90RelativeLoadingError"] = 0.001;
+  check["noBETWindowWithinError"] = true;
   check["betStatus"] = prior["betStatus"] = "Valid";
   EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
 }

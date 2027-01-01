@@ -72,10 +72,17 @@ export std::optional<double> validWindowsMeanError(
     const BETSurfaceArea& bet, std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms, double mass,
     double cellVolume, const BETProbeProperties& probe, std::size_t numberOfBlocks);
 
-/// Record the pooled fit and the nearest-rank 90th percentile of relative loading errors.
-export void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors);
+/// Whether the isotherm of \p bet has no valid window, and the isotherms at the edge of its confidence interval have
+/// none either. Every leave-one-out isotherm gives two of these: its difference from \p points, in either direction,
+/// scaled to the confidence level of the errors. False if there are fewer than three leave-one-out isotherms.
+export bool noBETWindowWithinError(const BETSurfaceArea& bet, std::span<const SimulatedIsothermPoint> points,
+                                   std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms,
+                                   double mass, double cellVolume, const BETProbeProperties& probe);
 
-/// Count only consecutive stable, connected checks with the same non-valid fit status and estimator.
+/// Record the status, the windows and the monolayer point of the pooled fit.
+export void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet);
+
+/// Count only consecutive checks with the same non-valid fit status and estimator, without a window within the error.
 export bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bool eligible);
 
 /// Write the Rouquerol/BET numbers (area, n_m, C, window, Gurvich, t-plot) to a report stream.

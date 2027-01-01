@@ -2961,10 +2961,9 @@ TEST(BET_VALID_WINDOWS, the_report_and_the_checks_give_the_mean_with_its_error_a
 
   // The production checks record the same numbers, and an isotherm without a valid window gives none.
   nlohmann::json check;
-  std::vector<double> errors;
-  recordBETWindow(check, fit, errors);
+  recordBETWindow(check, fit);
   EXPECT_EQ(check.at("betValidWindows"), json);
-  recordBETWindow(check, BETSurfaceArea{}, errors);
+  recordBETWindow(check, BETSurfaceArea{});
   EXPECT_TRUE(check.at("betValidWindows").is_null());
 
   // Leave-one-out isotherms that differ by a factor only have the same windows, and the mean follows the factor. The

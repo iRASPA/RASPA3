@@ -450,9 +450,12 @@ neither `betStatus` nor the fit, its uncertainty or production stopping.
 After three consecutive complete checks with the same non-valid status,
 automatic production can stop with `terminationReason` set to
 `NoValidBETWindow` and `productionConverged` set to `false`.
-Each check requires connected blocks and a 90th percentile relative
-loading error of at most 2% across the pressure grid at the BET temperature.
-The check uses the nearest rank and reports `p90RelativeLoadingError`.
+A check counts if the isotherm has no valid window and no isotherm at the edge
+of its 95% confidence interval has one either (`noBETWindowWithinError`). Every
+leave-one-out isotherm of the block jackknife gives two of these: its deviation
+from the pooled isotherm, in both directions, scaled to that interval. Loadings
+far below a window can therefore have a large error, as long as no window
+depends on them, and a block need not be connected by itself.
 Automatic equilibration must have succeeded if enabled. An explicit loading
 target still applies at every requested pressure and temperature.
 WHAM requires two consecutive loading passes when a loading target is enabled.
