@@ -1265,11 +1265,13 @@ thousands of cycles to relax, and their first counts make that end look
 far too probable: for CBMC of argon in FAU a range shortened from 133 to
 132 atoms would have grown to 135 atoms 55,000 cycles later, where no
 window passes. `final` in `neededCeiling` gives that range. Production
-still measures what the range misses.
+still measures what the range misses, and goes back to equilibration with a
+longer one if that is too much (see [Automatic production](#automatic-production)).
 
 This is the only contraction that goes below the scout floor. It stays at or
 above the highest loading that a scout reached from the empty pores, and
-above an earlier range with a stable, well-supported wall. The dense scout
+above an earlier range with a stable, well-supported wall or one that
+production found too low. The dense scout
 and the two successive checks apply. A dense scout that has not run yet runs
 at the second check, before the range changes: if it agrees with the first
 scouts the range goes to the needed loading at once, and otherwise two new
@@ -2079,9 +2081,26 @@ attempts at one of them do not bound the step: its range is left as it is.
 
 Three successive checks with connected full and jackknife estimates
 stop production early if the missing loading exceeds its limit by more
-than three jackknife errors at each check.
-`productionRangeInsufficient` then signals that the run needs a larger
-ceiling and a new equilibration. Convergence remains false.
+than three jackknife errors at each check. An adaptive HybridTM range is
+then extended by what the production counts ask for, with the same rule as
+in equilibration, and the run goes back to equilibration at the cycle where
+that ended. Only the windows that hold the old end, and those that share the
+longer range with them, are explored and tested again. The others keep their
+bias, the test that they passed and their counts. The next production starts
+without samples. The range does not return to the end that was too low by an
+extrapolation, only when the attempts at the next loading show that it does
+not fit. `insufficientRanges` lists the ends that were too low (`maximum`),
+with the new one (`extendedTo`), the cycles of both stages and the last check
+of that production. For CFCMC of nitrogen in MFI at 77 K the counts of an
+unrelaxed packing had shortened the range from 200 to 182 molecules, which
+made the loading at \f$P_0\f$ 2.2% too low. Production found that after
+130,000 cycles, and the range went to 196 molecules.
+
+The run stops with a message, and `productionRangeInsufficient` and
+convergence tell so, when the range cannot be extended: for a fixed range,
+at its largest allowed maximum, or when less than a tenth of the limit of the
+equilibration is left. Such a run needs a larger ceiling or limit and a new
+equilibration.
 
 Check `output.tmmc.productionConverged` before using an automatic result.
 A run that reaches the cap with failed checks writes diagnostics and sets
@@ -2224,7 +2243,9 @@ one state point.
   before every window has passed stops the run and always leaves a restart file. To continue it, set
   `RestartFromBinaryFile` to `true` and `TMMCMaximumEquilibrationCycles`, or `NumberOfEquilibrationCycles`
   itself, to a number above the old limit (2,000,000 for `"auto"`). The equilibration stays automatic.
-  The new limit does not affect an equilibration that has already converged.
+  The new limit does not affect an equilibration that has already converged. It does count for a production
+  that finds its range too low and goes back to equilibration. A run of an earlier version that ended with
+  that message can go on from its restart file in the same way, with the limits of the input.
 
 ## References
 

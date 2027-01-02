@@ -409,6 +409,137 @@ TEST(TMMC_SWAP_MODEL, a_range_that_starts_far_too_low_reaches_its_end_in_a_few_e
   EXPECT_LE(updates.size(), 6uz) << updates.dump();
 }
 
+namespace
+{
+// ln Pi is a parabola at the reference fugacity, with a mean of 80 molecules and a variance of 20. Its range is held at
+// 84 molecules, as a range that was shortened too far in equilibration is: the loading at saturation is 2.3 % too low.
+constexpr std::size_t shortRange = 84;
+SwapModel gaussianModel()
+{
+  SwapModel model;
+  for (std::size_t N = 0; N < 140; ++N)
+  {
+    const double loading = static_cast<double>(N) + 0.5;
+    model.increment.push_back((80.0 - loading) / 20.0);
+    model.accessible.push_back(0.4 * std::exp(-4.0 * std::min(1.0, loading / 80.0)));
+    model.width.push_back(3.0 + 2.0 * std::min(1.0, loading / 80.0));
+  }
+  return model;
+}
+void holdShortRange(ParallelTMMC& driver, const SwapModel& model)
+{
+  setScouts(driver, model, shortRange, 78);
+  driver.ceilingFloor = driver.ceilingLimit = shortRange;
+  driver.outputJson["output"]["tmmc"]["neededCeiling"] = {{"final", shortRange}};
+}
+std::string readReport(ParallelTMMC& driver)
+{
+  std::flush(driver.stream);
+  std::ifstream report("output/output.parallel_tmmc.txt");
+  return {std::istreambuf_iterator<char>(report), {}};
+}
+}  // namespace
+
+// Production finds that the loadings above the range are needed. The run stopped there, with the request to repeat the
+// equilibration, and without an isotherm up to saturation: CFCMC of nitrogen in MFI did so after 19 hours. Now the
+// range grows and the run goes back to equilibration, in which the windows that did not change are not tested again.
+TEST(TMMC_SWAP_MODEL, a_range_that_production_finds_too_low_is_extended)
+{
+  ScopedDirectory scratch("tmmc_swap_model_return");
+  const auto model = gaussianModel();
+  auto parameters = makeParameters(8);
+  parameters.targetRelativeLoadingError = 0.02;
+  ParallelTMMC driver(makeSystem(shortRange), {87.302}, parameters);
+  holdShortRange(driver, model);
+  driver.stream.close();  // (the run opens it)
+  driver.run();
+
+  const auto& stats = driver.outputJson["output"]["tmmc"];
+  ASSERT_TRUE(stats.contains("insufficientRanges"));
+  const auto& returned = stats.at("insufficientRanges");
+  EXPECT_EQ(returned.size(), 1uz) << returned.dump();
+  EXPECT_EQ(returned.at(0).at("maximum"), shortRange);
+  EXPECT_GT(returned.at(0).at("check").at("maxMissingLoading").get<double>(), 1e-3);
+  EXPECT_GT(driver.maxMacrostate, shortRange);
+  EXPECT_FALSE(driver.productionRangeInsufficient);
+  // The equilibration went on, and did not start again.
+  EXPECT_GT(driver.numberOfEquilibrationCycles, returned.at(0).at("equilibrationCycles").get<std::size_t>());
+  EXPECT_EQ(stats.at("productionWindows").size(), driver.systems.size());
+  const auto report = readReport(driver);
+  EXPECT_TRUE(report.contains("the range of 84 molecules is too low"));
+  EXPECT_TRUE(report.contains("Equilibration stage: continued at cycle"));
+  EXPECT_FALSE(report.contains("Frozen ceiling is too low"));
+  EXPECT_FALSE(report.contains("Increase the upper bound"));
+  expectExactIsotherm(driver, model);
+  const auto [points, reference] = readIsotherm();
+  const auto exact = model.loading(std::log(points.back().fugacity / reference)).first;
+  EXPECT_NEAR(points.back().loading, exact, 0.01 * exact);
+}
+
+// The windows below the extension keep the test that they passed and the bias of it, a restart file of the returned run
+// continues it, and without time for an extension the run stops with the message as before.
+TEST(TMMC_SWAP_MODEL, a_return_to_equilibration_keeps_the_windows_below_and_continues_from_a_restart_file)
+{
+  ScopedDirectory scratch("tmmc_swap_model_return_restart");
+  const auto model = gaussianModel();
+  const auto parameters = makeParameters(8);
+  for (const bool time : {false, true})
+  {
+    SCOPED_TRACE(time);
+    ParallelTMMC driver(makeSystem(shortRange), {87.302}, parameters);
+    holdShortRange(driver, model);
+    equilibrate(driver);
+    const auto completed = driver.numberOfEquilibrationCycles;
+    ASSERT_LT(completed, parameters.numberOfEquilibrationCycles);
+    if (!time) driver.outputJson["output"]["tmmc"]["equilibrationCycleLimit"] = completed + 1uz;
+    driver.runStage(ParallelTMMC::SimulationStage::Production, driver.numberOfProductionCycles);
+    if (!time)
+    {
+      EXPECT_EQ(driver.simulationStage, ParallelTMMC::SimulationStage::Production);
+      EXPECT_TRUE(driver.productionRangeInsufficient);
+      EXPECT_EQ(driver.maxMacrostate, shortRange);
+      EXPECT_EQ(driver.numberOfEquilibrationCycles, completed);
+      EXPECT_TRUE(readReport(driver).contains("Frozen ceiling is too low"));
+      driver.output();  // (the results up to there are reported)
+      continue;
+    }
+    ASSERT_EQ(driver.simulationStage, ParallelTMMC::SimulationStage::Equilibration);
+    EXPECT_EQ(driver.cyclesCompletedThisStage, completed);
+    EXPECT_EQ(driver.numberOfEquilibrationCycles, parameters.numberOfEquilibrationCycles);
+    EXPECT_EQ(driver.numberOfProductionCycles, parameters.numberOfProductionCycles);
+    EXPECT_GT(driver.maxMacrostate, shortRange);
+    EXPECT_FALSE(driver.equilibrationHasConverged());
+    const auto passed = std::ranges::count_if(driver.windowTravelTests, &WindowTravelTest::passed);
+    EXPECT_GE(passed, 2);
+    EXPECT_LT(passed, std::ssize(driver.windowTravelTests));
+
+    ParallelTMMC restored(makeSystem(shortRange), {87.302}, parameters);
+    {
+      std::ofstream stream("returned.bin", std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << driver;
+    }
+    {
+      std::ifstream stream("returned.bin", std::ios::binary);
+      Archive<std::ifstream> archive(stream);
+      archive >> restored;
+    }
+    restored.swapModel = model;
+    restored.setup();
+    for (auto* run : {&driver, &restored})
+    {
+      // (a limit close by, which ends this stage with its windows still open)
+      run->runStage(ParallelTMMC::SimulationStage::Equilibration, completed + 10000uz);
+      EXPECT_EQ(run->cyclesCompletedThisStage, completed + 10000uz);
+    }
+    for (std::size_t id = 0; id < driver.systems.size(); ++id)
+    {
+      EXPECT_EQ(driver.systems[id].tmmc.bias, restored.systems[id].tmmc.bias) << id;
+      EXPECT_EQ(driver.systems[id].tmmc.maxMacrostate, restored.systems[id].tmmc.maxMacrostate) << id;
+    }
+  }
+}
+
 // A range that grows by a large part is divided over as many windows as it takes, and not over the last six. The last
 // window got the whole extension when a neighbour was in the middle of its test. For a model multilayer it was 61
 // loadings wide then, and it was not crossed in 1,500,000 cycles.

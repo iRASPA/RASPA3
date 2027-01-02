@@ -527,6 +527,12 @@ export struct ParallelTMMC
   void collectEquilibrationHelpers();
   /// Raises the limit of an automatic equilibration that was restored from a restart file and has not finished.
   void extendEquilibration(std::size_t limit);
+  /// The same with the limits of the input for both stages. Those of a production serve a return to equilibration.
+  void raiseLimits(std::size_t equilibration, std::size_t production);
+  /// Extends a range that production has found too low, and sets the run back to the equilibration of the longer one.
+  /// Returns false, and changes nothing that the results depend on, when that is not possible.
+  bool returnToEquilibration();
+  bool returnedToEquilibration{false};  ///< The next stage is such an equilibration. No part of a restart file.
   void performEquilibrationHelperCycle(ProductionHelper& helper);
   bool sampleEquilibration(System& system, RandomNumber& rng, std::size_t selected, std::size_t& fractional,
                            std::size_t block, std::optional<std::size_t> primary, WindowTravelTest* test);

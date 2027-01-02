@@ -271,10 +271,12 @@ void runSimulation(InputReader& inputReader)
       ParallelTMMC parallel_tmmc(inputReader);
       if (inputReader.restartFromBinary)
       {
-        // An equilibration that ran into its limit can go on with a larger one.
-        const std::size_t limit = parallel_tmmc.numberOfEquilibrationCycles;
+        // An equilibration that ran into its limit can go on with a larger one, and a production that finds its range
+        // too low goes back to equilibration within these limits.
+        const std::size_t equilibration = parallel_tmmc.numberOfEquilibrationCycles;
+        const std::size_t production = parallel_tmmc.numberOfProductionCycles;
         readBinaryRestartFile(parallel_tmmc, inputReader.restartFromBinaryFileName);
-        parallel_tmmc.extendEquilibration(limit);
+        parallel_tmmc.raiseLimits(equilibration, production);
         applyInputDevices(parallel_tmmc.systems, true);
       }
       // Preparation can use the general pool. During sampling the walker

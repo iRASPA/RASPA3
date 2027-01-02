@@ -241,6 +241,58 @@ TEST(TMMC_CEILING_AND_GRADIENT_FIXES, a_check_that_leaves_the_range_alone_ends_t
   EXPECT_EQ(stats.at("neededCeiling").at("final"), 8uz);
 }
 
+// The same counts ask for a range of 8 molecules, where a production found such a range too low. The counts of an
+// unrelaxed packing that shortened it once can do so again. The range stays longer than that.
+TEST(TMMC_CEILING_AND_GRADIENT_FIXES, a_range_that_production_found_too_low_is_not_shortened_to_that_end_again)
+{
+  ParallelTMMCParameters parameters;
+  parameters.numberOfWindows = 1;
+  parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.sharedBias = parameters.hybridTM = true;
+  parameters.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 10), {300.0}, parameters);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  NitrogenBETPressurePlan plan;
+  plan.lowestPressure = 0.75;
+  plan.highestPressure = 101325.0;
+  plan.samplingPressures = {0.75, 10.0, 1000.0, 101325.0};
+  driver.nitrogenBETPressurePlan = plan;
+  auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+  scout.meanOccupancy = 5.0;
+  scout.peakOccupancy = 6;
+  scout.saturationPressure = driver.referencePressure;
+  driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+  driver.ceilingFloor = 9;  // (one above the end that production rejected)
+  driver.ceilingLimit = 25;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  test.refining = true;
+  test.refinementStart = test.batchCycle = 0;
+  auto& stats = driver.outputJson["output"]["tmmc"];
+  stats["denseCeilingScout"] = {{"agreement", true}};
+  driver.outputJson["initialization"]["ceilingScouts"] = {{"highestScoutPeak", 6uz}};
+  // The probability falls by exp(-3) per molecule above 5 molecules. No walker comes to the top of the range after
+  // the first check: the counts stay as they are.
+  auto& rows = driver.systems.front().tmmc.cmatrix;
+  ASSERT_EQ(rows.size(), 11uz);
+  for (std::size_t n = 0; n <= 10; ++n)
+  {
+    const double up = 1.0e5 * std::exp(n < 5 ? 1.0 : -3.0);
+    rows[n] = double3(1.0e5, 1.0e6 - 1.0e5 - up, up);
+  }
+
+  // (as 'returnToEquilibration' leaves it)
+  stats["ceilingSafetyChecks"].push_back(
+      {{"cycle", 100000uz}, {"maximum", 8uz}, {"production", true}, {"tailProposal", 10uz}});
+
+  driver.refineCeiling(200000);
+  EXPECT_EQ(stats.at("neededCeiling").at("floor"), 9uz);
+  EXPECT_EQ(stats.at("neededCeiling").at("proposal"), 9uz);
+  driver.refineCeiling(205000);
+  EXPECT_EQ(driver.maxMacrostate, 9uz);
+}
+
 // The derivatives of the area at the monolayer point are those of the area that a refit gives. A refit takes one
 // loading per pressure, the mean of those that were given for it, before it looks for the point. The derivatives took
 // two loadings at one pressure for two pressures, between which there is no point: they were those of another maximum,

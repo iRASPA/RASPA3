@@ -1178,8 +1178,12 @@ void ParallelTMMC::run()
   setup();
   runStage(SimulationStage::PreInitialization, numberOfPreInitializationCycles);
   runStage(SimulationStage::Initialization, numberOfInitializationCycles);
-  runStage(SimulationStage::Equilibration, numberOfEquilibrationCycles);
-  runStage(SimulationStage::Production, numberOfProductionCycles);
+  // A production that finds the range too low extends it and goes back to equilibration (see 'returnToEquilibration').
+  do
+  {
+    runStage(SimulationStage::Equilibration, numberOfEquilibrationCycles);
+    runStage(SimulationStage::Production, numberOfProductionCycles);
+  } while (simulationStage == SimulationStage::Equilibration);
   output();
 }
 
@@ -5294,12 +5298,15 @@ static bool blockedHopPending(const nlohmann::json& stats, std::size_t cycle)
 
 // The lowest ceiling that agrees with the earlier checks. A ceiling whose stable, well-supported bias gave it a clear
 // probability must be kept, and one that missed too much of the loading must be exceeded. With 'proposed' that is by as
-// much as the check asked for.
+// much as the check asked for. A ceiling that a production found too low is always exceeded.
 static std::size_t lowestMeasuredCeiling(const nlohmann::json& checks, double loadingLimit, bool proposed = false)
 {
   std::size_t lowest = 0uz;
   for (const auto& check : checks)
   {
+    if (check.value("production", false))
+      lowest = std::max(lowest, proposed ? check.at("tailProposal").get<std::size_t>()
+                                         : check.at("maximum").get<std::size_t>() + 1uz);
     const double edge = check.value("pooledEdge", 0.0);
     if (!check.value("wallReady", false) || !check.value("wallStable", false) ||
         check.value("tailSupport", 0.0) < reliableMass || edge <= 1.e-5)
@@ -5974,7 +5981,8 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
     // of thousands of cycles to relax, and their first counts make the end look far too probable: for CBMC of argon in
     // FAU a range that went from 133 to 132 atoms was at 135 atoms 55,000 cycles later, where no window can pass. What
     // shortened the range were reliable steps and the extrapolation that makes a range grow. The first counts of a new
-    // end are neither. Production measures what the range misses, and ends with a message if that is too much.
+    // end are neither. Production measures what the range misses, and goes back to equilibration with a longer one if
+    // that is too much (see 'returnToEquilibration').
     const auto confirmShortening = [&](std::size_t proposed, bool needed)
     {
       const bool second = needed && previousCeilingProposal != 0uz && previousCeilingProposal < upper;
@@ -7199,6 +7207,16 @@ void ParallelTMMC::extendEquilibration(std::size_t limit)
     if (!stored.is_number_unsigned()) stored = lambdaGridInterval(*this, numberOfEquilibrationCycles);
   }
   numberOfEquilibrationCycles = limit;
+}
+
+void ParallelTMMC::raiseLimits(std::size_t equilibration, std::size_t production)
+{
+  extendEquilibration(equilibration);
+  if (simulationStage != SimulationStage::Production || !adaptiveCeiling || !automaticProduction) return;
+  auto& stats = outputJson["output"]["tmmc"];
+  const auto raise = [&](const char* key, std::size_t limit) { stats[key] = std::max(limit, stats.value(key, 0uz)); };
+  raise("equilibrationCycleLimit", equilibration);
+  raise("productionCycleLimit", production);
 }
 
 void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
@@ -8839,6 +8857,153 @@ class WalkerWorkers
 };
 }  // namespace
 
+// Production holds the range that equilibration found. Where it finds that the loadings above the end are needed after
+// all (see 'checkProduction'), the run used to stop with the request to repeat the equilibration. For CFCMC of nitrogen
+// in MFI at 77 K a range of 200 molecules was shortened to 182 at cycle 255,000, on counts of a packing that had not
+// relaxed: they made the loadings above 182 up to 30 log units too improbable. That end was final, and after 130,000
+// production cycles the loading at the saturation pressure was 2.2 % too low, where 0.01 % is allowed. In 19 hours the
+// run had a BET area and no isotherm up to saturation.
+//
+// The range now grows by what the counts of production ask for, as at a check in equilibration, and the run goes back
+// to equilibration at the cycle where that ended. The windows that hold the old end, and those that share the longer
+// range with them, are explored and tested again. All others keep their bias, the test that they passed and their
+// counts, which are those of production. The next production starts from nothing, as every production does.
+//
+// No extrapolation shortens the range to the end that was too low, or below it, a second time. Every return leaves
+// fewer ends, so that a run cannot go back and forth for ever. (The range can still close there, when the attempts at
+// the next loading show that it does not fit: see 'closeCeiling'. Production accepts that.) A longer range needs the
+// time of an extension in equilibration. Without that time, at the largest range that is allowed, or when the walkers
+// cannot be placed, the run stops with the message, as before.
+bool ParallelTMMC::returnToEquilibration()
+{
+  auto& stats = outputJson["output"]["tmmc"];
+  const auto completed = numberOfEquilibrationCycles;
+  const auto limit = stats.value("equilibrationCycleLimit", completed);
+  if (!productionRangeInsufficient || !adaptiveCeiling || !hybridTM || !automaticEquilibration ||
+      windowTravelTests.size() != systems.size() || (localFugacityRefinement && !localFugacity) ||
+      limit <= completed || limit - completed < std::max(limit / 10uz, windowTestCycles))
+    return false;
+  const auto& scout = *nitrogenBETFillingCeiling;
+  const auto old = maxMacrostate;
+  const auto largest = scout.gurvichCap;
+  const auto anchor = ceilingAnchor(scout);
+  if (old >= largest || anchor >= old) return false;
+
+  // The distribution at the saturation pressure, which needs the longest range.
+  const auto [shifts, directShifts] = productionLogRatios(*this, 0uz);
+  const auto logPi = pooledLogPi(0uz, std::nullopt, false, false, nullptr, shifts, nullptr, directShifts);
+  if (!connected(logPi)) return false;
+  const auto& component = systems.front().components[systems.front().tmmcComponent()];
+  const double reference =
+      systems.front().pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
+  const double delta =
+      std::log(tmmcFugacity(systems.front(), 1uz, scout.saturationPressure, vaporRoot) / reference);
+  std::vector<double> slopes;
+  for (auto n = anchor; n < old; ++n) slopes.push_back(logPi[n + 1uz] - logPi[n] + delta);
+  const double loadingLimit = missingLoadingLimit(*this);
+  const auto estimate = estimateCeiling(anchor, old, largest, std::array{std::span<const double>(slopes)}, 1.e-6,
+                                        loadingLimit, longestExtension(stats, old));
+  // (another pressure can miss more than that of saturation)
+  const auto proposal = std::min(largest, std::max(old + 1uz, estimate ? estimate->proposal : old + 1uz));
+
+  // Production does not add the squares of the acceptances that the counts of an equilibration have. Without them, and
+  // without a largest one, the support of a step is the sum of its acceptances, which is never too much.
+  for (auto& test : windowTravelTests)
+  {
+    test.squares.clear();
+    test.localSquares.clear();
+    for (auto* largestOnes : {&test.maxUp, &test.maxDown, &test.localMaxUp, &test.localMaxDown})
+      std::ranges::fill(*largestOnes, 0.0);
+  }
+  const auto floor = std::exchange(ceilingFloor, std::min(ceilingFloor, old));
+  const auto previousLimit = std::exchange(ceilingLimit, largest);
+  simulationStage = SimulationStage::Equilibration;
+  numberOfEquilibrationCycles = limit;
+  resizeCeiling(proposal, completed);
+  if (maxMacrostate <= old)
+  {
+    ceilingFloor = floor;
+    ceilingLimit = previousLimit;
+    simulationStage = SimulationStage::Production;
+    numberOfEquilibrationCycles = completed;
+    return false;
+  }
+
+  for (std::size_t id = 0; id < systems.size(); ++id)
+  {
+    auto& system = systems[id];
+    auto& m = system.tmmc;
+    auto& test = windowTravelTests[id];
+    if (id < equilibrationWangLandauSteps.size())
+      m.wangLandauFactor = std::max(m.wangLandauFactor, equilibrationWangLandauSteps[id]);
+    m.localDirectCBMC.clear();
+    m.directLocalFugacityRatio.clear();
+    // (the counts of a refinement at a local fugacity go on with those of production, and its references)
+    if (!localFugacityRefinement || !test.refining)
+    {
+      m.localCMatrix.clear();
+      m.localFugacityRatio.clear();
+      test.localMaxUp.clear();
+      test.localMaxDown.clear();
+    }
+    if (combinePathways)
+    {
+      // (no acceptance is above one, and neither are the squares)
+      m.chainSquares = m.cmatrix;
+      m.directSquares = m.directCBMC;
+    }
+    // The averages of a walker are those of one production in one window. Setting another number of blocks is what
+    // makes them anew.
+    system.setNumberOfBlocks(numberOfBlocks + 1uz);
+    system.setNumberOfBlocks(numberOfBlocks);
+  }
+  ceilingFloor = std::max(ceilingFloor, old + 1uz);
+
+  const auto& checks = stats["productionChecks"];
+  const auto last = checks.is_array() && !checks.empty() ? checks.front() : nlohmann::json::object();
+  const auto number = [&](const char* key)
+  { return last.contains(key) && last.at(key).is_number() ? last.at(key).get<double>() : 0.0; };
+  const double missing = number("maxMissingLoading"), error = number("missingLoadingError");
+  stats["ceilingSafetyChecks"].push_back({{"cycle", completed}, {"maximum", old}, {"production", true},
+                                          {"missingLoading", missing}, {"missingLoadingLimit", loadingLimit},
+                                          {"tailProposal", maxMacrostate}});
+  stats["insufficientRanges"].push_back({{"maximum", old}, {"extendedTo", maxMacrostate},
+                                         {"equilibrationCycles", completed},
+                                         {"productionCycles", numberOfProductionCycles}, {"check", last}});
+  std::print(stream,
+             "Production cycle {}: the range of {} molecules is too low. The loadings above it change the loading by\n"
+             "    {:.2g} +/- {:.2g} % (limit {:g} %). The range goes to {} molecules, and the run goes back to "
+             "equilibration\n",
+             numberOfProductionCycles, old, 100.0 * missing, 100.0 * error, 100.0 * loadingLimit, maxMacrostate);
+
+  // What belongs to the production that has ended.
+  for (const char* key : {"productionChecks", "productionCheckHistory", "productionWindows", "productionCeiling",
+                          "productionEnd", "productionEndChecks", "helperAssignments", "productionConverged",
+                          "productionRangeInsufficient", "wangLandau", "neededCeiling", "neededCeilingWait"})
+    stats.erase(key);
+  productionConverged = productionRangeInsufficient = false;
+  productionTravel.clear();
+  activeWalkers.clear();
+  productionEnds.clear();
+  directWeights.clear();
+  helperTargets.clear();
+  helperBlocks.clear();
+  helperHistograms.clear();
+  helperSteps = helperWarmupSteps = 0uz;
+  exchangeAttempts = exchangeAccepted = 0uz;
+  productionStartCollectionMatrices.clear();
+  productionStartHistograms.clear();
+  equilibrationWangLandauSteps.clear();
+  blockCollectionMatrices.assign(numberOfWalkers, {});
+  numberOfProductionCycles = stats.value("productionCycleLimit", numberOfProductionCycles);
+
+  // The equilibration goes on at the cycle where it ended. The cycles of the time evolution count on from here.
+  cyclesCompletedThisStage = completed;
+  absoluteCycleOffset -= completed;
+  returnedToEquilibration = true;
+  return true;
+}
+
 void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 {
   std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
@@ -8851,6 +9016,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     return;
   }
   const std::size_t startCycle = (stage == simulationStage) ? cyclesCompletedThisStage : 0uz;
+  // (in this process, and not from a restart file)
+  const bool returned = std::exchange(returnedToEquilibration, false);
 
   simulationStage = stage;
 
@@ -8858,6 +9025,17 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   if (stage == SimulationStage::Equilibration && automaticEquilibration && windowTravelTests.size() != systems.size())
   {
     windowTravelTests.assign(systems.size(), WindowTravelTest{});
+  }
+
+  // The limits of both stages, for a production that goes back to equilibration ('returnToEquilibration'). A stage that
+  // ends before its limit replaces that by its own length.
+  if (adaptiveCeiling && automaticEquilibration && automaticProduction && stage >= SimulationStage::Equilibration)
+  {
+    auto& stats = outputJson["output"]["tmmc"];
+    if (stage == SimulationStage::Equilibration)
+      stats["equilibrationCycleLimit"] = numberOfCycles;
+    else if (startCycle == 0uz || !stats.contains("productionCycleLimit"))
+      stats["productionCycleLimit"] = numberOfCycles;
   }
 
   // serial per-stage preparation
@@ -8931,6 +9109,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
         outputJson["output"]["tmmc"]["productionWindows"].push_back(
             {system.tmmc.minMacrostate, system.tmmc.maxMacrostate});
     }
+    // (a production that went back to equilibration was a part of it)
+    totalEquilibrationSimulationTime += totalProductionSimulationTime;
+    totalProductionSimulationTime = std::chrono::duration<double>::zero();
     productionTravel.assign(systems.size(), WindowTravelTest{});
     for (auto& travel : productionTravel) travel.biasHeld = true;
     productionEnds.clear();
@@ -9117,6 +9298,11 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (startCycle == 0uz)
     {
       std::print(stream, "\n{} stage: {} cycles on {} walkers\n", stageName, numberOfCycles, numberOfWalkers);
+    }
+    else if (returned)
+    {
+      std::print(stream, "\n{} stage: continued at cycle {} of {} on {} walkers\n", stageName, startCycle,
+                 numberOfCycles, numberOfWalkers);
     }
     else
     {
@@ -9542,8 +9728,11 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     outputJson["output"]["tmmc"]["productionConverged"] = productionConverged;
     outputJson["output"]["tmmc"]["productionRangeInsufficient"] = productionRangeInsufficient;
     if (productionRangeInsufficient)
-      std::print(stream, "WARNING: production stopped at cycle {}. Frozen ceiling is too low. "
-                         "Repeat equilibration with a larger maximum.\n", numberOfProductionCycles);
+    {
+      if (!returnToEquilibration())
+        std::print(stream, "WARNING: production stopped at cycle {}. Frozen ceiling is too low. "
+                           "Repeat equilibration with a larger maximum.\n", numberOfProductionCycles);
+    }
     else if (outputJson["output"]["tmmc"].contains("terminationReason"))
       std::print(stream, "{}",
                  noBETAreaConclusion("TMMC", numberOfProductionCycles,
