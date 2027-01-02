@@ -537,6 +537,18 @@ void WHAMLambdaMatrix::record(const MC_Moves::LambdaTrial& trial, std::vector<do
   if (++attempts % (16uz * links.size()) == 0uz) update(bias);
 }
 
+// The right bias visits the two ends of a link equally often. When one end has more than twice the visits of the
+// other, the bias is wrong, and the means of the link are those of a short first contact: a growing fractional
+// molecule fits only in rare places, and forty attempts that missed them all gave a mean of 1e-9 where a million gave
+// 0.04. The bias that followed held the replica in the one bin for good, where nothing could correct the mean.
+bool WHAMLambdaMatrix::measured(std::size_t link, double support) const
+{
+  const auto n = links.size();
+  auto visits = [&](std::size_t i) { return links[i].forward.trials + links[(i + n - 1) % n].reverse.trials; };
+  const auto [fewer, more] = std::minmax({visits(link), visits((link + 1) % n)});
+  return links[link].support() >= support && more <= 2uz * fewer;
+}
+
 // Both proposals have probability 1/2, including at the insertion/deletion seam.
 // Conditional directional means therefore give B[j]-B[i] = log(Pji/Pij).
 // Project onto a periodic potential by weighted least squares. With a missing
@@ -553,7 +565,7 @@ void WHAMLambdaMatrix::update(std::vector<double>& bias) const
   {
     const auto& link = links[i];
     const auto j = (i + 1) % n;
-    if (link.support() >= 2.0)
+    if (measured(i, 2.0))
     {
       auto logMean = [](const Direction& d) { return std::log(d.sum) - std::log(static_cast<double>(d.trials)); };
       delta[i] = logMean(link.reverse) - logMean(link.forward) - (bias[j] - bias[i]);
@@ -561,7 +573,7 @@ void WHAMLambdaMatrix::update(std::vector<double>& bias) const
     }
     else
     {
-      // Until connected, favor the less visited side of an unmeasured edge.
+      // Until measured, favor the less visited side of the edge.
       ++missing;
       delta[i] = std::clamp(std::log((1.0 + static_cast<double>(visits(i))) /
                                      (1.0 + static_cast<double>(visits(j)))), -1.0, 1.0);
@@ -572,7 +584,7 @@ void WHAMLambdaMatrix::update(std::vector<double>& bias) const
   double change = 0.0;
   for (std::size_t i = 0; i < n; ++i)
   {
-    const double share = missing ? (links[i].support() < 2.0 ? 1.0 / static_cast<double>(missing) : 0.0)
+    const double share = missing ? (measured(i, 2.0) ? 0.0 : 1.0 / static_cast<double>(missing))
                                  : 1.0 / (links[i].support() * resistance);
     const double step = delta[i] - closure * share;
     delta[i] = change;
@@ -600,7 +612,7 @@ void WHAMLambdaMatrix::check(const std::vector<double>& bias)
   for (std::size_t i = 0; i < n; ++i)
   {
     const auto& link = links[i];
-    if (link.support() >= 16.0 && std::min(link.forward.trials, link.reverse.trials) >= 32uz) ++supported;
+    if (measured(i, 16.0) && std::min(link.forward.trials, link.reverse.trials) >= 32uz) ++supported;
     visits[i] = link.forward.trials + links[(i + n - 1) % n].reverse.trials;
     if (baseline)
     {

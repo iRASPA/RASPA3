@@ -7,6 +7,7 @@
 import std;
 
 import archive;
+import randomnumbers;
 import atom;
 import forcefield;
 import component;
@@ -199,6 +200,49 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_lambda_matrix_recovers_bias_from_physical_pro
   sample(false);  // Interior alone still spans the chain.
   EXPECT_EQ(matrix.links.back().reverse.trials, 64uz);
   EXPECT_EQ(matrix.links.back().reverse.sum, 0.0);
+}
+
+// A chain of ten bins with places of two kinds and exact detailed balance: the right bias is minus the log weight of
+// the bin. In the first two bins the places from which the molecule can grow are rare (4 %), and from the others the
+// step up has a probability of about 1e-9, as for nitrogen in FAU.
+TEST(AUTOMATIC_EQUILIBRATION, wham_lambda_matrix_is_not_locked_by_an_unlucky_first_contact)
+{
+  constexpr std::size_t bins = 10;
+  const std::array<double, bins> exact{0.0, 0.85, 1.79, -3.59, -6.95, -7.25, -7.26, -7.39, -7.59, -7.65};
+  std::array<std::array<double, 2>, bins> weight{};
+  for (std::size_t i = 0; i < bins; ++i)
+  {
+    const double good = i < 2 ? 0.04 : 1.0 - 1e-9;
+    weight[i] = {std::exp(-exact[i]) * good, std::exp(-exact[i]) * (1.0 - good)};
+  }
+  for (std::size_t seed = 1; seed <= 24; ++seed)
+  {
+    RandomNumber random(seed);
+    WHAMLambdaMatrix matrix(bins);
+    std::vector<double> bias(bins);
+    std::vector<std::size_t> visits(bins);
+    std::size_t bin = 5, place = 0;
+    auto renew = [&] { place = random.uniform() * (weight[bin][0] + weight[bin][1]) < weight[bin][0] ? 0 : 1; };
+    constexpr std::size_t attempts = 100000;
+    for (std::size_t i = 0; i < attempts; ++i)
+    {
+      if (random.uniform() < 0.02) renew();
+      const int direction = random.uniform() < 0.5 ? 1 : -1;
+      const std::size_t next = (bin + bins + static_cast<std::size_t>(direction)) % bins;
+      const bool wrap = direction > 0 ? next == 0 : bin == 0;
+      const double ratio = wrap ? std::exp(exact[bin] - exact[next]) : weight[next][place] / weight[bin][place];
+      const bool accepted = random.uniform() < ratio * std::exp(bias[next] - bias[bin]);
+      matrix.record({bin, direction, std::min(1.0, ratio)}, bias);
+      if (accepted) bin = next;
+      if (accepted && wrap) renew();
+      if (i >= attempts / 2) ++visits[bin];
+    }
+    for (std::size_t i = 0; i < bins; ++i)
+    {
+      EXPECT_NEAR(bias[i] - bias[0], exact[i], 0.25) << "seed " << seed << " bin " << i;
+      EXPECT_GT(visits[i], attempts / 2 / bins / 2) << "seed " << seed << " bin " << i;
+    }
+  }
 }
 
 TEST(AUTOMATIC_EQUILIBRATION, wham_lambda_matrix_counts_rejections_before_and_after_the_bias)

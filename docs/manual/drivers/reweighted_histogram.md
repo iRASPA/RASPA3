@@ -250,14 +250,20 @@ For each direction, support equals the sum of probabilities divided by
 the largest probability observed, or zero when all attempts fail.
 The smaller of the two directional supports gives the weight of the link.
 Links below two units of support are left free to absorb the closure
-error. Across those gaps a bounded correction favors less visited bins.
+error, and so are links with more than twice as many attempts from one
+of their two bins as from the other. With the right bias these numbers
+are equal: when they are not, the first few attempts gave a wrong mean,
+and the bias that followed keeps the replica away from the bin that
+could correct it. Across the free links a bounded correction favors less
+visited bins.
 Each update changes the relative bias between any two bins by at most
 two log units. Equilibration starts with the learned bias and fresh counts.
 
 Automatic equilibration requires a connected chain of links with at least
-32 trials and 16 units of support in each direction. One edge may be
-missing. Two consecutive bias comparisons must each show a change of at
-most 0.25 log units, measured as the range of the change across bins.
+32 trials and 16 units of support in each direction, and about equally
+visited ends (within the same factor of two). One edge may be missing.
+Two consecutive bias comparisons must each show a change of at most 0.25
+log units, measured as the range of the change across bins.
 Short loading intervals accumulate until there are at least four new
 proposals from each bin and enough attempts for a matrix update.
 `output.equilibration.lambdaMatrices` reports the final checks.

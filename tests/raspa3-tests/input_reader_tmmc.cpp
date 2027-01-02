@@ -4301,7 +4301,7 @@ nlohmann::json dipoleAdsorptionInput(bool tmmc, std::string_view move)
   input["NumberOfInitializationCycles"] = 0;
   input["NumberOfEquilibrationCycles"] = tmmc ? 0 : 30;
   input["NumberOfProductionCycles"] = 1100;
-  input["RandomSeed"] = 107;
+  input["RandomSeed"] = 108;
   input["NumberOfThreads"] = 2;
   input["ParallelTemperingSwapEvery"] = 2;
   input["NumberOfLambdaBins"] = 5;

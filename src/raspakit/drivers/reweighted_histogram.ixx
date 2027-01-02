@@ -39,6 +39,8 @@ export struct WHAMLambdaMatrix
   void record(const MC_Moves::LambdaTrial& trial, std::vector<double>& bias);
   void update(std::vector<double>& bias) const;
   void check(const std::vector<double>& bias);
+  /// Whether the link has this support and its two ends were visited about equally often.
+  bool measured(std::size_t link, double support) const;
   bool ready() const { return stableChecks >= 2uz; }
 };
 
